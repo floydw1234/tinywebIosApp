@@ -1,0 +1,274 @@
+import Foundation
+import CryptoKit
+
+/// All TinyWeb signing digests: SHA-256 (CryptoKit) over
+/// domain-separated concatenations with little-endian integers,
+/// byte-identical to the TS reference in `webui/src/utils/`.
+public enum DigestError: Error, Equatable {
+    case invalidSenderPubkeyLength
+    case invalidRecipientPubkeyLength
+    case invalidMemberPubkeyLength
+    case invalidDevicePubkeyLength
+}
+
+public enum Digests {
+    public static func sha256(_ data: Data) -> Data {
+        Data(SHA256.hash(data: data))
+    }
+
+    static func u32le(_ value: UInt32) -> Data {
+        var v = value.littleEndian
+        return Data(bytes: &v, count: 4)
+    }
+
+    static func u64le(_ value: UInt64) -> Data {
+        var v = value.littleEndian
+        return Data(bytes: &v, count: 8)
+    }
+
+    static func i64le(_ value: Int64) -> Data {
+        var v = value.littleEndian
+        return Data(bytes: &v, count: 8)
+    }
+
+    static func concat(_ parts: [Data]) -> Data {
+        var out = Data()
+        out.reserveCapacity(parts.reduce(0) { $0 + $1.count })
+        for part in parts { out.append(part) }
+        return out
+    }
+
+    // MARK: - TWREQUEST (requestAuth.ts)
+
+    /// SHA256("TWREQUEST\0" || method || path || query? || timestamp || pubkey)
+    /// Query is included ONLY if non-empty; timestamp is the decimal
+    /// unix-seconds string; pubkey is the 32 raw member-key bytes.
+    /// Path is the node path (no `/api` prefix).
+    public static func requestDigest(
+        method: String,
+        path: String,
+        query: String,
+        timestamp: String,
+        memberPubkey: Data
+    ) -> Data {
+        var parts: [Data] = [Data("TWREQUEST\0".utf8)]
+        parts.append(Data(method.utf8))
+        parts.append(Data(path.utf8))
+        if !query.isEmpty {
+            parts.append(Data(query.utf8))
+        }
+        parts.append(Data(timestamp.utf8))
+        parts.append(memberPubkey)
+        return sha256(concat(parts))
+    }
+
+    // MARK: - TWMESSAGE (message.ts)
+
+    /// SHA256("TWMESSAGE\0" || u32le(version) || u64le(timestamp) ||
+    /// sender || u32le(n_recipients) || recipients... ||
+    /// u32le(group_id_len) || group_id? || SHA256(ciphertext))
+    public static func messageDigest(header: MessageHeader, ciphertext: Data) throws -> Data {
+        guard header.senderPubkey.count == 32 else { throw DigestError.invalidSenderPubkeyLength }
+        var parts: [Data] = [Data("TWMESSAGE\0".utf8)]
+        parts.append(u32le(header.version))
+        parts.append(u64le(header.timestamp))
+        parts.append(header.senderPubkey)
+        parts.append(u32le(UInt32(header.recipientsPubkey.count)))
+        for recipient in header.recipientsPubkey {
+            guard recipient.count == 32 else { throw DigestError.invalidRecipientPubkeyLength }
+            parts.append(recipient)
+        }
+        let groupId = header.groupId ?? Data()
+        parts.append(u32le(UInt32(groupId.count)))
+        if !groupId.isEmpty { parts.append(groupId) }
+        parts.append(sha256(ciphertext))
+        return sha256(concat(parts))
+    }
+
+    // MARK: - TWENVELOPE (envelope.ts)
+
+    /// Same layout as TWMESSAGE plus u32le(content_type) and
+    /// u32le(schema_version) after version; domain "TWENVELOPE\0".
+    public static func envelopeDigest(header: EnvelopeHeader, ciphertext: Data) throws -> Data {
+        guard header.senderPubkey.count == 32 else { throw DigestError.invalidSenderPubkeyLength }
+        var parts: [Data] = [Data("TWENVELOPE\0".utf8)]
+        parts.append(u32le(header.version))
+        parts.append(u32le(header.contentType))
+        parts.append(u32le(header.schemaVersion))
+        parts.append(u64le(header.timestamp))
+        parts.append(header.senderPubkey)
+        parts.append(u32le(UInt32(header.recipientsPubkey.count)))
+        for recipient in header.recipientsPubkey {
+            guard recipient.count == 32 else { throw DigestError.invalidRecipientPubkeyLength }
+            parts.append(recipient)
+        }
+        let groupId = header.groupId ?? Data()
+        parts.append(u32le(UInt32(groupId.count)))
+        if !groupId.isEmpty { parts.append(groupId) }
+        parts.append(sha256(ciphertext))
+        return sha256(concat(parts))
+    }
+
+    // MARK: - TWDEVCERT / TWDEVREVOKE (deviceCert.ts)
+
+    /// SHA256("TWDEVCERT\0" || member_pk || device_pk ||
+    /// u64le(issued_at) || u64le(expires_at) || SHA256(utf8(label)))
+    public static func deviceCertificateDigest(
+        memberPubkey: Data,
+        devicePubkey: Data,
+        label: String,
+        issuedAt: UInt64,
+        expiresAt: UInt64
+    ) throws -> Data {
+        guard memberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard devicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        return sha256(concat([
+            Data("TWDEVCERT\0".utf8),
+            memberPubkey,
+            devicePubkey,
+            u64le(issuedAt),
+            u64le(expiresAt),
+            sha256(Data(label.utf8)),
+        ]))
+    }
+
+    /// Convenience over a DeviceCertificate value (signature excluded).
+    public static func deviceCertificateDigest(cert: DeviceCertificate) throws -> Data {
+        try deviceCertificateDigest(
+            memberPubkey: cert.memberPubkey,
+            devicePubkey: cert.devicePubkey,
+            label: cert.label,
+            issuedAt: cert.issuedAt,
+            expiresAt: cert.expiresAt
+        )
+    }
+
+    /// SHA256("TWDEVREVOKE\0" || member_pk || device_pk ||
+    /// u64le(revoked_at) || SHA256(utf8(reason)))
+    public static func deviceRevocationDigest(
+        memberPubkey: Data,
+        devicePubkey: Data,
+        revokedAt: UInt64,
+        reason: String
+    ) throws -> Data {
+        guard memberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard devicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        return sha256(concat([
+            Data("TWDEVREVOKE\0".utf8),
+            memberPubkey,
+            devicePubkey,
+            u64le(revokedAt),
+            sha256(Data(reason.utf8)),
+        ]))
+    }
+
+    // MARK: - TWEVENT (events.ts)
+
+    /// SHA256("TWEVENT\0" || fields 1-15 in order): event_id raw,
+    /// strings length-prefixed with u32le, i64le start/end, 1 byte
+    /// all_day, created_by/actor_member/actor_device raw, u64le
+    /// created_at/updated_at, 1 byte deleted. Signature excluded.
+    public static func calendarEventDigest(event: CalendarEvent) -> Data {
+        var parts: [Data] = [Data("TWEVENT\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(event.eventId)
+        lp(Data(event.title.utf8))
+        lp(Data(event.notes.utf8))
+        lp(Data(event.location.utf8))
+        parts.append(i64le(event.startUnix))
+        parts.append(i64le(event.endUnix))
+        lp(Data(event.timezone.utf8))
+        parts.append(Data([event.allDay ? 1 : 0]))
+        lp(Data(event.rrule.utf8))
+        parts.append(event.createdBy)
+        parts.append(event.actorMemberPubkey)
+        parts.append(event.actorDevicePubkey)
+        parts.append(u64le(event.createdAt))
+        parts.append(u64le(event.updatedAt))
+        parts.append(Data([event.deleted ? 1 : 0]))
+        return sha256(concat(parts))
+    }
+
+    // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
+
+    /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||
+    /// sender_member || sender_device || recipient_member ||
+    /// recipient_device || u64le(created_at) || wrapped_key_hash)
+    /// No length prefixes — fixed-size fields raw, in this order.
+    public static func groupShareDigest(
+        groupId: Data,
+        sessionId: Data,
+        senderMemberPubkey: Data,
+        senderDevicePubkey: Data,
+        recipientMemberPubkey: Data,
+        recipientDevicePubkey: Data,
+        createdAt: UInt64,
+        wrappedKeyHash: Data
+    ) -> Data {
+        sha256(concat([
+            Data("TWGROUPSHARE\0".utf8),
+            groupId,
+            sessionId,
+            senderMemberPubkey,
+            senderDevicePubkey,
+            recipientMemberPubkey,
+            recipientDevicePubkey,
+            u64le(createdAt),
+            wrappedKeyHash,
+        ]))
+    }
+
+    /// Convenience over a GroupKeyShare value (signature excluded).
+    public static func groupShareDigest(share: GroupKeyShare) -> Data {
+        groupShareDigest(
+            groupId: share.groupId,
+            sessionId: share.sessionId,
+            senderMemberPubkey: share.senderMemberPubkey,
+            senderDevicePubkey: share.senderDevicePubkey,
+            recipientMemberPubkey: share.recipientMemberPubkey,
+            recipientDevicePubkey: share.recipientDevicePubkey,
+            createdAt: share.createdAt,
+            wrappedKeyHash: share.wrappedKeyHash
+        )
+    }
+}
+
+/// Group sender-session ratchet primitives, byte mirrors of
+/// `groupSession.ts` / Rust `sessions.rs`. The full session state
+/// machine is SWP2; these pure functions are what the KAT pins.
+public enum Ratchet {
+    /// message_key(i) = SHA256("TWMESSAGEKEY\0" || chain(i))
+    public static func messageKey(chainKey: Data) -> Data {
+        Digests.sha256(Digests.concat([Data("TWMESSAGEKEY\0".utf8), chainKey]))
+    }
+
+    /// chain(i+1) = SHA256("TWCHAINKEY\0" || chain(i)); chain(0) is the root.
+    public static func nextChainKey(chainKey: Data) -> Data {
+        Digests.sha256(Digests.concat([Data("TWCHAINKEY\0".utf8), chainKey]))
+    }
+
+    /// nonce(i) = SHA256("TWMSGNONCE\0" || message_key(i))[0..<24]
+    public static func messageNonce(messageKey: Data) -> Data {
+        Digests.sha256(Digests.concat([Data("TWMSGNONCE\0".utf8), messageKey])).prefix(24)
+    }
+
+    /// aad = "TWGROUPMSG\0" || group_id(16) || session_id(16) ||
+    /// u64le(index) || sender_member_pubkey(32)
+    public static func groupMessageAAD(
+        groupId: Data,
+        sessionId: Data,
+        index: UInt64,
+        senderMemberPubkey: Data
+    ) -> Data {
+        Digests.concat([
+            Data("TWGROUPMSG\0".utf8),
+            groupId,
+            sessionId,
+            Digests.u64le(index),
+            senderMemberPubkey,
+        ])
+    }
+}

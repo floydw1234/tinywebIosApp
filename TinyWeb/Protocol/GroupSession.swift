@@ -1,0 +1,751 @@
+import Foundation
+
+/// Stored ratchet state for one (session, sender) pair, mirroring
+/// `StoredSession` in groupSession.ts. Chain keys are hex; seeds
+/// never appear here (they stay in the Keychain).
+public struct StoredGroupSession: Codable, Equatable {
+    public var sessionId: String // hex
+    public var groupId: String // hex
+    public var senderMember: String // hex
+    public var senderDevice: String // hex
+    public var direction: String // "own" | "received"
+    /// Chain key for nextIndex (hex). Advances one-way.
+    public var chainKey: String
+    public var nextIndex: UInt64
+    /// Received: message keys for skipped indices, by index.
+    public var skipped: [String: String]
+    /// Own: message key per sent index, so the sender can re-read.
+    public var sentKeys: [String: String]
+    public var createdAt: UInt64
+
+    public init(
+        sessionId: String, groupId: String, senderMember: String, senderDevice: String,
+        direction: String, chainKey: String, nextIndex: UInt64,
+        skipped: [String: String] = [:], sentKeys: [String: String] = [:], createdAt: UInt64
+    ) {
+        self.sessionId = sessionId
+        self.groupId = groupId
+        self.senderMember = senderMember
+        self.senderDevice = senderDevice
+        self.direction = direction
+        self.chainKey = chainKey
+        self.nextIndex = nextIndex
+        self.skipped = skipped
+        self.sentKeys = sentKeys
+        self.createdAt = createdAt
+    }
+}
+
+/// Per-group bookkeeping, mirroring `GroupState` in groupSession.ts.
+public struct GroupMembershipState: Codable, Equatable {
+    public var membersKey: String
+    public var metadataParents: [String]
+    public var ownSessionId: String?
+
+    public init(membersKey: String = "", metadataParents: [String] = [], ownSessionId: String? = nil) {
+        self.membersKey = membersKey
+        self.metadataParents = metadataParents
+        self.ownSessionId = ownSessionId
+    }
+}
+
+/// The JSON state file: sessions + group state + the plaintext
+/// display cache (the ratchet is destructive, so decrypted texts
+/// are cached for display exactly as the page does).
+public struct GroupSessionStoreFile: Codable, Equatable {
+    public var sessions: [String: StoredGroupSession] = [:]
+    public var groupState: [String: GroupMembershipState] = [:]
+    public var plaintextCache: [String: String] = [:]
+
+    public init() {}
+}
+
+public enum GroupSessionError: Error, Equatable {
+    case identityUnavailable(String)
+    case malformed(String)
+    case shareRejected(String)
+    case sessionMissing(String)
+    /// The node retired this session after a membership change
+    /// (HTTP 403). The session has been marked stale; the caller
+    /// keeps its draft and sends again to rotate + resend.
+    case sessionRetired(groupIdHex: String, nodeMessage: String)
+}
+
+/// Result of `GroupSessionManager.encryptGroupMessage`.
+public struct EncryptedGroupSend {
+    public var message: Message
+    public var sessionId: String
+    public var index: UInt64
+    public var shareWarnings: [String]
+    public var metadataWarnings: [String]
+}
+
+/// Result of `GroupSessionManager.decryptGroupMessage`: exactly
+/// one of `text` / `error` is set, mirroring `GroupDecryptResult`.
+public struct GroupDecryptResult: Equatable {
+    public var text: String?
+    public var error: String?
+
+    public init(text: String? = nil, error: String? = nil) {
+        self.text = text
+        self.error = error
+    }
+}
+
+/// The stateful group session machine, mirroring
+/// `webui/src/utils/groupSession.ts` (and Rust `sessions.rs`):
+/// hash ratchet + XChaCha20-Poly1305 AEAD, GroupKeyShare envelopes
+/// (content type 25), skipped-key window 1000, sender state
+/// persisted BEFORE sealing and receiver state BEFORE plaintext
+/// is returned.
+///
+/// Storage: seeds stay in the Keychain (via the identity
+/// provider); this machine's JSON state file (chain keys, skipped
+/// keys, sent keys, group state, plaintext display cache) lives
+/// in the app documents directory — chain/root keys in it are
+/// sensitive, exactly as in the page's localStorage stores.
+public final class GroupSessionManager {
+    public static let maxMessageGap: UInt64 = 1000
+    public static let stateFileName = "tinyweb-group-sessions-v1.json"
+
+    private let identityProvider: () throws -> TinyWebIdentity
+    private let stateFileURL: URL
+    private let lock = NSLock()
+    private var storeFile: GroupSessionStoreFile
+
+    /// - Parameters:
+    ///   - identityProvider: supplies the enrolled member+device
+    ///     keypairs (from `EnrollmentManager.identity()` in the app).
+    ///   - stateFileURL: injectable for tests; defaults to the
+    ///     documents directory.
+    public init(
+        identityProvider: @escaping () throws -> TinyWebIdentity,
+        stateFileURL: URL? = nil
+    ) {
+        self.identityProvider = identityProvider
+        self.stateFileURL = stateFileURL ?? GroupSessionManager.defaultStateFileURL()
+        self.storeFile = GroupSessionManager.loadStoreFile(from: self.stateFileURL)
+    }
+
+    public static func defaultStateFileURL() -> URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return documents.appendingPathComponent(stateFileName)
+    }
+
+    private static func loadStoreFile(from url: URL) -> GroupSessionStoreFile {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(GroupSessionStoreFile.self, from: data)
+        else { return GroupSessionStoreFile() }
+        return decoded
+    }
+
+    private func persistLocked() throws {
+        let data = try JSONEncoder().encode(storeFile)
+        try data.write(to: stateFileURL, options: [.atomic])
+    }
+
+    private func identity() throws -> TinyWebIdentity {
+        do {
+            return try identityProvider()
+        } catch {
+            throw GroupSessionError.identityUnavailable(error.localizedDescription)
+        }
+    }
+
+    // MARK: Share construction + verification
+
+    /// Builds one signed share envelope (`buildShareEnvelope`):
+    /// the GroupKeyShare rides in the clear as the payload, signed
+    /// by the sender DEVICE key over TWGROUPSHARE; the root key is
+    /// the envelope's single keywrap (box to the recipient device).
+    public func buildShareEnvelope(
+        recipientMember: Data,
+        recipientDevice: Data,
+        groupId: Data,
+        sessionId: Data,
+        rootKey: Data,
+        createdAt: UInt64,
+        identity: TinyWebIdentity
+    ) throws -> Envelope {
+        let wrap = try SodiumKit.wrapKey(rootKey, recipientEd25519PublicKey: recipientDevice)
+        let wrappedKeyHash = Digests.sha256(wrap.wrappedKey)
+        var share = GroupKeyShare(
+            groupId: groupId,
+            sessionId: sessionId,
+            senderMemberPubkey: identity.member.publicKey,
+            senderDevicePubkey: identity.device.publicKey,
+            recipientMemberPubkey: recipientMember,
+            recipientDevicePubkey: recipientDevice,
+            createdAt: createdAt,
+            wrappedKeyHash: wrappedKeyHash,
+            signature: Data()
+        )
+        share.signature = try SodiumKit.signDetached(
+            message: Digests.groupShareDigest(share: share),
+            secretKey: identity.device.secretKey
+        )
+        let shareBytes = share.encoded()
+        let header = EnvelopeHeader(
+            version: 1,
+            contentType: TinyWebContentType.groupKeyShare,
+            schemaVersion: 1,
+            timestamp: createdAt,
+            senderPubkey: identity.device.publicKey,
+            recipientsPubkey: [recipientDevice],
+            groupId: groupId
+        )
+        let envelopeDigest = try Digests.envelopeDigest(header: header, ciphertext: shareBytes)
+        let envelopeSignature = try SodiumKit.signDetached(
+            message: envelopeDigest,
+            secretKey: identity.device.secretKey
+        )
+        return Envelope(
+            header: header,
+            payloadNonce: Data(repeating: 0, count: 24),
+            ephemeralPubkey: wrap.ephemeralPubkey,
+            payloadCiphertext: shareBytes,
+            keywraps: [KeyWrap(
+                recipientPubkey: recipientDevice,
+                keyNonce: wrap.keyNonce,
+                wrappedKey: wrap.wrappedKey
+            )],
+            signature: envelopeSignature
+        )
+    }
+
+    /// Client-side share verification, mirroring the page's
+    /// `verifyShareSignature` exactly: structure, header/payload
+    /// agreement, the wrap binding, then both signatures (envelope
+    /// + share) under the sender DEVICE key. Returns an error
+    /// string, or nil when the share is well-formed. Enrollment /
+    /// cert trust is enforced by the node at submit + ingest
+    /// (sessions.rs `verify_share_envelope`), as on the page.
+    public static func verifyShare(envelope: Envelope, share: GroupKeyShare) -> String? {
+        if envelope.header.contentType != TinyWebContentType.groupKeyShare {
+            return "envelope is not a group key share"
+        }
+        if envelope.header.senderPubkey != share.senderDevicePubkey {
+            return "header sender is not the share sender device"
+        }
+        if envelope.header.recipientsPubkey.count != 1
+            || envelope.header.recipientsPubkey[0] != share.recipientDevicePubkey {
+            return "header recipients are not the share recipient device"
+        }
+        if envelope.header.groupId != share.groupId {
+            return "header group is not the share group"
+        }
+        if envelope.keywraps.count != 1 { return "share envelope must carry exactly one key wrap" }
+        let wrap = envelope.keywraps[0]
+        if wrap.recipientPubkey != share.recipientDevicePubkey {
+            return "key wrap does not name the share recipient device"
+        }
+        if Digests.sha256(wrap.wrappedKey) != share.wrappedKeyHash {
+            return "key wrap does not match the share wrapped_key_hash"
+        }
+        guard let envelopeDigest = try? Digests.envelopeDigest(
+            header: envelope.header, ciphertext: envelope.payloadCiphertext
+        ), SodiumKit.verifyDetached(
+            signature: envelope.signature, message: envelopeDigest, publicKey: share.senderDevicePubkey
+        ) else { return "envelope signature does not verify" }
+        let digest = Digests.groupShareDigest(share: share)
+        if !SodiumKit.verifyDetached(
+            signature: share.signature, message: digest, publicKey: share.senderDevicePubkey
+        ) {
+            return "share signature does not verify"
+        }
+        return nil
+    }
+
+    // MARK: Session lifecycle
+
+    /// Starts a fresh sender session (`startGroupSession` minus
+    /// the network): random root + session id, our `own` ratchet
+    /// state persisted, one share envelope built per recipient
+    /// device. Returns the envelopes for the caller to submit.
+    /// Per-device build failures are warnings; if every share
+    /// fails, the whole start throws.
+    @discardableResult
+    public func startSession(
+        groupIdHex: String,
+        devices: [ShareRecipientDevice],
+        metadataParents: [String] = [],
+        now: UInt64 = UInt64(Date().timeIntervalSince1970)
+    ) throws -> (sessionId: String, envelopes: [Data], warnings: [String]) {
+        let identity = try identity()
+        guard let groupId = try? TinyWebHex.decode(groupIdHex), groupId.count == 16 else {
+            throw GroupSessionError.malformed("group id is not 16 bytes hex")
+        }
+        let rootKey = try SodiumKit.randomBytes(count: 32)
+        let sessionId = try SodiumKit.randomBytes(count: 16)
+        let sessionIdHex = sessionId.twHex
+
+        lock.lock()
+        defer { lock.unlock() }
+        storeFile.sessions[sessionIdHex] = StoredGroupSession(
+            sessionId: sessionIdHex,
+            groupId: groupIdHex,
+            senderMember: identity.member.publicKey.twHex,
+            senderDevice: identity.device.publicKey.twHex,
+            direction: "own",
+            chainKey: rootKey.twHex,
+            nextIndex: 0,
+            createdAt: now
+        )
+        var groupState = storeFile.groupState[groupIdHex] ?? GroupMembershipState()
+        groupState.metadataParents = metadataParents
+        groupState.ownSessionId = sessionIdHex
+        storeFile.groupState[groupIdHex] = groupState
+        try persistLocked()
+
+        var envelopes: [Data] = []
+        var warnings: [String] = []
+        for device in devices {
+            do {
+                let envelope = try buildShareEnvelope(
+                    recipientMember: TinyWebHex.decode(device.member_pubkey),
+                    recipientDevice: TinyWebHex.decode(device.device_pubkey),
+                    groupId: groupId,
+                    sessionId: sessionId,
+                    rootKey: rootKey,
+                    createdAt: now,
+                    identity: identity
+                )
+                envelopes.append(envelope.encoded())
+            } catch {
+                warnings.append("share to device \(TinyWebHex.short(device.device_pubkey)) failed: \(error.localizedDescription)")
+            }
+        }
+        if !devices.isEmpty && warnings.count == devices.count {
+            throw GroupSessionError.malformed("Could not hand out the group key to any device: \(warnings.joined(separator: "; "))")
+        }
+        return (sessionIdHex, envelopes, warnings)
+    }
+
+    /// The current own session for a group, starting one (via
+    /// `start`, which fetches the node's distribution) if none.
+    public func currentOwnSessionId(groupIdHex: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let sessionId = storeFile.groupState[groupIdHex]?.ownSessionId,
+              storeFile.sessions[sessionId]?.direction == "own" else { return nil }
+        return sessionId
+    }
+
+    /// Clears all local group-session state (enrollment reset):
+    /// sessions, group state and the plaintext cache, in memory
+    /// and the state file.
+    public func resetAllState() throws {
+        lock.lock(); defer { lock.unlock() }
+        storeFile = GroupSessionStoreFile()
+        try? FileManager.default.removeItem(at: stateFileURL)
+        try persistLocked()
+    }
+
+    /// Drops our own session for a group so the next send rotates
+    /// (`markGroupSessionStale`).
+    public func markGroupSessionStale(groupIdHex: String) {
+        lock.lock(); defer { lock.unlock() }
+        if let own = storeFile.groupState[groupIdHex]?.ownSessionId {
+            storeFile.sessions.removeValue(forKey: own)
+            storeFile.groupState[groupIdHex]?.ownSessionId = nil
+            try? persistLocked()
+        }
+    }
+
+    /// Records a group's member list (`noteGroupMembers`): returns
+    /// true when it changed since last seen, in which case our own
+    /// session is marked stale so the next send starts fresh.
+    @discardableResult
+    public func noteGroupMembers(_ group: NodeGroup) -> Bool {
+        noteGroupMembers(groupIdHex: group.group_id, membersHex: group.members)
+    }
+
+    @discardableResult
+    public func noteGroupMembers(groupIdHex: String, membersHex: [String]) -> Bool {
+        let membersKey = membersHex.sorted().joined(separator: ",")
+        lock.lock()
+        let previous = storeFile.groupState[groupIdHex]?.membersKey
+        var groupState = storeFile.groupState[groupIdHex] ?? GroupMembershipState()
+        groupState.membersKey = membersKey
+        storeFile.groupState[groupIdHex] = groupState
+        try? persistLocked()
+        lock.unlock()
+        if let previous, !previous.isEmpty, previous != membersKey {
+            markGroupSessionStale(groupIdHex: groupIdHex)
+            return true
+        }
+        return false
+    }
+
+    /// Accepts one share envelope as this device (`accept_share`
+    /// client half): verifies, unwraps the root with our device
+    /// key, persists `received` state. Returns false when the
+    /// share is not for us or the session is already held; throws
+    /// `shareRejected` with the page's reason on a bad share.
+    @discardableResult
+    public func acceptShare(envelope: Envelope) throws -> Bool {
+        let identity = try identity()
+        let share = try GroupKeyShare(decoding: envelope.payloadCiphertext)
+        guard share.recipientDevicePubkey == identity.device.publicKey else { return false }
+        let sessionIdHex = share.sessionId.twHex
+        lock.lock()
+        let alreadyHeld = storeFile.sessions[sessionIdHex] != nil
+        lock.unlock()
+        if alreadyHeld { return false }
+        if let problem = GroupSessionManager.verifyShare(envelope: envelope, share: share) {
+            throw GroupSessionError.shareRejected(problem)
+        }
+        guard envelope.keywraps.count == 1 else {
+            throw GroupSessionError.shareRejected("no key wrap")
+        }
+        let rootKey = try SodiumKit.unwrapKey(
+            wrappedKey: envelope.keywraps[0].wrappedKey,
+            keyNonce: envelope.keywraps[0].keyNonce,
+            ephemeralPubkey: envelope.ephemeralPubkey,
+            ourKeyPair: identity.device
+        )
+        lock.lock(); defer { lock.unlock() }
+        storeFile.sessions[sessionIdHex] = StoredGroupSession(
+            sessionId: sessionIdHex,
+            groupId: share.groupId.twHex,
+            senderMember: share.senderMemberPubkey.twHex,
+            senderDevice: share.senderDevicePubkey.twHex,
+            direction: "received",
+            chainKey: rootKey.twHex,
+            nextIndex: 0,
+            createdAt: share.createdAt
+        )
+        try persistLocked()
+        return true
+    }
+
+    /// Fetches shares addressed to this device and accepts the new
+    /// ones (`acceptPendingShares`). Bad shares are warnings,
+    /// never silently dropped.
+    public func acceptPendingShares(using client: TinyWebClient) async throws -> (accepted: [String], warnings: [String]) {
+        let identity = try identity()
+        let fetched = try await client.getContentRecent(
+            forHex: identity.device.publicKey.twHex,
+            contentType: TinyWebContentType.groupKeyShare,
+            limit: 200
+        )
+        var accepted: [String] = []
+        var warnings: [String] = []
+        for item in fetched {
+            do {
+                let envelope = try Envelope(decoding: TinyWebHex.decode(item.envelope))
+                let share = try GroupKeyShare(decoding: envelope.payloadCiphertext)
+                if try acceptShare(envelope: envelope) {
+                    accepted.append(share.sessionId.twHex)
+                }
+            } catch let error as GroupSessionError {
+                if case .shareRejected(let reason) = error {
+                    warnings.append("rejected a share: \(reason)")
+                } else {
+                    warnings.append("could not process a fetched share: \(error.localizedDescription)")
+                }
+            } catch {
+                warnings.append("could not process a fetched share: \(error.localizedDescription)")
+            }
+        }
+        return (accepted, warnings)
+    }
+
+    // MARK: Group messages
+
+    /// Encrypts one group text under our sender session
+    /// (`encryptGroupMessage` minus the network): the session must
+    /// already exist (see `startSession` / `ensureSession(using:)`).
+    /// Sender state advances and persists BEFORE sealing, so an
+    /// index is never reused even on failure. The returned message
+    /// also carries the metadata records to submit (content type
+    /// 35) for "recipients and times" parents, if any.
+    public func encryptGroupMessage(
+        groupIdHex: String,
+        membersHex: [String],
+        text: String,
+        now: UInt64 = UInt64(Date().timeIntervalSince1970)
+    ) throws -> (send: EncryptedGroupSend, metadataEnvelopes: [Data]) {
+        let identity = try identity()
+        guard let sessionIdHex = currentOwnSessionId(groupIdHex: groupIdHex) else {
+            throw GroupSessionError.sessionMissing("Sender session state is missing; start a session first.")
+        }
+        lock.lock()
+        guard var session = storeFile.sessions[sessionIdHex], session.direction == "own" else {
+            lock.unlock()
+            throw GroupSessionError.sessionMissing("Sender session state is missing; cannot encrypt the group message.")
+        }
+        let index = session.nextIndex
+        guard let chainKey = try? TinyWebHex.decode(session.chainKey), chainKey.count == 32 else {
+            lock.unlock()
+            throw GroupSessionError.malformed("stored chain key is not 32 bytes")
+        }
+        let messageKey = Ratchet.messageKey(chainKey: chainKey)
+        session.chainKey = Ratchet.nextChainKey(chainKey: chainKey).twHex
+        session.nextIndex = index + 1
+        session.sentKeys[String(index)] = messageKey.twHex
+        storeFile.sessions[sessionIdHex] = session
+        do {
+            try persistLocked()
+        } catch {
+            lock.unlock()
+            throw error
+        }
+        lock.unlock()
+
+        guard let groupId = try? TinyWebHex.decode(groupIdHex),
+              let sessionId = try? TinyWebHex.decode(sessionIdHex) else {
+            throw GroupSessionError.malformed("group/session id is not hex")
+        }
+        let plaintext = GroupMessage(text: text, groupId: groupId, mediaRef: Data(), replyToTimestamp: 0).encoded()
+        let nonce = Ratchet.messageNonce(messageKey: messageKey)
+        let aad = Ratchet.groupMessageAAD(
+            groupId: groupId, sessionId: sessionId, index: index,
+            senderMemberPubkey: identity.member.publicKey
+        )
+        let ciphertext = try SodiumKit.aeadSeal(
+            message: plaintext, key: messageKey, nonce: Data(nonce), additionalData: aad
+        )
+        let header = MessageHeader(
+            version: 1,
+            timestamp: now,
+            senderPubkey: identity.member.publicKey,
+            recipientsPubkey: membersHex.map { (try? TinyWebHex.decode($0)) ?? Data() },
+            groupId: groupId
+        )
+        let digest = try Digests.messageDigest(header: header, ciphertext: ciphertext)
+        let signature = try SodiumKit.signDetached(message: digest, secretKey: identity.member.secretKey)
+        let message = Message(
+            header: header,
+            payloadNonce: Data(nonce),
+            ephemeralPubkey: identity.device.publicKey,
+            payloadCiphertext: ciphertext,
+            keywraps: [],
+            signature: signature,
+            sessionId: sessionId,
+            messageIndex: index
+        )
+
+        // Metadata records for non-member parents (page: emitted
+        // alongside the send; failures are warnings, see caller).
+        var metadataEnvelopes: [Data] = []
+        lock.lock()
+        let parents = storeFile.groupState[groupIdHex]?.metadataParents ?? []
+        lock.unlock()
+        for parentHex in parents {
+            if let envelope = try? buildMetadataEnvelope(
+                groupId: groupId, sessionId: sessionId, messageIndex: index,
+                timestamp: now, membersHex: membersHex, parentHex: parentHex, identity: identity
+            ) {
+                metadataEnvelopes.append(envelope)
+            }
+        }
+        let send = EncryptedGroupSend(
+            message: message, sessionId: sessionIdHex, index: index,
+            shareWarnings: [], metadataWarnings: []
+        )
+        return (send, metadataEnvelopes)
+    }
+
+    private func buildMetadataEnvelope(
+        groupId: Data, sessionId: Data, messageIndex: UInt64, timestamp: UInt64,
+        membersHex: [String], parentHex: String, identity: TinyWebIdentity
+    ) throws -> Data {
+        guard let parent = try? TinyWebHex.decode(parentHex) else {
+            throw GroupSessionError.malformed("metadata parent is not hex")
+        }
+        let metadata = ConversationMetadata(
+            groupId: groupId,
+            senderMemberPubkey: identity.member.publicKey,
+            recipientMemberPubkeys: membersHex.map { (try? TinyWebHex.decode($0)) ?? Data() },
+            messageTimestamp: timestamp,
+            sessionId: sessionId,
+            messageIndex: messageIndex
+        )
+        let payload = try SodiumKit.encryptPayload(
+            plaintext: metadata.encoded(),
+            recipientEd25519Pubkeys: [parent]
+        )
+        let header = EnvelopeHeader(
+            version: 1,
+            contentType: TinyWebContentType.conversationMetadata,
+            schemaVersion: 1,
+            timestamp: timestamp,
+            senderPubkey: identity.member.publicKey,
+            recipientsPubkey: [parent],
+            groupId: groupId
+        )
+        let digest = try Digests.envelopeDigest(header: header, ciphertext: payload.ciphertext)
+        let signature = try SodiumKit.signDetached(message: digest, secretKey: identity.member.secretKey)
+        return Envelope(header: header, encryptedPayload: payload, signature: signature).encoded()
+    }
+
+    /// Decrypts one session message (`decryptGroupMessage`): a
+    /// byte mirror of sessions.rs — plaintext cache first, own
+    /// messages from cached sent keys, skipped keys consumed once,
+    /// replay / too-far-ahead rejections with reasons, receiver
+    /// state persisted before plaintext is returned.
+    public func decryptGroupMessage(_ message: Message) -> GroupDecryptResult {
+        guard !message.sessionId.isEmpty else {
+            return GroupDecryptResult(error: "not a session message")
+        }
+        let sessionIdHex = message.sessionId.twHex
+        let senderHex = message.header.senderPubkey.twHex
+        let cacheKey = "\(sessionIdHex):\(senderHex):\(message.messageIndex)"
+
+        lock.lock()
+        if let cached = storeFile.plaintextCache[cacheKey] {
+            lock.unlock()
+            return GroupDecryptResult(text: cached)
+        }
+        guard let session = storeFile.sessions[sessionIdHex] else {
+            lock.unlock()
+            return GroupDecryptResult(error: "no session key held for session \(TinyWebHex.short(sessionIdHex)) — the share has not been received yet")
+        }
+        lock.unlock()
+
+        let index = message.messageIndex
+        let groupId = message.header.groupId ?? (try? TinyWebHex.decode(session.groupId)) ?? Data()
+        let senderMember = message.header.senderPubkey
+        let nonce = message.payloadNonce
+        let ciphertext = message.payloadCiphertext
+
+        func tryOpen(messageKey: Data) -> GroupDecryptResult {
+            do {
+                let aad = Ratchet.groupMessageAAD(
+                    groupId: groupId, sessionId: message.sessionId, index: index,
+                    senderMemberPubkey: senderMember
+                )
+                let plaintext = try SodiumKit.aeadOpen(
+                    ciphertext: ciphertext, key: messageKey, nonce: nonce, additionalData: aad
+                )
+                let text = try GroupMessage(decoding: plaintext).text
+                lock.lock()
+                storeFile.plaintextCache[cacheKey] = text
+                try? persistLocked()
+                lock.unlock()
+                return GroupDecryptResult(text: text)
+            } catch {
+                return GroupDecryptResult(error: "decryption failed (bad ciphertext or wrong session key)")
+            }
+        }
+
+        if session.direction == "own" {
+            guard let sentKeyHex = session.sentKeys[String(index)],
+                  let sentKey = try? TinyWebHex.decode(sentKeyHex) else {
+                return GroupDecryptResult(error: "own message key was not cached for this index")
+            }
+            return tryOpen(messageKey: sentKey)
+        }
+
+        lock.lock()
+        var working = storeFile.sessions[sessionIdHex] ?? session
+        if let skippedHex = working.skipped[String(index)],
+           let skippedKey = try? TinyWebHex.decode(skippedHex) {
+            lock.unlock()
+            let result = tryOpen(messageKey: skippedKey)
+            if result.text != nil {
+                lock.lock()
+                storeFile.sessions[sessionIdHex]?.skipped.removeValue(forKey: String(index))
+                try? persistLocked()
+                lock.unlock()
+            }
+            return result
+        }
+        if index < working.nextIndex {
+            lock.unlock()
+            return GroupDecryptResult(error: "replay: message index \(index) was already consumed")
+        }
+        if index > working.nextIndex + GroupSessionManager.maxMessageGap {
+            lock.unlock()
+            return GroupDecryptResult(error: "message index \(index) is too far ahead (next expected \(working.nextIndex))")
+        }
+        guard var chainKey = try? TinyWebHex.decode(working.chainKey), chainKey.count == 32 else {
+            lock.unlock()
+            return GroupDecryptResult(error: "stored chain key is not 32 bytes")
+        }
+        var current = working.nextIndex
+        while current < index {
+            working.skipped[String(current)] = Ratchet.messageKey(chainKey: chainKey).twHex
+            chainKey = Ratchet.nextChainKey(chainKey: chainKey)
+            current += 1
+        }
+        let messageKey = Ratchet.messageKey(chainKey: chainKey)
+        working.chainKey = Ratchet.nextChainKey(chainKey: chainKey).twHex
+        working.nextIndex = index + 1
+        storeFile.sessions[sessionIdHex] = working
+        try? persistLocked()
+        lock.unlock()
+        return tryOpen(messageKey: messageKey)
+    }
+
+    // MARK: Network flows (page encryptGroupMessage + Messages.tsx send)
+
+    /// Ensures an own session exists, starting (and submitting
+    /// shares for) a fresh one via the node's B4 distribution
+    /// when needed (`ensureGroupSession` / `startGroupSession`).
+    @discardableResult
+    public func ensureSession(using client: TinyWebClient, groupIdHex: String) async throws -> (sessionId: String, warnings: [String]) {
+        if let existing = currentOwnSessionId(groupIdHex: groupIdHex) {
+            return (existing, [])
+        }
+        let identity = try identity()
+        let recipients = try await client.getGroupShareRecipients(
+            groupId: groupIdHex, senderDeviceHex: identity.device.publicKey.twHex
+        )
+        let started = try startSession(
+            groupIdHex: groupIdHex,
+            devices: recipients.devices,
+            metadataParents: recipients.metadata_parents
+        )
+        var warnings = started.warnings
+        for envelopeBytes in started.envelopes {
+            do {
+                try await client.submitContent(envelopeBytes)
+            } catch {
+                warnings.append("share submit failed: \(error.localizedDescription)")
+            }
+        }
+        // As on the page: if every device's share failed, fail loudly.
+        if !recipients.devices.isEmpty && warnings.count == recipients.devices.count {
+            throw GroupSessionError.malformed("Could not hand out the group key to any device: \(warnings.joined(separator: "; "))")
+        }
+        return (started.sessionId, warnings)
+    }
+
+    /// Full group send: ensure session, encrypt, submit metadata
+    /// records, submit the message. A node 403 "retired" answer
+    /// marks the session stale and throws
+    /// `GroupSessionError.sessionRetired` — the distinct
+    /// rotate-and-resend signal (the caller keeps its draft and
+    /// sends again, which starts a fresh session).
+    @discardableResult
+    public func sendGroupText(
+        using client: TinyWebClient,
+        group: NodeGroup,
+        text: String,
+        now: UInt64 = UInt64(Date().timeIntervalSince1970)
+    ) async throws -> EncryptedGroupSend {
+        let ensured = try await ensureSession(using: client, groupIdHex: group.group_id)
+        var encrypted = try encryptGroupMessage(
+            groupIdHex: group.group_id, membersHex: group.members, text: text, now: now
+        )
+        encrypted.send.shareWarnings = ensured.warnings
+        for envelopeBytes in encrypted.metadataEnvelopes {
+            do {
+                try await client.submitContent(envelopeBytes)
+            } catch {
+                encrypted.send.metadataWarnings.append("metadata record failed: \(error.localizedDescription)")
+            }
+        }
+        do {
+            try await client.submitMessage(encrypted.send.message.encoded())
+        } catch let error as TinyWebClientError {
+            if error.status == 403 && error.message.lowercased().contains("retired") {
+                markGroupSessionStale(groupIdHex: group.group_id)
+                throw GroupSessionError.sessionRetired(groupIdHex: group.group_id, nodeMessage: error.message)
+            }
+            throw error
+        }
+        return encrypted.send
+    }
+}

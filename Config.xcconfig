@@ -1,0 +1,7 @@
+// TinyWeb build configuration (committed defaults).
+// The coordinator creates Local.xcconfig on the Mac with the real
+// TW_API_KEY; it is gitignored and never committed.
+
+TW_API_KEY =
+TW_NODE_BASE = https:/$()/dev.tinyweb.win/api
+#include? "Local.xcconfig"

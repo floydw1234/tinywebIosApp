@@ -1,0 +1,711 @@
+import Foundation
+
+/// Protobuf message types mirroring `webui/src/utils/protobuf.ts`
+/// and `tinywebrust-assembly/proto/*.proto`. Decoding is tolerant:
+/// unknown fields are skipped and missing fields take proto3
+/// defaults. Encoding applies proto3 elision via ProtobufWriter.
+
+public struct MessageHeader: Equatable {
+    public var version: UInt32
+    public var timestamp: UInt64
+    public var senderPubkey: Data
+    public var recipientsPubkey: [Data]
+    public var groupId: Data?
+
+    public init(
+        version: UInt32 = 1,
+        timestamp: UInt64 = 0,
+        senderPubkey: Data = Data(),
+        recipientsPubkey: [Data] = [],
+        groupId: Data? = nil
+    ) {
+        self.version = version
+        self.timestamp = timestamp
+        self.senderPubkey = senderPubkey
+        self.recipientsPubkey = recipientsPubkey
+        self.groupId = groupId
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeUInt32Field(1, version)
+        w.writeUInt64Field(2, timestamp)
+        w.writeBytesField(3, senderPubkey)
+        w.writeRepeatedBytesField(4, recipientsPubkey)
+        w.writeBytesField(5, groupId ?? Data())
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 0): version = UInt32(truncatingIfNeeded: try r.readVarint())
+            case (2, 0): timestamp = try r.readVarint()
+            case (3, 2): senderPubkey = try r.readLengthDelimited()
+            case (4, 2): recipientsPubkey.append(try r.readLengthDelimited())
+            case (5, 2):
+                let value = try r.readLengthDelimited()
+                groupId = value.isEmpty ? nil : value
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+public struct EnvelopeHeader: Equatable {
+    public var version: UInt32
+    public var contentType: UInt32
+    public var schemaVersion: UInt32
+    public var timestamp: UInt64
+    public var senderPubkey: Data
+    public var recipientsPubkey: [Data]
+    public var groupId: Data?
+
+    public init(
+        version: UInt32 = 1,
+        contentType: UInt32 = 0,
+        schemaVersion: UInt32 = 1,
+        timestamp: UInt64 = 0,
+        senderPubkey: Data = Data(),
+        recipientsPubkey: [Data] = [],
+        groupId: Data? = nil
+    ) {
+        self.version = version
+        self.contentType = contentType
+        self.schemaVersion = schemaVersion
+        self.timestamp = timestamp
+        self.senderPubkey = senderPubkey
+        self.recipientsPubkey = recipientsPubkey
+        self.groupId = groupId
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeUInt32Field(1, version)
+        w.writeUInt32Field(2, contentType)
+        w.writeUInt32Field(3, schemaVersion)
+        w.writeUInt64Field(4, timestamp)
+        w.writeBytesField(5, senderPubkey)
+        w.writeRepeatedBytesField(6, recipientsPubkey)
+        w.writeBytesField(7, groupId ?? Data())
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 0): version = UInt32(truncatingIfNeeded: try r.readVarint())
+            case (2, 0): contentType = UInt32(truncatingIfNeeded: try r.readVarint())
+            case (3, 0): schemaVersion = UInt32(truncatingIfNeeded: try r.readVarint())
+            case (4, 0): timestamp = try r.readVarint()
+            case (5, 2): senderPubkey = try r.readLengthDelimited()
+            case (6, 2): recipientsPubkey.append(try r.readLengthDelimited())
+            case (7, 2):
+                let value = try r.readLengthDelimited()
+                groupId = value.isEmpty ? nil : value
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// One per-recipient key wrap (MessageRecipientKeyWrap /
+/// RecipientKeyWrap / ClientRequestKeyWrap share this layout).
+public struct KeyWrap: Equatable {
+    public var recipientPubkey: Data
+    public var keyNonce: Data
+    public var wrappedKey: Data
+
+    public init(recipientPubkey: Data = Data(), keyNonce: Data = Data(), wrappedKey: Data = Data()) {
+        self.recipientPubkey = recipientPubkey
+        self.keyNonce = keyNonce
+        self.wrappedKey = wrappedKey
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, recipientPubkey)
+        w.writeBytesField(2, keyNonce)
+        w.writeBytesField(3, wrappedKey)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): recipientPubkey = try r.readLengthDelimited()
+            case (2, 2): keyNonce = try r.readLengthDelimited()
+            case (3, 2): wrappedKey = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// The raw Message wire form (message.proto fields 1-8).
+public struct Message: Equatable {
+    public var header: MessageHeader
+    public var payloadNonce: Data
+    public var ephemeralPubkey: Data
+    public var payloadCiphertext: Data
+    public var keywraps: [KeyWrap]
+    public var signature: Data
+    public var sessionId: Data
+    public var messageIndex: UInt64
+
+    public init(
+        header: MessageHeader = MessageHeader(),
+        payloadNonce: Data = Data(),
+        ephemeralPubkey: Data = Data(),
+        payloadCiphertext: Data = Data(),
+        keywraps: [KeyWrap] = [],
+        signature: Data = Data(),
+        sessionId: Data = Data(),
+        messageIndex: UInt64 = 0
+    ) {
+        self.header = header
+        self.payloadNonce = payloadNonce
+        self.ephemeralPubkey = ephemeralPubkey
+        self.payloadCiphertext = payloadCiphertext
+        self.keywraps = keywraps
+        self.signature = signature
+        self.sessionId = sessionId
+        self.messageIndex = messageIndex
+    }
+
+    /// Builds a Message from an EncryptedPayload, mirroring
+    /// `serializeMessage` in protobuf.ts: keywraps are aligned to
+    /// header recipient order, and omitted entirely for session
+    /// messages (non-empty sessionId).
+    public init(
+        header: MessageHeader,
+        encryptedPayload: EncryptedPayload,
+        signature: Data,
+        sessionId: Data = Data(),
+        messageIndex: UInt64 = 0
+    ) {
+        self.header = header
+        self.payloadNonce = encryptedPayload.nonce
+        self.ephemeralPubkey = encryptedPayload.ephemeralPubkey
+        self.payloadCiphertext = encryptedPayload.ciphertext
+        if sessionId.isEmpty {
+            self.keywraps = header.recipientsPubkey.enumerated().map { index, recipient in
+                KeyWrap(
+                    recipientPubkey: recipient,
+                    keyNonce: index < encryptedPayload.keyNonces.count ? encryptedPayload.keyNonces[index] : Data(),
+                    wrappedKey: index < encryptedPayload.encryptedKeys.count ? encryptedPayload.encryptedKeys[index] : Data()
+                )
+            }
+        } else {
+            self.keywraps = []
+        }
+        self.signature = signature
+        self.sessionId = sessionId
+        self.messageIndex = messageIndex
+    }
+
+    /// Rebuilds the EncryptedPayload, aligning wrapped keys to the
+    /// header recipient order as `payloadFromParts` does.
+    public var encryptedPayload: EncryptedPayload {
+        var payload = EncryptedPayload.empty
+        payload.ciphertext = payloadCiphertext
+        payload.nonce = payloadNonce
+        payload.ephemeralPubkey = ephemeralPubkey
+        payload.numRecipients = header.recipientsPubkey.count
+        for recipient in header.recipientsPubkey {
+            if let wrap = keywraps.first(where: { $0.recipientPubkey == recipient }) {
+                payload.encryptedKeys.append(wrap.wrappedKey)
+                payload.keyNonces.append(wrap.keyNonce)
+            } else {
+                payload.encryptedKeys.append(Data())
+                payload.keyNonces.append(Data())
+            }
+        }
+        return payload
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeMessageField(1, header.encoded())
+        w.writeBytesField(2, payloadNonce)
+        w.writeBytesField(3, ephemeralPubkey)
+        w.writeBytesField(4, payloadCiphertext)
+        for wrap in keywraps {
+            w.writeMessageField(5, wrap.encoded())
+        }
+        w.writeBytesField(6, signature)
+        w.writeBytesField(7, sessionId)
+        w.writeUInt64Field(8, messageIndex)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): header = try MessageHeader(decoding: r.readLengthDelimited())
+            case (2, 2): payloadNonce = try r.readLengthDelimited()
+            case (3, 2): ephemeralPubkey = try r.readLengthDelimited()
+            case (4, 2): payloadCiphertext = try r.readLengthDelimited()
+            case (5, 2): keywraps.append(try KeyWrap(decoding: r.readLengthDelimited()))
+            case (6, 2): signature = try r.readLengthDelimited()
+            case (7, 2): sessionId = try r.readLengthDelimited()
+            case (8, 0): messageIndex = try r.readVarint()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+public struct MessageList: Equatable {
+    public var messages: [Message]
+    public var totalCount: UInt32
+
+    public init(messages: [Message] = [], totalCount: UInt32 = 0) {
+        self.messages = messages
+        self.totalCount = totalCount
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        for message in messages {
+            w.writeMessageField(1, message.encoded())
+        }
+        w.writeUInt32Field(2, totalCount)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): messages.append(try Message(decoding: r.readLengthDelimited()))
+            case (2, 0): totalCount = UInt32(truncatingIfNeeded: try r.readVarint())
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// The raw Envelope wire form (envelope.proto). Group key shares
+/// and calendar events ride this layout with the payload in the
+/// clear, so the fields are carried verbatim.
+public struct Envelope: Equatable {
+    public var header: EnvelopeHeader
+    public var payloadNonce: Data
+    public var ephemeralPubkey: Data
+    public var payloadCiphertext: Data
+    public var keywraps: [KeyWrap]
+    public var signature: Data
+
+    public init(
+        header: EnvelopeHeader = EnvelopeHeader(),
+        payloadNonce: Data = Data(),
+        ephemeralPubkey: Data = Data(),
+        payloadCiphertext: Data = Data(),
+        keywraps: [KeyWrap] = [],
+        signature: Data = Data()
+    ) {
+        self.header = header
+        self.payloadNonce = payloadNonce
+        self.ephemeralPubkey = ephemeralPubkey
+        self.payloadCiphertext = payloadCiphertext
+        self.keywraps = keywraps
+        self.signature = signature
+    }
+
+    /// Builds an Envelope from an EncryptedPayload, mirroring
+    /// `serializeEnvelope` in protobuf.ts.
+    public init(header: EnvelopeHeader, encryptedPayload: EncryptedPayload, signature: Data) {
+        self.header = header
+        self.payloadNonce = encryptedPayload.nonce
+        self.ephemeralPubkey = encryptedPayload.ephemeralPubkey
+        self.payloadCiphertext = encryptedPayload.ciphertext
+        self.keywraps = header.recipientsPubkey.enumerated().map { index, recipient in
+            KeyWrap(
+                recipientPubkey: recipient,
+                keyNonce: index < encryptedPayload.keyNonces.count ? encryptedPayload.keyNonces[index] : Data(),
+                wrappedKey: index < encryptedPayload.encryptedKeys.count ? encryptedPayload.encryptedKeys[index] : Data()
+            )
+        }
+        self.signature = signature
+    }
+
+    /// Rebuilds the EncryptedPayload aligned to header recipient order.
+    public var encryptedPayload: EncryptedPayload {
+        var payload = EncryptedPayload.empty
+        payload.ciphertext = payloadCiphertext
+        payload.nonce = payloadNonce
+        payload.ephemeralPubkey = ephemeralPubkey
+        payload.numRecipients = header.recipientsPubkey.count
+        for recipient in header.recipientsPubkey {
+            if let wrap = keywraps.first(where: { $0.recipientPubkey == recipient }) {
+                payload.encryptedKeys.append(wrap.wrappedKey)
+                payload.keyNonces.append(wrap.keyNonce)
+            } else {
+                payload.encryptedKeys.append(Data())
+                payload.keyNonces.append(Data())
+            }
+        }
+        return payload
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeMessageField(1, header.encoded())
+        w.writeBytesField(2, payloadNonce)
+        w.writeBytesField(3, ephemeralPubkey)
+        w.writeBytesField(4, payloadCiphertext)
+        for wrap in keywraps {
+            w.writeMessageField(5, wrap.encoded())
+        }
+        w.writeBytesField(6, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): header = try EnvelopeHeader(decoding: r.readLengthDelimited())
+            case (2, 2): payloadNonce = try r.readLengthDelimited()
+            case (3, 2): ephemeralPubkey = try r.readLengthDelimited()
+            case (4, 2): payloadCiphertext = try r.readLengthDelimited()
+            case (5, 2): keywraps.append(try KeyWrap(decoding: r.readLengthDelimited()))
+            case (6, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+public struct DeviceCertificate: Equatable {
+    public var memberPubkey: Data
+    public var devicePubkey: Data
+    public var label: String
+    public var issuedAt: UInt64
+    public var expiresAt: UInt64
+    public var signature: Data
+
+    public init(
+        memberPubkey: Data = Data(),
+        devicePubkey: Data = Data(),
+        label: String = "",
+        issuedAt: UInt64 = 0,
+        expiresAt: UInt64 = 0,
+        signature: Data = Data()
+    ) {
+        self.memberPubkey = memberPubkey
+        self.devicePubkey = devicePubkey
+        self.label = label
+        self.issuedAt = issuedAt
+        self.expiresAt = expiresAt
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, memberPubkey)
+        w.writeBytesField(2, devicePubkey)
+        w.writeStringField(3, label)
+        w.writeUInt64Field(4, issuedAt)
+        w.writeUInt64Field(5, expiresAt)
+        w.writeBytesField(6, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): memberPubkey = try r.readLengthDelimited()
+            case (2, 2): devicePubkey = try r.readLengthDelimited()
+            case (3, 2): label = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (4, 0): issuedAt = try r.readVarint()
+            case (5, 0): expiresAt = try r.readVarint()
+            case (6, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+public struct GroupKeyShare: Equatable {
+    public var groupId: Data
+    public var sessionId: Data
+    public var senderMemberPubkey: Data
+    public var senderDevicePubkey: Data
+    public var recipientMemberPubkey: Data
+    public var recipientDevicePubkey: Data
+    public var createdAt: UInt64
+    public var wrappedKeyHash: Data
+    public var signature: Data
+
+    public init(
+        groupId: Data = Data(),
+        sessionId: Data = Data(),
+        senderMemberPubkey: Data = Data(),
+        senderDevicePubkey: Data = Data(),
+        recipientMemberPubkey: Data = Data(),
+        recipientDevicePubkey: Data = Data(),
+        createdAt: UInt64 = 0,
+        wrappedKeyHash: Data = Data(),
+        signature: Data = Data()
+    ) {
+        self.groupId = groupId
+        self.sessionId = sessionId
+        self.senderMemberPubkey = senderMemberPubkey
+        self.senderDevicePubkey = senderDevicePubkey
+        self.recipientMemberPubkey = recipientMemberPubkey
+        self.recipientDevicePubkey = recipientDevicePubkey
+        self.createdAt = createdAt
+        self.wrappedKeyHash = wrappedKeyHash
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, groupId)
+        w.writeBytesField(2, sessionId)
+        w.writeBytesField(3, senderMemberPubkey)
+        w.writeBytesField(4, senderDevicePubkey)
+        w.writeBytesField(5, recipientMemberPubkey)
+        w.writeBytesField(6, recipientDevicePubkey)
+        w.writeUInt64Field(7, createdAt)
+        w.writeBytesField(8, wrappedKeyHash)
+        w.writeBytesField(9, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): groupId = try r.readLengthDelimited()
+            case (2, 2): sessionId = try r.readLengthDelimited()
+            case (3, 2): senderMemberPubkey = try r.readLengthDelimited()
+            case (4, 2): senderDevicePubkey = try r.readLengthDelimited()
+            case (5, 2): recipientMemberPubkey = try r.readLengthDelimited()
+            case (6, 2): recipientDevicePubkey = try r.readLengthDelimited()
+            case (7, 0): createdAt = try r.readVarint()
+            case (8, 2): wrappedKeyHash = try r.readLengthDelimited()
+            case (9, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// Group chat plaintext (content.proto GroupMessage).
+public struct GroupMessage: Equatable {
+    public var text: String
+    public var groupId: Data
+    public var mediaRef: Data
+    public var replyToTimestamp: UInt64
+
+    public init(text: String = "", groupId: Data = Data(), mediaRef: Data = Data(), replyToTimestamp: UInt64 = 0) {
+        self.text = text
+        self.groupId = groupId
+        self.mediaRef = mediaRef
+        self.replyToTimestamp = replyToTimestamp
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeStringField(1, text)
+        w.writeBytesField(2, groupId)
+        w.writeBytesField(3, mediaRef)
+        w.writeUInt64Field(4, replyToTimestamp)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): text = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (2, 2): groupId = try r.readLengthDelimited()
+            case (3, 2): mediaRef = try r.readLengthDelimited()
+            case (4, 0): replyToTimestamp = try r.readVarint()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+public struct CalendarEvent: Equatable {
+    public var eventId: Data
+    public var title: String
+    public var notes: String
+    public var location: String
+    public var startUnix: Int64
+    public var endUnix: Int64
+    public var timezone: String
+    public var allDay: Bool
+    public var rrule: String
+    public var createdBy: Data
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var createdAt: UInt64
+    public var updatedAt: UInt64
+    public var deleted: Bool
+    public var signature: Data
+
+    public init(
+        eventId: Data = Data(),
+        title: String = "",
+        notes: String = "",
+        location: String = "",
+        startUnix: Int64 = 0,
+        endUnix: Int64 = 0,
+        timezone: String = "",
+        allDay: Bool = false,
+        rrule: String = "",
+        createdBy: Data = Data(),
+        actorMemberPubkey: Data = Data(),
+        actorDevicePubkey: Data = Data(),
+        createdAt: UInt64 = 0,
+        updatedAt: UInt64 = 0,
+        deleted: Bool = false,
+        signature: Data = Data()
+    ) {
+        self.eventId = eventId
+        self.title = title
+        self.notes = notes
+        self.location = location
+        self.startUnix = startUnix
+        self.endUnix = endUnix
+        self.timezone = timezone
+        self.allDay = allDay
+        self.rrule = rrule
+        self.createdBy = createdBy
+        self.actorMemberPubkey = actorMemberPubkey
+        self.actorDevicePubkey = actorDevicePubkey
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deleted = deleted
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, eventId)
+        w.writeStringField(2, title)
+        w.writeStringField(3, notes)
+        w.writeStringField(4, location)
+        w.writeInt64Field(5, startUnix)
+        w.writeInt64Field(6, endUnix)
+        w.writeStringField(7, timezone)
+        w.writeBoolField(8, allDay)
+        w.writeStringField(9, rrule)
+        w.writeBytesField(10, createdBy)
+        w.writeBytesField(11, actorMemberPubkey)
+        w.writeBytesField(12, actorDevicePubkey)
+        w.writeUInt64Field(13, createdAt)
+        w.writeUInt64Field(14, updatedAt)
+        w.writeBoolField(15, deleted)
+        w.writeBytesField(16, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): eventId = try r.readLengthDelimited()
+            case (2, 2): title = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (3, 2): notes = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (4, 2): location = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (5, 0): startUnix = Int64(bitPattern: try r.readVarint())
+            case (6, 0): endUnix = Int64(bitPattern: try r.readVarint())
+            case (7, 2): timezone = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (8, 0): allDay = try r.readVarint() != 0
+            case (9, 2): rrule = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (10, 2): createdBy = try r.readLengthDelimited()
+            case (11, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (12, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (13, 0): createdAt = try r.readVarint()
+            case (14, 0): updatedAt = try r.readVarint()
+            case (15, 0): deleted = try r.readVarint() != 0
+            case (16, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+public struct ConversationMetadata: Equatable {
+    public var groupId: Data
+    public var senderMemberPubkey: Data
+    public var recipientMemberPubkeys: [Data]
+    public var messageTimestamp: UInt64
+    public var sessionId: Data
+    public var messageIndex: UInt64
+
+    public init(
+        groupId: Data = Data(),
+        senderMemberPubkey: Data = Data(),
+        recipientMemberPubkeys: [Data] = [],
+        messageTimestamp: UInt64 = 0,
+        sessionId: Data = Data(),
+        messageIndex: UInt64 = 0
+    ) {
+        self.groupId = groupId
+        self.senderMemberPubkey = senderMemberPubkey
+        self.recipientMemberPubkeys = recipientMemberPubkeys
+        self.messageTimestamp = messageTimestamp
+        self.sessionId = sessionId
+        self.messageIndex = messageIndex
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, groupId)
+        w.writeBytesField(2, senderMemberPubkey)
+        w.writeRepeatedBytesField(3, recipientMemberPubkeys)
+        w.writeUInt64Field(4, messageTimestamp)
+        w.writeBytesField(5, sessionId)
+        w.writeUInt64Field(6, messageIndex)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): groupId = try r.readLengthDelimited()
+            case (2, 2): senderMemberPubkey = try r.readLengthDelimited()
+            case (3, 2): recipientMemberPubkeys.append(try r.readLengthDelimited())
+            case (4, 0): messageTimestamp = try r.readVarint()
+            case (5, 2): sessionId = try r.readLengthDelimited()
+            case (6, 0): messageIndex = try r.readVarint()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}

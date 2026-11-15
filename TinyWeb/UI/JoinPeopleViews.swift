@@ -1,0 +1,166 @@
+import SwiftUI
+
+/// Join feature (id `join`): enrollment state machine UI.
+struct JoinView: View {
+    @ObservedObject var model: AppModel
+    @State private var showResetConfirm = false
+
+    var body: some View {
+        NavigationStack {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(spacing: 16) {
+                    ErrorBanner(model: model)
+                    switch model.meta?.phase {
+                    case .enrolled: enrolledCard
+                    case .pending: pendingCard
+                    default: unenrolledCard
+                    }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle("Join")
+        }
+    }
+
+    private var unenrolledCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Join this family").font(.title3).bold()
+                Text(model.statusText).font(.subheadline).foregroundStyle(.secondary)
+                TextField("Display name", text: $model.displayNameDraft)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Device label", text: $model.deviceLabelDraft)
+                    .textFieldStyle(.roundedBorder)
+                Button {
+                    Task { await model.createIdentityAndBegin() }
+                } label: {
+                    Text("Create keys & begin").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(model.isLoading
+                    || model.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    private var pendingCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Pairing code").font(.title3).bold()
+                Text(model.pairingCode ?? "—")
+                    .font(.system(size: 44, weight: .bold, design: .monospaced))
+                if let expires = model.meta?.expiresAt {
+                    Text("Expires \(AppModel.formatTime(expires))")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(model.statusText).font(.subheadline)
+                }
+                Button {
+                    Task { await model.checkNow() }
+                } label: {
+                    Text("Check now").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+            }
+        }
+    }
+
+    private var enrolledCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Enrolled", systemImage: "checkmark.seal.fill")
+                    .font(.title3).bold()
+                if let meta = model.meta {
+                    row("Member", TinyWebHex.short(meta.memberPubkey))
+                    row("Device", TinyWebHex.short(meta.devicePubkey))
+                }
+                row("Node", model.configuration.baseURL.absoluteString)
+                row("Apps", enabledAppsSummary)
+                if model.isLoading { ProgressView() }
+                HStack {
+                    Button {
+                        Task { await model.refreshAll() }
+                    } label: { Text("Refresh") }
+                        .buttonStyle(.glass)
+                    Spacer()
+                    Button(role: .destructive) { showResetConfirm = true } label: {
+                        Text("Reset")
+                    }
+                    .buttonStyle(.glass)
+                }
+            }
+        }
+        .confirmationDialog(
+            "Reset enrollment? This forgets this device's keys and group state.",
+            isPresented: $showResetConfirm, titleVisibility: .visible
+        ) {
+            Button("Reset enrollment", role: .destructive) { model.resetEnrollment() }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var enabledAppsSummary: String {
+        guard let apps = model.familyConfig.enabledApps else { return "All (unrestricted)" }
+        return apps.isEmpty ? "None" : apps.joined(separator: ", ")
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.subheadline).multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+/// People feature (id `people`): GET /users, tap → chat thread.
+struct PeopleView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        NavigationStack {
+        ZStack {
+            AppBackground()
+            VStack(spacing: 0) {
+                ErrorBanner(model: model).padding(.top, 8)
+                if model.users.isEmpty {
+                    ContentUnavailableView(
+                        "No People", systemImage: "person.2.slash",
+                        description: Text("Enroll and pull to refresh.")
+                    )
+                } else {
+                    List(model.users, id: \.pubkey) { user in
+                        Button {
+                            Task { await model.selectPerson(user) }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(user.username)
+                                    Text(TinyWebHex.short(user.pubkey))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if user.pubkey == model.myPubkeyHex {
+                                    Text("You").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .scrollContentBackground(.hidden)
+                }
+            }
+        }
+        .navigationTitle("People")
+        .refreshable { await model.loadUsers() }
+        .task { if model.users.isEmpty { await model.loadUsers() } }
+        }
+    }
+}

@@ -1,0 +1,712 @@
+import Foundation
+
+/// An enrolled identity: the member keypair (request signing,
+/// 1:1 payloads, group message signing) and the device keypair
+/// (event + share signing), as held by `EnrollmentManager`.
+public struct TinyWebIdentity: Equatable {
+    public let member: TWSignKeyPair
+    public let device: TWSignKeyPair
+
+    public init(member: TWSignKeyPair, device: TWSignKeyPair) {
+        self.member = member
+        self.device = device
+    }
+
+    public var memberPubkeyHex: String { member.publicKey.twHex }
+    public var devicePubkeyHex: String { device.publicKey.twHex }
+}
+
+/// Content types from `envelope.proto` / `sessions.rs` / `events.rs`.
+public enum TinyWebContentType {
+    public static let groupKeyShare: UInt32 = 25
+    public static let conversationMetadata: UInt32 = 35
+    public static let calendarEvent: UInt32 = 162
+}
+
+/// Errors thrown by `TinyWebClient`. Node failures carry the node's
+/// `error` field and the HTTP status; nothing is swallowed.
+public enum TinyWebClientError: Error, Equatable {
+    /// The node answered a non-2xx status with an `error` field.
+    case node(status: Int, message: String)
+    /// Non-2xx without a parseable `error` field (raw body kept).
+    case http(status: Int, body: String)
+    /// The request never reached the node (DNS, TLS, offline...).
+    case transport(String)
+    /// A 2xx body did not decode as the expected shape.
+    case decoding(String)
+    /// A signed call was attempted without an identity.
+    case missingIdentity
+    case invalidBaseURL(String)
+
+    public var status: Int? {
+        switch self {
+        case .node(let status, _), .http(let status, _): return status
+        default: return nil
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case .node(_, let message): return message
+        case .http(let status, let body): return body.isEmpty ? "HTTP \(status)" : body
+        case .transport(let detail): return detail
+        case .decoding(let detail): return detail
+        case .missingIdentity: return "No enrolled identity loaded."
+        case .invalidBaseURL(let value): return "Invalid node base URL: \(value)"
+        }
+    }
+}
+
+/// Node location + API key. Resolved from the app Info.plist
+/// (`TWNodeBase` / `TWApiKey`, fed by Config.xcconfig) with
+/// injectable overrides for tests.
+public struct TinyWebClientConfiguration: Equatable {
+    public var baseURL: URL
+    public var apiKey: String
+
+    public init(baseURL: URL, apiKey: String = "") {
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+    }
+
+    public static let defaultBaseURLString = "https://dev.tinyweb.win/api"
+
+    /// - Parameters:
+    ///   - baseURLOverride: wins over the Info.plist value when set.
+    ///   - apiKeyOverride: wins over the Info.plist value when set.
+    ///   - infoDictionary: defaults to the main bundle's Info.plist.
+    public static func fromInfoPlist(
+        baseURLOverride: String? = nil,
+        apiKeyOverride: String? = nil,
+        infoDictionary: [String: Any]? = nil
+    ) throws -> TinyWebClientConfiguration {
+        let info = infoDictionary ?? Bundle.main.infoDictionary ?? [:]
+        let baseString = (baseURLOverride ?? (info["TWNodeBase"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBase = baseString.isEmpty ? defaultBaseURLString : baseString
+        guard let url = URL(string: resolvedBase) else {
+            throw TinyWebClientError.invalidBaseURL(resolvedBase)
+        }
+        let key = (apiKeyOverride ?? (info["TWApiKey"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return TinyWebClientConfiguration(baseURL: url, apiKey: key)
+    }
+}
+
+// MARK: - JSON model shapes (exactly as webui/src/api.ts)
+
+/// Family configuration from `GET /household/config`:
+/// JSON `{ "enabled_apps": ["chat", "events", ...] }`.
+/// `enabledApps == nil` means unrestricted (no config published
+/// or the field is absent/null).
+public struct FamilyConfig: Codable, Equatable {
+    public var enabledApps: [String]?
+
+    public init(enabledApps: [String]? = nil) {
+        self.enabledApps = enabledApps
+    }
+
+    public static let unrestricted = FamilyConfig(enabledApps: nil)
+
+    private enum CodingKeys: String, CodingKey {
+        case enabledApps = "enabled_apps"
+    }
+}
+
+public struct NodeUser: Codable, Equatable {
+    public var pubkey: String
+    public var username: String
+    public var age: Int?
+
+    public init(pubkey: String, username: String, age: Int? = nil) {
+        self.pubkey = pubkey
+        self.username = username
+        self.age = age
+    }
+}
+
+public struct EnrollBeginResult: Codable, Equatable {
+    public var status: String
+    public var code: String
+    public var expires_at: UInt64
+    public var member_pubkey: String
+    public var device_pubkey: String
+}
+
+public struct EnrollStatusResult: Codable, Equatable {
+    public var status: String // pending | approved | expired | unknown
+    public var member_pubkey: String?
+    public var device_pubkey: String?
+    public var expires_at: UInt64?
+}
+
+public struct NodeGroup: Codable, Equatable {
+    public var group_id: String // hex, 16 bytes
+    public var name: String
+    public var creator: String // hex member pubkey
+    public var created_at: UInt64
+    public var members: [String] // hex member pubkeys
+
+    public init(group_id: String, name: String, creator: String, created_at: UInt64, members: [String]) {
+        self.group_id = group_id
+        self.name = name
+        self.creator = creator
+        self.created_at = created_at
+        self.members = members
+    }
+}
+
+public struct ShareRecipientDevice: Codable, Equatable {
+    public var member_pubkey: String
+    public var device_pubkey: String
+}
+
+public struct ShareRecipientSet: Codable, Equatable {
+    public var group_id: String
+    /// Trusted devices that receive a session share.
+    public var devices: [ShareRecipientDevice]
+    /// Non-member parents at "recipients and times": metadata only.
+    public var metadata_parents: [String]
+    /// Non-member parents at "full": their devices are in `devices`.
+    public var full_parents: [String]
+}
+
+public struct FetchedEnvelope: Codable, Equatable {
+    public var content_type: UInt32
+    public var timestamp: UInt64
+    /// Serialized Envelope, hex.
+    public var envelope: String
+}
+
+public struct NodeEvent: Codable, Equatable {
+    public var event_id: String // hex, 16 bytes
+    public var title: String
+    public var notes: String
+    public var location: String
+    public var start_unix: Int64
+    public var end_unix: Int64
+    public var timezone: String
+    public var all_day: Bool
+    public var rrule: String
+    public var recurring: Bool
+    public var created_by: String // hex member pubkey
+    public var created_at: UInt64
+    public var updated_at: UInt64
+    public var deleted: Bool
+}
+
+public struct NodeDevice: Codable, Equatable {
+    public var device_pubkey: String // hex
+    public var label: String
+    public var status: String // active | revoked
+    public var issued_at: UInt64
+    public var expires_at: UInt64 // 0 = never
+    public var revoked_at: UInt64?
+}
+
+public struct HouseholdMember: Codable, Equatable {
+    public var member: String // hex member pubkey
+    public var username: String?
+    public var parents: [String] // hex member pubkeys
+    public var devices: [NodeDevice]
+}
+
+public struct RevokeDeviceResult: Codable, Equatable {
+    public var status: String // revoked | already_revoked
+    public var member_pubkey: String
+    public var device_pubkey: String
+}
+
+/// Builds the parent authorization for `POST /devices/revoke`:
+/// the recorded parent's DEVICE key signs the TWDEVREVOKE digest
+/// for the child's device. `reason` must be the exact string the
+/// caller sends in the body (it is hashed into the digest).
+public func buildDeviceRevocationAuth(
+    parentDeviceSecretKey: Data,
+    parentMemberPubkey: Data,
+    parentDevicePubkey: Data,
+    memberPubkey: Data,
+    devicePubkey: Data,
+    reason: String,
+    timestamp: UInt64
+) throws -> DeviceRevocationAuth {
+    let digest = try Digests.deviceRevocationDigest(
+        memberPubkey: memberPubkey,
+        devicePubkey: devicePubkey,
+        revokedAt: timestamp,
+        reason: reason
+    )
+    let signature = try SodiumKit.signDetached(message: digest, secretKey: parentDeviceSecretKey)
+    return DeviceRevocationAuth(
+        parent_member_pubkey: parentMemberPubkey.twHex,
+        parent_device_pubkey: parentDevicePubkey.twHex,
+        timestamp: timestamp,
+        signature: signature.twHex
+    )
+}
+
+/// Parent authorization for `POST /devices/revoke`, mirroring
+/// `DeviceRevocationAuth` in deviceCert.ts.
+public struct DeviceRevocationAuth: Codable, Equatable {
+    public var parent_member_pubkey: String // hex
+    public var parent_device_pubkey: String // hex
+    public var timestamp: UInt64
+    public var signature: String // hex
+
+    public init(parent_member_pubkey: String, parent_device_pubkey: String, timestamp: UInt64, signature: String) {
+        self.parent_member_pubkey = parent_member_pubkey
+        self.parent_device_pubkey = parent_device_pubkey
+        self.timestamp = timestamp
+        self.signature = signature
+    }
+}
+
+// MARK: - Signed HTTP client
+
+/// Signed HTTP client over URLSession, mirroring `webui/src/api.ts`
+/// + `utils/requestAuth.ts`. Signing is TWREQUEST with the MEMBER
+/// key over the node path + the exact query string sent; the base
+/// URL's `/api` prefix is never signed. `X-Api-Key` rides on every
+/// request when configured. Endpoint shapes match api.ts exactly.
+public final class TinyWebClient {
+    /// Injectable transport for tests; the default is URLSession.
+    public typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
+
+    public let configuration: TinyWebClientConfiguration
+    public var identity: TinyWebIdentity?
+
+    private let session: URLSession
+    private let transportOverride: Transport?
+    private let nowProvider: () -> Date
+
+    public init(
+        configuration: TinyWebClientConfiguration,
+        identity: TinyWebIdentity? = nil,
+        session: URLSession = .shared,
+        transport: Transport? = nil,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.configuration = configuration
+        self.identity = identity
+        self.session = session
+        self.transportOverride = transport
+        self.nowProvider = now
+    }
+
+    /// Client configured from the app Info.plist (TWNodeBase /
+    /// TWApiKey) — the normal app entry point.
+    public convenience init(
+        identity: TinyWebIdentity? = nil,
+        baseURLOverride: String? = nil,
+        apiKeyOverride: String? = nil,
+        session: URLSession = .shared
+    ) throws {
+        let config = try TinyWebClientConfiguration.fromInfoPlist(
+            baseURLOverride: baseURLOverride,
+            apiKeyOverride: apiKeyOverride
+        )
+        self.init(configuration: config, identity: identity, session: session)
+    }
+
+    public var baseURLString: String {
+        var value = configuration.baseURL.absoluteString
+        while value.hasSuffix("/") { value.removeLast() }
+        return value
+    }
+
+    // MARK: Request plumbing
+
+    /// TWREQUEST headers for one request (member key). Exposed for
+    /// tests and diagnostics; the signature itself is never logged.
+    public func signedHeaders(method: String, nodePath: String, query: String) throws -> [String: String] {
+        guard let identity else { throw TinyWebClientError.missingIdentity }
+        let timestamp = String(UInt64(nowProvider().timeIntervalSince1970))
+        let digest = Digests.requestDigest(
+            method: method,
+            path: nodePath,
+            query: query,
+            timestamp: timestamp,
+            memberPubkey: identity.member.publicKey
+        )
+        let signature = try SodiumKit.signDetached(message: digest, secretKey: identity.member.secretKey)
+        return [
+            "X-User-Pubkey": identity.member.publicKey.twHex,
+            "X-Signature": signature.twHex,
+            "X-Timestamp": timestamp,
+        ]
+    }
+
+    private func makeRequest(
+        method: String,
+        nodePath: String,
+        query: String = "",
+        body: Data? = nil,
+        contentType: String? = nil,
+        accept: String? = nil,
+        signed: Bool
+    ) throws -> URLRequest {
+        let urlString = baseURLString + nodePath + (query.isEmpty ? "" : "?\(query)")
+        guard let url = URL(string: urlString) else {
+            throw TinyWebClientError.invalidBaseURL(urlString)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
+        if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        if let accept { request.setValue(accept, forHTTPHeaderField: "Accept") }
+        if !configuration.apiKey.isEmpty {
+            request.setValue(configuration.apiKey, forHTTPHeaderField: "X-Api-Key")
+        }
+        if signed {
+            for (field, value) in try signedHeaders(method: method, nodePath: nodePath, query: query) {
+                request.setValue(value, forHTTPHeaderField: field)
+            }
+        }
+        return request
+    }
+
+    private func perform(_ request: URLRequest) async throws -> (Data, Int) {
+        let data: Data
+        let response: URLResponse
+        do {
+            if let transportOverride {
+                (data, response) = try await transportOverride(request)
+            } else {
+                (data, response) = try await session.data(for: request)
+            }
+        } catch let error as TinyWebClientError {
+            throw error
+        } catch {
+            throw TinyWebClientError.transport(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw TinyWebClientError.transport("Non-HTTP response from node")
+        }
+        if (200..<300).contains(http.statusCode) {
+            return (data, http.statusCode)
+        }
+        // Surface the node's `error` field; never swallow failures.
+        if let object = try? JSONSerialization.jsonObject(with: data),
+           let dictionary = object as? [String: Any],
+           let message = dictionary["error"] as? String {
+            throw TinyWebClientError.node(status: http.statusCode, message: message)
+        }
+        throw TinyWebClientError.http(
+            status: http.statusCode,
+            body: String(decoding: data, as: UTF8.self)
+        )
+    }
+
+    private func performJSON<T: Decodable>(
+        _ request: URLRequest,
+        as type: T.Type = T.self
+    ) async throws -> T {
+        let (data, _) = try await perform(request)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw TinyWebClientError.decoding("Expected \(T.self): \(error.localizedDescription)")
+        }
+    }
+
+    /// For endpoints whose success body the page treats as
+    /// `json ?? text`: returns the raw body text.
+    private func performText(_ request: URLRequest) async throws -> String {
+        let (data, _) = try await perform(request)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func jsonBody(_ object: [String: Any]) throws -> Data {
+        do {
+            return try JSONSerialization.data(withJSONObject: object)
+        } catch {
+            throw TinyWebClientError.decoding("Could not encode JSON body: \(error.localizedDescription)")
+        }
+    }
+
+    private func protobufBody(_ data: Data) -> Data { data }
+}
+
+// MARK: - Endpoints (every entry in the spec HTTP list)
+
+public extension TinyWebClient {
+    // Health + auth
+
+    /// GET /health (unsigned). Returns the raw body text.
+    func health() async throws -> String {
+        try await performText(makeRequest(method: "GET", nodePath: "/health", signed: false))
+    }
+
+    /// POST /auth/login (signed, JSON {}) — sanity call verifying
+    /// the signed request against the node's user registry.
+    @discardableResult
+    func login() async throws -> String {
+        try await performText(makeRequest(
+            method: "POST", nodePath: "/auth/login",
+            body: jsonBody([:]), contentType: "application/json", signed: true
+        ))
+    }
+
+    // Enrollment (unsigned; the pairing code is the capability)
+
+    /// POST /enroll/begin (unsigned).
+    func enrollBegin(
+        memberPubkeyHex: String,
+        devicePubkeyHex: String,
+        displayName: String,
+        deviceCertHex: String
+    ) async throws -> EnrollBeginResult {
+        let body = try jsonBody([
+            "member_pubkey": memberPubkeyHex,
+            "device_pubkey": devicePubkeyHex,
+            "display_name": displayName,
+            "device_cert": deviceCertHex,
+        ])
+        return try await performJSON(makeRequest(
+            method: "POST", nodePath: "/enroll/begin",
+            body: body, contentType: "application/json", signed: false
+        ))
+    }
+
+    /// GET /enroll/status?code= (unsigned).
+    func enrollStatus(code: String) async throws -> EnrollStatusResult {
+        let encoded = code.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? code
+        return try await performJSON(makeRequest(
+            method: "GET", nodePath: "/enroll/status", query: "code=\(encoded)", signed: false
+        ))
+    }
+
+    // Users
+
+    /// GET /users (signed).
+    func getUsers() async throws -> [NodeUser] {
+        struct Reply: Decodable { var users: [NodeUser] }
+        let reply: Reply = try await performJSON(makeRequest(method: "GET", nodePath: "/users", signed: true))
+        return reply.users
+    }
+
+    // Messages (protobuf)
+
+    /// POST /messages/submit (signed, protobuf Message body).
+    @discardableResult
+    func submitMessage(_ messageBytes: Data) async throws -> String {
+        try await performText(makeRequest(
+            method: "POST", nodePath: "/messages/submit",
+            body: protobufBody(messageBytes), contentType: "application/x-protobuf", signed: true
+        ))
+    }
+
+    /// GET /messages/recent?user=&limit= (signed, MessageList protobuf).
+    func getRecentMessages(userPubkeyHex: String, limit: Int = 50) async throws -> [Message] {
+        let (data, _) = try await perform(makeRequest(
+            method: "GET", nodePath: "/messages/recent",
+            query: "user=\(userPubkeyHex)&limit=\(limit)",
+            accept: "application/x-protobuf", signed: true
+        ))
+        return try decodeMessageList(data)
+    }
+
+    /// GET /messages/conversation?user=&with= (signed, protobuf).
+    func getConversation(userPubkeyHex: String, withPubkeyHex: String) async throws -> [Message] {
+        let (data, _) = try await perform(makeRequest(
+            method: "GET", nodePath: "/messages/conversation",
+            query: "user=\(userPubkeyHex)&with=\(withPubkeyHex)",
+            accept: "application/x-protobuf", signed: true
+        ))
+        return try decodeMessageList(data)
+    }
+
+    /// GET /messages/conversations?user= (signed, protobuf).
+    func getConversations(userPubkeyHex: String) async throws -> [ConversationSummary] {
+        let (data, _) = try await perform(makeRequest(
+            method: "GET", nodePath: "/messages/conversations",
+            query: "user=\(userPubkeyHex)",
+            accept: "application/x-protobuf", signed: true
+        ))
+        return try ConversationList(decoding: data).conversations
+    }
+
+    private func decodeMessageList(_ data: Data) throws -> [Message] {
+        do {
+            return try MessageList(decoding: data).messages
+        } catch {
+            throw TinyWebClientError.decoding("MessageList protobuf: \(error.localizedDescription)")
+        }
+    }
+
+    // Groups
+
+    /// GET /groups (signed).
+    func getGroups() async throws -> [NodeGroup] {
+        struct Reply: Decodable { var groups: [NodeGroup] }
+        let reply: Reply = try await performJSON(makeRequest(method: "GET", nodePath: "/groups", signed: true))
+        return reply.groups
+    }
+
+    /// POST /groups (signed, JSON {name, members}).
+    func createGroup(name: String, members: [String]) async throws -> NodeGroup {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/groups",
+            body: jsonBody(["name": name, "members": members]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST /groups/:id/members (signed, JSON {member_pubkey}).
+    func addGroupMember(groupId: String, memberPubkey: String) async throws -> NodeGroup {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/groups/\(groupId)/members",
+            body: jsonBody(["member_pubkey": memberPubkey]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// DELETE /groups/:id/members/:pubkey (signed).
+    @discardableResult
+    func removeGroupMember(groupId: String, memberPubkey: String) async throws -> NodeGroup {
+        try await performJSON(makeRequest(
+            method: "DELETE", nodePath: "/groups/\(groupId)/members/\(memberPubkey)", signed: true
+        ))
+    }
+
+    /// GET /groups/:id/share-recipients?sender_device= (signed).
+    func getGroupShareRecipients(groupId: String, senderDeviceHex: String) async throws -> ShareRecipientSet {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/groups/\(groupId)/share-recipients",
+            query: "sender_device=\(senderDeviceHex)", signed: true
+        ))
+    }
+
+    // Content (shares + metadata ride Envelopes)
+
+    /// POST /content/submit (signed, protobuf Envelope body).
+    @discardableResult
+    func submitContent(_ envelopeBytes: Data) async throws -> String {
+        try await performText(makeRequest(
+            method: "POST", nodePath: "/content/submit",
+            body: protobufBody(envelopeBytes), contentType: "application/x-protobuf", signed: true
+        ))
+    }
+
+    /// GET /content/recent?for=&content_type=&limit= (signed).
+    func getContentRecent(
+        forHex: String,
+        contentType: UInt32 = TinyWebContentType.groupKeyShare,
+        limit: Int = 100
+    ) async throws -> [FetchedEnvelope] {
+        struct Reply: Decodable { var envelopes: [FetchedEnvelope] }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/content/recent",
+            query: "for=\(forHex)&content_type=\(contentType)&limit=\(limit)", signed: true
+        ))
+        return reply.envelopes
+    }
+
+    // Events
+
+    /// GET /events?from=&to=[&include_deleted=1] (signed).
+    func getEvents(from: Int64, to: Int64, includeDeleted: Bool = false) async throws -> [NodeEvent] {
+        struct Reply: Decodable { var events: [NodeEvent] }
+        let query = "from=\(from)&to=\(to)" + (includeDeleted ? "&include_deleted=1" : "")
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/events", query: query, signed: true
+        ))
+        return reply.events
+    }
+
+    /// POST /events (signed, protobuf event-envelope body).
+    @discardableResult
+    func submitEvent(_ envelopeBytes: Data) async throws -> String {
+        try await performText(makeRequest(
+            method: "POST", nodePath: "/events",
+            body: protobufBody(envelopeBytes), contentType: "application/x-protobuf", signed: true
+        ))
+    }
+
+    /// PUT /events/:id (signed, protobuf envelope body).
+    @discardableResult
+    func updateEvent(eventIdHex: String, envelopeBytes: Data) async throws -> String {
+        try await performText(makeRequest(
+            method: "PUT", nodePath: "/events/\(eventIdHex)",
+            body: protobufBody(envelopeBytes), contentType: "application/x-protobuf", signed: true
+        ))
+    }
+
+    /// DELETE /events/:id (signed; body carries the tombstone envelope).
+    @discardableResult
+    func deleteEvent(eventIdHex: String, envelopeBytes: Data) async throws -> String {
+        try await performText(makeRequest(
+            method: "DELETE", nodePath: "/events/\(eventIdHex)",
+            body: protobufBody(envelopeBytes), contentType: "application/x-protobuf", signed: true
+        ))
+    }
+
+    // Devices + household
+
+    /// GET /household/config (signed). HTTP 404 returns the
+    /// unrestricted config; any other non-2xx/transport error
+    /// throws so callers can warn and fall back to unrestricted.
+    func fetchFamilyConfig() async throws -> FamilyConfig {
+        do {
+            let config: FamilyConfig = try await performJSON(makeRequest(
+                method: "GET", nodePath: "/household/config", signed: true
+            ))
+            return config
+        } catch let error as TinyWebClientError where error.status == 404 {
+            return .unrestricted
+        }
+    }
+
+    /// GET /household/devices (signed).
+    func getHouseholdDevices() async throws -> [HouseholdMember] {
+        struct Reply: Decodable { var members: [HouseholdMember] }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/household/devices", signed: true
+        ))
+        return reply.members
+    }
+
+    /// GET /devices?member= (signed; member or recorded parent only).
+    func listDevices(memberHex: String) async throws -> [NodeDevice] {
+        struct Reply: Decodable { var devices: [NodeDevice] }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/devices", query: "member=\(memberHex)", signed: true
+        ))
+        return reply.devices
+    }
+
+    /// POST /devices/revoke, member mode (own devices only).
+    func revokeOwnDevice(memberPubkey: String, devicePubkey: String) async throws -> RevokeDeviceResult {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/devices/revoke",
+            body: jsonBody([
+                "member_pubkey": memberPubkey,
+                "device_pubkey": devicePubkey,
+                "reason": "",
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST /devices/revoke, parent mode (see `buildDeviceRevocationAuth`).
+    func revokeDeviceAsParent(
+        memberPubkey: String,
+        devicePubkey: String,
+        reason: String,
+        auth: DeviceRevocationAuth
+    ) async throws -> RevokeDeviceResult {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/devices/revoke",
+            body: jsonBody([
+                "member_pubkey": memberPubkey,
+                "device_pubkey": devicePubkey,
+                "reason": reason,
+                "parent_member_pubkey": auth.parent_member_pubkey,
+                "parent_device_pubkey": auth.parent_device_pubkey,
+                "timestamp": NSNumber(value: auth.timestamp),
+                "signature": auth.signature,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+}
