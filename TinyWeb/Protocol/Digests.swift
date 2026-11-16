@@ -9,6 +9,7 @@ public enum DigestError: Error, Equatable {
     case invalidRecipientPubkeyLength
     case invalidMemberPubkeyLength
     case invalidDevicePubkeyLength
+    case invalidCertHashLength
 }
 
 public enum Digests {
@@ -159,6 +160,29 @@ public enum Digests {
             devicePubkey,
             u64le(revokedAt),
             sha256(Data(reason.utf8)),
+        ]))
+    }
+
+    // MARK: - TWENROLLAPPROVE (enrollment approval)
+
+    /// SHA256("TWENROLLAPPROVE\0" || member_pk || device_pk ||
+    /// cert_hash || u64le(timestamp)) where member/device are the
+    /// JOINING keys and cert_hash is SHA256(serialized device cert).
+    public static func enrollmentApprovalDigest(
+        memberPubkey: Data,
+        devicePubkey: Data,
+        certHash: Data,
+        timestamp: UInt64
+    ) throws -> Data {
+        guard memberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard devicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        guard certHash.count == 32 else { throw DigestError.invalidCertHashLength }
+        return sha256(concat([
+            Data("TWENROLLAPPROVE\0".utf8),
+            memberPubkey,
+            devicePubkey,
+            certHash,
+            u64le(timestamp),
         ]))
     }
 

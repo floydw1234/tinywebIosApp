@@ -1,4 +1,6 @@
+import CoreImage.CIFilterBuiltins
 import SwiftUI
+import UIKit
 
 /// Join feature (id `join`): enrollment state machine UI.
 struct JoinView: View {
@@ -16,7 +18,9 @@ struct JoinView: View {
                         recoveryBackupCard
                     } else {
                         switch model.meta?.phase {
-                        case .enrolled: enrolledCard
+                        case .enrolled:
+                            enrolledCard
+                            approveJoinCard
                         case .pending: pendingCard
                         default:
                             if model.isFreshHousehold {
@@ -121,6 +125,65 @@ struct JoinView: View {
                     Text("Check now").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
+                showToParentSection
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var showToParentSection: some View {
+        if let payload = model.joinPayloadString {
+            Divider()
+            Text("Show this to a parent").font(.title3).bold()
+            Text("A parent can open this on their phone, or you can copy it and send it to them.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            JoinQRCodeView(text: payload)
+            Button {
+                UIPasteboard.general.string = payload
+            } label: {
+                Text("Copy join info").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glass)
+        }
+    }
+
+    private var approveJoinCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Approve a join").font(.title3).bold()
+                Text("When someone asks to join, paste their join info here and look them up before you approve.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                TextField("Paste join info", text: $model.joinInfoDraft, axis: .vertical)
+                    .lineLimit(3...6)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: model.joinInfoDraft) { _, _ in model.joinInfoDidChange() }
+                Button {
+                    Task { await model.lookupJoinRequest() }
+                } label: {
+                    Text(model.isCheckingJoin ? "Looking…" : "Look up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .disabled(model.isCheckingJoin || model.isApprovingJoin
+                    || model.joinInfoDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let joiner = model.pendingJoiner {
+                    Text("\(joiner.displayName) — \(joiner.deviceLabel)")
+                        .font(.headline)
+                    Text("Check this is who you expect, then approve them.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Button {
+                        Task { await model.approvePendingJoin() }
+                    } label: {
+                        Text(model.isApprovingJoin ? "Approving…" : "Approve")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(model.isApprovingJoin)
+                }
+                if let joinApprovalStatus = model.joinApprovalStatus {
+                    Label(joinApprovalStatus, systemImage: "checkmark.circle.fill")
+                        .font(.subheadline)
+                }
             }
         }
     }
@@ -170,6 +233,37 @@ struct JoinView: View {
             Spacer()
             Text(value).font(.subheadline).multilineTextAlignment(.trailing)
         }
+    }
+}
+
+/// QR code for the join payload (CoreImage, no extra packages).
+struct JoinQRCodeView: View {
+    let text: String
+
+    var body: some View {
+        if let image = Self.makeImage(text: text) {
+            Image(uiImage: image)
+                .interpolation(.none)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 220, maxHeight: 220)
+                .accessibilityLabel("Picture a parent can open to see your join info")
+        } else {
+            Text("Use “Copy join info” below instead.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private static func makeImage(text: String) -> UIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        guard let cgImage = CIContext().createCGImage(scaled, from: scaled.extent) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
     }
 }
 

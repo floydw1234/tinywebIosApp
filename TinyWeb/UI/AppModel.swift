@@ -53,6 +53,13 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var recoverySecretHex: String?
     @Published public var recoverySaveConfirmed: Bool = false
 
+    // Parent-side join approval
+    @Published public var joinInfoDraft: String = ""
+    @Published public private(set) var pendingJoiner: JoinPayload?
+    @Published public private(set) var joinApprovalStatus: String?
+    @Published public private(set) var isCheckingJoin: Bool = false
+    @Published public private(set) var isApprovingJoin: Bool = false
+
     // Family configuration
     @Published public private(set) var familyConfig: FamilyConfig = .unrestricted
     @Published public private(set) var configWarning: String?
@@ -131,10 +138,24 @@ public final class AppModel: ObservableObject {
     private func surface(_ error: Error) {
         if let clientError = error as? TinyWebClientError {
             errorMessage = clientError.message
+        } else if let joinError = error as? ApproveJoinError {
+            errorMessage = Self.joinApprovalMessage(joinError)
+        } else if let enrollmentError = error as? EnrollmentError, enrollmentError == .missingDeviceCert {
+            errorMessage = "Ask to join again to refresh your code, then show the new code to a parent."
         } else if let groupError = error as? GroupSessionError, case .sessionRetired = groupError {
             errorMessage = "group keys rotated — press Send again"
         } else {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private static func joinApprovalMessage(_ error: ApproveJoinError) -> String {
+        switch error {
+        case .malformedPayload(let message): return message
+        case .notEnrolled: return "You need to finish joining before you can approve someone else."
+        case .codeUnknownOrExpired(let message): return message
+        case .codeAlreadyUsed: return "They have already joined — nothing left to approve."
+        case .pubkeyMismatch: return "That join info does not match this request. Do not approve it — ask them to show you a fresh copy."
         }
     }
 
@@ -313,6 +334,54 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Parent-side join approval
+
+    /// The join info this phone shows a parent while waiting to
+    /// be approved, or nil when there is nothing to show yet.
+    public var joinPayloadString: String? {
+        (try? enrollmentManager.joinPayload().encodedString()) ?? nil
+    }
+
+    /// "Look up" step: reads the pasted join info and checks it
+    /// with the family box. Nothing is approved yet.
+    public func lookupJoinRequest() async {
+        joinApprovalStatus = nil
+        pendingJoiner = nil
+        let payload: JoinPayload
+        do {
+            payload = try JoinPayload.decoded(from: joinInfoDraft)
+        } catch {
+            surface(ApproveJoinError.malformedPayload(
+                "That join info could not be read. Check you pasted the whole thing and try again."))
+            return
+        }
+        isCheckingJoin = true; defer { isCheckingJoin = false }
+        do {
+            _ = try await enrollmentManager.checkJoinPayload(payload)
+            pendingJoiner = payload
+        } catch { surface(error) }
+    }
+
+    /// Clears the looked-up person when the pasted text changes
+    /// (the success note stays until the next look-up).
+    public func joinInfoDidChange() {
+        pendingJoiner = nil
+    }
+
+    public func approvePendingJoin() async {
+        guard let payload = pendingJoiner else { return }
+        isApprovingJoin = true; defer { isApprovingJoin = false }
+        do {
+            let result = try await enrollmentManager.approveJoin(payload: joinInfoDraft)
+            pendingJoiner = nil
+            joinInfoDraft = ""
+            joinApprovalStatus = result.status == "approved"
+                ? "\(payload.displayName) can now open the app on their \(payload.deviceLabel)."
+                : "\(payload.displayName)'s request is sorted."
+            await loadUsers()
+        } catch { surface(error) }
+    }
+
     public func resetEnrollment() {
         cancelPolling()
         do {
@@ -327,6 +396,7 @@ public final class AppModel: ObservableObject {
         users = []; conversations = []; groups = []; events = []
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
+        joinInfoDraft = ""; pendingJoiner = nil; joinApprovalStatus = nil
         familyConfig = .unrestricted; configWarning = nil
         selectedFeatureId = FeatureRegistry.joinId
         statusText = "Not enrolled yet."

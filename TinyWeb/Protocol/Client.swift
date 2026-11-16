@@ -133,6 +133,21 @@ public struct EnrollBeginResult: Codable, Equatable {
     public var device_pubkey: String
 }
 
+/// Success reply from `POST /enroll/approve` (parent path).
+public struct EnrollApproveResult: Codable, Equatable {
+    public var status: String
+    public var member_pubkey: String
+    public var device_pubkey: String
+    public var approver: String
+
+    public init(status: String, member_pubkey: String, device_pubkey: String, approver: String) {
+        self.status = status
+        self.member_pubkey = member_pubkey
+        self.device_pubkey = device_pubkey
+        self.approver = approver
+    }
+}
+
 public struct EnrollStatusResult: Codable, Equatable {
     public var status: String // pending | approved | expired | unknown
     public var member_pubkey: String?
@@ -517,6 +532,29 @@ public extension TinyWebClient {
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/setup/founder",
             body: body, contentType: "application/json", signed: false
+        ))
+    }
+
+    /// POST /enroll/approve (unsigned; authorization is the
+    /// approval signature in the body). Parent path: the
+    /// approver device key signed the enrollment approval digest.
+    func enrollApprove(
+        code: String,
+        timestamp: UInt64,
+        signatureHex: String,
+        approverMemberPubkeyHex: String,
+        approverDevicePubkeyHex: String
+    ) async throws -> EnrollApproveResult {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/enroll/approve",
+            body: jsonBody([
+                "code": code,
+                "timestamp": NSNumber(value: timestamp),
+                "signature": signatureHex,
+                "approver_member_pubkey": approverMemberPubkeyHex,
+                "approver_device_pubkey": approverDevicePubkeyHex,
+            ]),
+            contentType: "application/json", signed: false
         ))
     }
 

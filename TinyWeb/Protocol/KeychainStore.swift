@@ -23,6 +23,11 @@ public struct EnrollmentMeta: Codable, Equatable {
     public var code: String?
     public var expiresAt: UInt64? // unix seconds, from the node's begin reply
     public var enrolledAt: UInt64? // unix seconds
+    /// Hex of the exact serialized device certificate submitted
+    /// by the most recent `begin()` call, so the parent can show
+    /// the joiner the same bytes a parent must approve. Optional
+    /// so metas stored before it existed still decode.
+    public var deviceCertHex: String?
 
     public init(
         displayName: String,
@@ -32,7 +37,8 @@ public struct EnrollmentMeta: Codable, Equatable {
         phase: EnrollmentPhase,
         code: String? = nil,
         expiresAt: UInt64? = nil,
-        enrolledAt: UInt64? = nil
+        enrolledAt: UInt64? = nil,
+        deviceCertHex: String? = nil
     ) {
         self.displayName = displayName
         self.deviceLabel = deviceLabel
@@ -42,11 +48,12 @@ public struct EnrollmentMeta: Codable, Equatable {
         self.code = code
         self.expiresAt = expiresAt
         self.enrolledAt = enrolledAt
+        self.deviceCertHex = deviceCertHex
     }
 
     private enum CodingKeys: String, CodingKey {
         case displayName, deviceLabel, memberPubkey, devicePubkey
-        case phase, code, expiresAt, enrolledAt
+        case phase, code, expiresAt, enrolledAt, deviceCertHex
     }
 }
 

@@ -13,6 +13,134 @@ public enum EnrollmentError: Error, Equatable {
     case noIdentity
     case keysNotLoaded
     case noPendingPairing
+    case missingDeviceCert
+}
+
+// MARK: - Join payload (joiner -> parent, out of band)
+
+/// What the joining phone hands to a parent phone so the parent
+/// can approve it. The node never returns these details, so the
+/// joiner carries them: the node is still checked before signing
+/// (see `EnrollmentManager.approveJoin`).
+public struct JoinPayload: Codable, Equatable {
+    public var code: String
+    public var displayName: String
+    public var deviceLabel: String
+    public var memberPubkey: String // hex, 32 bytes
+    public var devicePubkey: String // hex, 32 bytes
+    public var deviceCertHex: String // hex of serialized device cert
+
+    public init(
+        code: String,
+        displayName: String,
+        deviceLabel: String,
+        memberPubkey: String,
+        devicePubkey: String,
+        deviceCertHex: String
+    ) {
+        self.code = code
+        self.displayName = displayName
+        self.deviceLabel = deviceLabel
+        self.memberPubkey = memberPubkey
+        self.devicePubkey = devicePubkey
+        self.deviceCertHex = deviceCertHex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case code, displayName, deviceLabel, memberPubkey, devicePubkey, deviceCertHex
+    }
+
+    /// The payload as one JSON string, as shown as a QR code and
+    /// copied by the "Copy join info" button.
+    public func encodedString() throws -> String {
+        let data = try JSONEncoder().encode(self)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw JoinPayloadError.encodingFailed
+        }
+        return text
+    }
+
+    /// Parses and validates a payload string. Every field must be
+    /// present and the hex values well-formed; the certificate
+    /// bytes must decode so their SHA-256 can be computed.
+    public static func decoded(from text: String) throws -> JoinPayload {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else {
+            throw JoinPayloadError.empty
+        }
+        let payload: JoinPayload
+        do {
+            payload = try JSONDecoder().decode(JoinPayload.self, from: data)
+        } catch {
+            throw JoinPayloadError.invalidJSON
+        }
+        try payload.validate()
+        return payload
+    }
+
+    private func validate() throws {
+        if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw JoinPayloadError.emptyField("code")
+        }
+        if displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw JoinPayloadError.emptyField("displayName")
+        }
+        if deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw JoinPayloadError.emptyField("deviceLabel")
+        }
+        try Self.requireKey(memberPubkey, field: "memberPubkey")
+        try Self.requireKey(devicePubkey, field: "devicePubkey")
+        _ = try certData()
+    }
+
+    private static func requireKey(_ hex: String, field: String) throws {
+        let data: Data
+        do {
+            data = try TinyWebHex.decode(hex)
+        } catch {
+            throw JoinPayloadError.invalidHex(field)
+        }
+        guard data.count == 32 else { throw JoinPayloadError.invalidHex(field) }
+    }
+
+    /// The exact certificate bytes carried by this payload.
+    public func certData() throws -> Data {
+        let data: Data
+        do {
+            data = try TinyWebHex.decode(deviceCertHex)
+        } catch {
+            throw JoinPayloadError.invalidHex("deviceCertHex")
+        }
+        guard !data.isEmpty else { throw JoinPayloadError.invalidHex("deviceCertHex") }
+        return data
+    }
+
+    /// SHA-256 of the certificate bytes — the value signed over
+    /// when a parent approves (computable from the payload).
+    public func certHash() throws -> Data {
+        Digests.sha256(try certData())
+    }
+}
+
+public enum JoinPayloadError: Error, Equatable {
+    case empty
+    case invalidJSON
+    case encodingFailed
+    case emptyField(String)
+    case invalidHex(String)
+}
+
+// MARK: - Join approval (parent side)
+
+/// Plain failures of `EnrollmentManager.approveJoin`, in the
+/// order they can occur: the pasted text, then who we are,
+/// then what the node says about the code, then asking the node.
+public enum ApproveJoinError: Error, Equatable {
+    case malformedPayload(String)
+    case notEnrolled
+    case codeUnknownOrExpired(String)
+    case codeAlreadyUsed
+    case pubkeyMismatch
 }
 
 /// Result of a successful founder setup. `recoverySecretHex` is
@@ -200,16 +328,18 @@ public final class EnrollmentManager {
         guard let meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
         _ = try identity() // fail loudly if the seeds are gone
         let cert = try buildDeviceCertificate()
+        let certHex = cert.encoded().twHex
         let result = try await client.enrollBegin(
             memberPubkeyHex: meta.memberPubkey,
             devicePubkeyHex: meta.devicePubkey,
             displayName: meta.displayName,
-            deviceCertHex: cert.encoded().twHex
+            deviceCertHex: certHex
         )
         var updated = meta
         updated.phase = .pending
         updated.code = result.code
         updated.expiresAt = result.expires_at
+        updated.deviceCertHex = certHex
         try store.saveMeta(updated)
         return result
     }
@@ -217,6 +347,105 @@ public final class EnrollmentManager {
     /// The live pairing code to display, while pending.
     public func pendingCode() throws -> String? {
         try store.loadMeta()?.code
+    }
+
+    /// The join payload this (joining) phone shows a parent, built
+    /// from the pending meta. Throws `missingDeviceCert` when the
+    /// pending pairing predates certificate retention — a rebuilt
+    /// certificate would not match what the node holds.
+    public func joinPayload() throws -> JoinPayload {
+        guard let meta = try store.loadMeta(), let code = meta.code else {
+            throw EnrollmentError.noPendingPairing
+        }
+        guard let certHex = meta.deviceCertHex, !certHex.isEmpty else {
+            throw EnrollmentError.missingDeviceCert
+        }
+        return JoinPayload(
+            code: code,
+            displayName: meta.displayName,
+            deviceLabel: meta.deviceLabel,
+            memberPubkey: meta.memberPubkey,
+            devicePubkey: meta.devicePubkey,
+            deviceCertHex: certHex
+        )
+    }
+
+    /// Checks a pasted payload against the node WITHOUT signing
+    /// or approving: the code must be pending and the node's keys
+    /// must match the payload's. Used by the "Look up" step.
+    @discardableResult
+    public func checkJoinPayload(_ payload: JoinPayload) async throws -> EnrollStatusResult {
+        let status = try await client.enrollStatus(code: payload.code)
+        switch status.status {
+        case "pending":
+            guard let member = status.member_pubkey, let device = status.device_pubkey,
+                  member.lowercased() == payload.memberPubkey.lowercased(),
+                  device.lowercased() == payload.devicePubkey.lowercased() else {
+                throw ApproveJoinError.pubkeyMismatch
+            }
+            return status
+        case "approved":
+            throw ApproveJoinError.codeAlreadyUsed
+        case "expired":
+            throw ApproveJoinError.codeUnknownOrExpired("This join request has expired. Ask them to try again.")
+        case "unknown":
+            throw ApproveJoinError.codeUnknownOrExpired("This join request is no longer open. Check you pasted the whole thing, and ask them to try again if it looks right.")
+        default:
+            throw ApproveJoinError.codeUnknownOrExpired("This join request is no longer open. Ask them to try again.")
+        }
+    }
+
+    /// Approves someone else's join (parent path): parses the
+    /// payload, cross-checks its keys against the node so a
+    /// tampered payload is never signed, signs the approval with
+    /// OUR device key, and posts it. Node errors (for example a
+    /// 403 for a parent the node does not recognise) surface as
+    /// `TinyWebClientError.node`, unchanged.
+    @discardableResult
+    public func approveJoin(payload: String) async throws -> EnrollApproveResult {
+        let payload: JoinPayload
+        do {
+            payload = try JoinPayload.decoded(from: payload)
+        } catch let error as JoinPayloadError {
+            throw ApproveJoinError.malformedPayload(Self.joinPayloadMessage(error))
+        } catch {
+            throw ApproveJoinError.malformedPayload("That join info could not be read. Check you pasted the whole thing and try again.")
+        }
+        // We must be a joined parent ourselves before signing.
+        let approver: TinyWebIdentity
+        do {
+            approver = try identity()
+        } catch is EnrollmentError {
+            throw ApproveJoinError.notEnrolled
+        }
+        _ = try await checkJoinPayload(payload)
+        let certHash = Digests.sha256(try payload.certData())
+        let joinerMember = try TinyWebHex.decode(payload.memberPubkey)
+        let joinerDevice = try TinyWebHex.decode(payload.devicePubkey)
+        let timestamp = nowProvider()
+        let digest = try Digests.enrollmentApprovalDigest(
+            memberPubkey: joinerMember, devicePubkey: joinerDevice,
+            certHash: certHash, timestamp: timestamp
+        )
+        let signature = try SodiumKit.signDetached(
+            message: digest, secretKey: approver.device.secretKey
+        )
+        return try await client.enrollApprove(
+            code: payload.code,
+            timestamp: timestamp,
+            signatureHex: signature.twHex,
+            approverMemberPubkeyHex: approver.memberPubkeyHex,
+            approverDevicePubkeyHex: approver.devicePubkeyHex
+        )
+    }
+
+    private static func joinPayloadMessage(_ error: JoinPayloadError) -> String {
+        switch error {
+        case .empty, .invalidJSON, .encodingFailed:
+            return "That join info could not be read. Check you pasted the whole thing and try again."
+        case .emptyField, .invalidHex:
+            return "That join info is incomplete. Check you pasted the whole thing and try again."
+        }
     }
 
     /// One GET /enroll/status poll (`checkEnrollment`). On
