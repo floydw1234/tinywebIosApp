@@ -409,6 +409,7 @@
 				INFOPLIST_FILE = Info.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_KEY_CFBundleDisplayName = TinyWeb;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				INFOPLIST_KEY_TWApiKey = "$(TW_API_KEY)";
 				INFOPLIST_KEY_TWNodeBase = "$(TW_NODE_BASE)";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -432,6 +433,7 @@
 				INFOPLIST_FILE = Info.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_KEY_CFBundleDisplayName = TinyWeb;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				INFOPLIST_KEY_TWApiKey = "$(TW_API_KEY)";
 				INFOPLIST_KEY_TWNodeBase = "$(TW_NODE_BASE)";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
