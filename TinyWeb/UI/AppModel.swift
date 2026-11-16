@@ -44,6 +44,15 @@ public final class AppModel: ObservableObject {
     @Published public var displayNameDraft: String = ""
     @Published public var deviceLabelDraft: String = "iPhone"
 
+    // First-run founder setup
+    /// Last `GET /setup/status` answer; nil until fetched (or after
+    /// a failed fetch, which falls back to the join flow).
+    @Published public private(set) var setupStatus: SetupStatus?
+    /// Recovery-card secret (recovery seed hex) awaiting the
+    /// founder's saved-it confirmation; shown exactly once.
+    @Published public private(set) var recoverySecretHex: String?
+    @Published public var recoverySaveConfirmed: Bool = false
+
     // Family configuration
     @Published public private(set) var familyConfig: FamilyConfig = .unrestricted
     @Published public private(set) var configWarning: String?
@@ -95,6 +104,15 @@ public final class AppModel: ObservableObject {
 
     public var isEnrolled: Bool { meta?.phase == .enrolled }
     public var isPending: Bool { meta?.phase == .pending }
+    /// The node has no household yet: "Set up a new family" is
+    /// the primary action on Join.
+    public var isFreshHousehold: Bool { setupStatus?.fresh == true }
+    /// The one-time recovery-card step is on screen.
+    public var showsRecoveryBackup: Bool { recoverySecretHex != nil }
+    /// Continue stays disabled until "I've saved it" is tapped.
+    public var canContinueFromRecoveryBackup: Bool {
+        showsRecoveryBackup && recoverySaveConfirmed
+    }
     public var pairingCode: String? { meta?.code }
     public var myPubkeyHex: String? { meta?.memberPubkey }
     public var hostServices: FeatureHostServices { FeatureHostServices(model: self) }
@@ -146,6 +164,63 @@ public final class AppModel: ObservableObject {
         do {
             signedClient = try enrollmentManager.signedClient(configuration: configuration)
         } catch { surface(error) }
+    }
+
+    // MARK: First-run founder setup
+
+    /// Fetches `GET /setup/status` when Join opens while not
+    /// enrolled. A failure is surfaced like every other error and
+    /// leaves `setupStatus` nil, so Join falls back to the
+    /// existing pairing-code flow.
+    public func loadSetupStatus() async {
+        guard !isEnrolled, !showsRecoveryBackup else { return }
+        do {
+            setupStatus = try await enrollmentManager.setupStatus()
+        } catch {
+            setupStatus = nil
+            surface(error)
+        }
+    }
+
+    /// Submits the "Set up a new family" form. On success the
+    /// identity is already persisted as enrolled (see
+    /// `EnrollmentManager.setupFounder`); the recovery-card step
+    /// is shown once before the normal enrolled state takes over.
+    /// On failure (e.g. the 409 for an already-set-up household)
+    /// the error is surfaced and Join returns to the join flow.
+    public func submitFounderSetup() async {
+        let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { errorMessage = "Enter a display name."; return }
+        isLoading = true; defer { isLoading = false }
+        do {
+            let outcome = try await enrollmentManager.setupFounder(
+                displayName: name, deviceLabel: label.isEmpty ? "iPhone" : label
+            )
+            meta = outcome.meta
+            recoverySecretHex = outcome.recoverySecretHex
+            recoverySaveConfirmed = false
+            statusText = "Family created — save your recovery card."
+            buildSignedClient()
+        } catch {
+            recoverySecretHex = nil
+            recoverySaveConfirmed = false
+            setupStatus = nil
+            surface(error)
+        }
+    }
+
+    /// Continue from the recovery-card step. A no-op until the
+    /// founder confirms they saved the card; afterwards the
+    /// secret is dropped and the enrolled state takes over
+    /// (signed client + refresh, tabs per the visibility rules).
+    public func continueFromRecoveryBackup() async {
+        guard canContinueFromRecoveryBackup else { return }
+        recoverySecretHex = nil
+        recoverySaveConfirmed = false
+        statusText = "Enrolled."
+        buildSignedClient()
+        await refreshAll()
     }
 
     public func createIdentityAndBegin() async {
@@ -217,6 +292,9 @@ public final class AppModel: ObservableObject {
         } catch { surface(error); return }
         signedClient = nil
         meta = nil
+        setupStatus = nil
+        recoverySecretHex = nil
+        recoverySaveConfirmed = false
         users = []; conversations = []; groups = []; events = []
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil

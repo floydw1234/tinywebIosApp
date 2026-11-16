@@ -15,6 +15,22 @@ public enum EnrollmentError: Error, Equatable {
     case noPendingPairing
 }
 
+/// Result of a successful founder setup. `recoverySecretHex` is
+/// the recovery keypair's seed as hex — the text of the family's
+/// recovery card. It is shown to the founder once and never
+/// stored; the member/device seeds are in the store as usual.
+public struct FounderSetupOutcome: Equatable {
+    public var meta: EnrollmentMeta
+    public var recoveryPubkeyHex: String
+    public var recoverySecretHex: String
+
+    public init(meta: EnrollmentMeta, recoveryPubkeyHex: String, recoverySecretHex: String) {
+        self.meta = meta
+        self.recoveryPubkeyHex = recoveryPubkeyHex
+        self.recoverySecretHex = recoverySecretHex
+    }
+}
+
 /// The enrollment state machine, mirroring
 /// `webui/src/utils/enrollment.ts`: no keys -> keys created ->
 /// pending (code, expiry) -> enrolled. The member + device seeds
@@ -97,18 +113,82 @@ public final class EnrollmentManager {
     public func buildDeviceCertificate(issuedAt: UInt64? = nil) throws -> DeviceCertificate {
         guard let meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
         let identity = try identity()
-        let issued = issuedAt ?? nowProvider()
+        return try makeDeviceCertificate(
+            identity: identity, label: meta.deviceLabel, issuedAt: issuedAt ?? nowProvider()
+        )
+    }
+
+    /// The one device-certificate construction, shared by the
+    /// enrollment and founder flows so both send identical bytes.
+    private func makeDeviceCertificate(
+        identity: TinyWebIdentity, label: String, issuedAt: UInt64
+    ) throws -> DeviceCertificate {
         var cert = DeviceCertificate(
             memberPubkey: identity.member.publicKey,
             devicePubkey: identity.device.publicKey,
-            label: meta.deviceLabel,
-            issuedAt: issued,
+            label: label,
+            issuedAt: issuedAt,
             expiresAt: 0,
             signature: Data()
         )
         let digest = try Digests.deviceCertificateDigest(cert: cert)
         cert.signature = try SodiumKit.signDetached(message: digest, secretKey: identity.member.secretKey)
         return cert
+    }
+
+    // MARK: First-run founder setup
+
+    /// GET /setup/status: is this node still without a household?
+    public func setupStatus() async throws -> SetupStatus {
+        try await client.setupStatus()
+    }
+
+    /// Creates the household as founder/parent (`POST
+    /// /setup/founder`): generates member, device AND recovery
+    /// keypairs, builds the device certificate exactly as
+    /// enrollment does, and posts all six contract fields.
+    ///
+    /// Nothing is stored until the node accepts: on any failure
+    /// (including the 409 for an already-set-up household) the
+    /// store is left untouched. On success the identity is
+    /// persisted exactly as a completed enrollment persists it —
+    /// member + device seeds and a meta in phase `enrolled` — so
+    /// `identity()`, `signedClient(configuration:)` and the
+    /// feature-visibility rules work with no special-casing. The
+    /// recovery seed is returned (never stored) for the one-time
+    /// recovery-card step.
+    public func setupFounder(displayName: String, deviceLabel: String) async throws -> FounderSetupOutcome {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let recovery = try SodiumKit.generateSignKeyPair()
+        let identity = TinyWebIdentity(member: member, device: device)
+        let cert = try makeDeviceCertificate(
+            identity: identity, label: deviceLabel, issuedAt: nowProvider()
+        )
+        _ = try await client.setupFounder(
+            displayName: displayName,
+            deviceLabel: deviceLabel,
+            memberPubkeyHex: member.publicKey.twHex,
+            devicePubkeyHex: device.publicKey.twHex,
+            deviceCertHex: cert.encoded().twHex,
+            recoveryPubkeyHex: recovery.publicKey.twHex
+        )
+        try store.saveMemberSeed(member.seed)
+        try store.saveDeviceSeed(device.seed)
+        let meta = EnrollmentMeta(
+            displayName: displayName,
+            deviceLabel: deviceLabel,
+            memberPubkey: member.publicKey.twHex,
+            devicePubkey: device.publicKey.twHex,
+            phase: .enrolled,
+            enrolledAt: nowProvider()
+        )
+        try store.saveMeta(meta)
+        return FounderSetupOutcome(
+            meta: meta,
+            recoveryPubkeyHex: recovery.publicKey.twHex,
+            recoverySecretHex: recovery.seed.twHex
+        )
     }
 
     /// POST /enroll/begin with the member-signed device cert

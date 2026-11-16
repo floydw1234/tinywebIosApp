@@ -140,6 +140,24 @@ public struct EnrollStatusResult: Codable, Equatable {
     public var expires_at: UInt64?
 }
 
+/// First-run state from `GET /setup/status`: `fresh` is true while
+/// no household exists on the node yet.
+public struct SetupStatus: Codable, Equatable {
+    public var fresh: Bool
+    public var member_count: Int
+
+    public init(fresh: Bool, member_count: Int) {
+        self.fresh = fresh
+        self.member_count = member_count
+    }
+}
+
+/// Success reply from `POST /setup/founder`.
+public struct FounderSetupResult: Codable, Equatable {
+    public var member_pubkey: String
+    public var device_pubkey: String
+}
+
 public struct NodeGroup: Codable, Equatable {
     public var group_id: String // hex, 16 bytes
     public var name: String
@@ -464,6 +482,40 @@ public extension TinyWebClient {
         ])
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/begin",
+            body: body, contentType: "application/json", signed: false
+        ))
+    }
+
+    // First-run setup (unsigned; only available while the node is fresh)
+
+    /// GET /setup/status (unsigned).
+    func setupStatus() async throws -> SetupStatus {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/setup/status", signed: false
+        ))
+    }
+
+    /// POST /setup/founder (unsigned). Creates the household with
+    /// this device as founder/parent. A household that is already
+    /// set up answers 409, surfaced as `TinyWebClientError.node`.
+    func setupFounder(
+        displayName: String,
+        deviceLabel: String,
+        memberPubkeyHex: String,
+        devicePubkeyHex: String,
+        deviceCertHex: String,
+        recoveryPubkeyHex: String
+    ) async throws -> FounderSetupResult {
+        let body = try jsonBody([
+            "display_name": displayName,
+            "device_label": deviceLabel,
+            "member_pubkey": memberPubkeyHex,
+            "device_pubkey": devicePubkeyHex,
+            "device_cert": deviceCertHex,
+            "recovery_pubkey": recoveryPubkeyHex,
+        ])
+        return try await performJSON(makeRequest(
+            method: "POST", nodePath: "/setup/founder",
             body: body, contentType: "application/json", signed: false
         ))
     }

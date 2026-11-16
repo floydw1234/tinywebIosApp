@@ -12,16 +12,71 @@ struct JoinView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     ErrorBanner(model: model)
-                    switch model.meta?.phase {
-                    case .enrolled: enrolledCard
-                    case .pending: pendingCard
-                    default: unenrolledCard
+                    if model.showsRecoveryBackup {
+                        recoveryBackupCard
+                    } else {
+                        switch model.meta?.phase {
+                        case .enrolled: enrolledCard
+                        case .pending: pendingCard
+                        default:
+                            if model.isFreshHousehold {
+                                setupCard
+                            } else {
+                                unenrolledCard
+                            }
+                        }
                     }
                 }
                 .padding()
             }
         }
         .navigationTitle("Join")
+        .task { await model.loadSetupStatus() }
+        }
+    }
+
+    private var setupCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Set up a new family").font(.title3).bold()
+                Text("This phone will be the parent phone for your family.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                TextField("Your name", text: $model.displayNameDraft)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Label for this phone", text: $model.deviceLabelDraft)
+                    .textFieldStyle(.roundedBorder)
+                Button {
+                    Task { await model.submitFounderSetup() }
+                } label: {
+                    Text("Set up a new family").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(model.isLoading
+                    || model.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    private var recoveryBackupCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Your family's recovery card").font(.title3).bold()
+                Text("Save or print this recovery card and keep it somewhere safe. It is the only way back into your family if this phone is lost.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let recoverySecretHex = model.recoverySecretHex {
+                    Text(recoverySecretHex)
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+                Toggle("I've saved it", isOn: $model.recoverySaveConfirmed)
+                Button {
+                    Task { await model.continueFromRecoveryBackup() }
+                } label: {
+                    Text("Continue").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(!model.canContinueFromRecoveryBackup)
+            }
         }
     }
 
