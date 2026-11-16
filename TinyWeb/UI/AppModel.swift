@@ -182,6 +182,35 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// The node only accepts device labels made of letters, digits,
+    /// and `._-` (1-64 chars). Turn whatever the user typed into a
+    /// label the node will accept, so setup can never fail on it:
+    /// any other character becomes a dash; empty falls back to
+    /// "iPhone".
+    static func sanitizedDeviceLabel(_ raw: String) -> String {
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+        var out = ""
+        for ch in raw {
+            out.append(allowed.contains(ch) ? ch : "-")
+        }
+        out = out.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+        if out.isEmpty { return "iPhone" }
+        return String(out.prefix(64))
+    }
+
+    /// Groups a long hex secret into chunks of four so it is easier
+    /// to write down or print. Display only; the secret is unchanged.
+    static func groupedRecoverySecret(_ hex: String) -> String {
+        var parts: [String] = []
+        var i = hex.startIndex
+        while i < hex.endIndex {
+            let j = hex.index(i, offsetBy: 4, limitedBy: hex.endIndex) ?? hex.endIndex
+            parts.append(String(hex[i..<j]))
+            i = j
+        }
+        return parts.joined(separator: " ")
+    }
+
     /// Submits the "Set up a new family" form. On success the
     /// identity is already persisted as enrolled (see
     /// `EnrollmentManager.setupFounder`); the recovery-card step
@@ -191,11 +220,11 @@ public final class AppModel: ObservableObject {
     public func submitFounderSetup() async {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { errorMessage = "Enter a display name."; return }
+        guard !name.isEmpty else { errorMessage = "Enter your name."; return }
         isLoading = true; defer { isLoading = false }
         do {
             let outcome = try await enrollmentManager.setupFounder(
-                displayName: name, deviceLabel: label.isEmpty ? "iPhone" : label
+                displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
             )
             meta = outcome.meta
             recoverySecretHex = outcome.recoverySecretHex
@@ -226,11 +255,11 @@ public final class AppModel: ObservableObject {
     public func createIdentityAndBegin() async {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { errorMessage = "Enter a display name."; return }
+        guard !name.isEmpty else { errorMessage = "Enter your name."; return }
         isLoading = true; defer { isLoading = false }
         do {
             _ = try enrollmentManager.createIdentity(
-                displayName: name, deviceLabel: label.isEmpty ? "iPhone" : label
+                displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
             )
             _ = try await enrollmentManager.begin()
             meta = try enrollmentManager.meta()

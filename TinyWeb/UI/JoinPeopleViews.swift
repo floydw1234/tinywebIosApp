@@ -64,7 +64,7 @@ struct JoinView: View {
                 Text("Save or print this recovery card and keep it somewhere safe. It is the only way back into your family if this phone is lost.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let recoverySecretHex = model.recoverySecretHex {
-                    Text(recoverySecretHex)
+                    Text(AppModel.groupedRecoverySecret(recoverySecretHex))
                         .font(.system(.body, design: .monospaced))
                         .textSelection(.enabled)
                 }
@@ -85,14 +85,14 @@ struct JoinView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Join this family").font(.title3).bold()
                 Text(model.statusText).font(.subheadline).foregroundStyle(.secondary)
-                TextField("Display name", text: $model.displayNameDraft)
+                TextField("Your name", text: $model.displayNameDraft)
                     .textFieldStyle(.roundedBorder)
-                TextField("Device label", text: $model.deviceLabelDraft)
+                TextField("Label for this phone", text: $model.deviceLabelDraft)
                     .textFieldStyle(.roundedBorder)
                 Button {
                     Task { await model.createIdentityAndBegin() }
                 } label: {
-                    Text("Create keys & begin").frame(maxWidth: .infinity)
+                    Text("Ask to join").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(model.isLoading
@@ -131,8 +131,8 @@ struct JoinView: View {
                 Label("Enrolled", systemImage: "checkmark.seal.fill")
                     .font(.title3).bold()
                 if let meta = model.meta {
-                    row("Member", TinyWebHex.short(meta.memberPubkey))
-                    row("Device", TinyWebHex.short(meta.devicePubkey))
+                    row("Name", meta.displayName)
+                    row("This phone", meta.deviceLabel)
                 }
                 row("Node", model.configuration.baseURL.absoluteString)
                 row("Apps", enabledAppsSummary)
@@ -151,7 +151,7 @@ struct JoinView: View {
             }
         }
         .confirmationDialog(
-            "Reset enrollment? This forgets this device's keys and group state.",
+            "Reset enrollment? This phone will forget its sign-in, and you will need to join again to use it here.",
             isPresented: $showResetConfirm, titleVisibility: .visible
         ) {
             Button("Reset enrollment", role: .destructive) { model.resetEnrollment() }

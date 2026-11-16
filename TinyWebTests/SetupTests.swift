@@ -171,7 +171,7 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(cert.label, "Parent iPhone")
         XCTAssertEqual(cert.expiresAt, 0)
         let digest = try Digests.deviceCertificateDigest(cert: cert)
-        XCTAssertTrue(SodiumKit.verifyDetached(
+        XCTAssertTrue(try SodiumKit.verifyDetached(
             signature: cert.signature, message: digest,
             publicKey: TinyWebHex.decode(memberHex)
         ))
