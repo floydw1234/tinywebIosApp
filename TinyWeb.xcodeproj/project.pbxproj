@@ -8,7 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		C00000000000000000000001 /* Sodium in Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000001 /* Sodium */; };
-		D000000000000000000000001 /* Sodium in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000001 /* Sodium */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy); }; };
 		C00000000000000000000002 /* Clibsodium in Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000002 /* Clibsodium */; };
 		C00000000000000000000003 /* Sodium in Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000003 /* Sodium */; };
 		C00000000000000000000004 /* Sodium in Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000004 /* Sodium */; };
@@ -30,20 +29,6 @@
 			remoteInfo = TinyWeb;
 		};
 /* End PBXContainerItemProxy section */
-
-/* Begin PBXCopyFilesBuildPhase section */
-		500000000000000000000010 /* Embed Frameworks */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 10;
-			files = (
-				D000000000000000000000001 /* Sodium in Embed Frameworks */,
-			);
-			name = "Embed Frameworks";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		100000000000000000000004 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
@@ -129,7 +114,6 @@
 			buildPhases = (
 				500000000000000000000001 /* Sources */,
 				500000000000000000000004 /* Frameworks */,
-				500000000000000000000010 /* Embed Frameworks */,
 				500000000000000000000007 /* Resources */,
 			);
 			buildRules = (
