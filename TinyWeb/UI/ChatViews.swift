@@ -105,6 +105,7 @@ struct DirectThreadView: View {
                     }
                     .padding()
                 }
+                .defaultScrollAnchor(.bottom)
             }
         }
         .background(AppBackground())
@@ -155,6 +156,7 @@ struct GroupThreadView: View {
                     }
                     .padding()
                 }
+                .defaultScrollAnchor(.bottom)
             }
         }
         .background(AppBackground())

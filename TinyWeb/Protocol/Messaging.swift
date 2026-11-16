@@ -186,7 +186,11 @@ public enum Messaging {
         ourKeyPair: TWSignKeyPair
     ) -> [DecodedDirectMessage] {
         let myHex = ourKeyPair.publicKey.twHex
-        return messages.map { message in
+        // Threads read oldest first, newest at the bottom (the
+        // node returns newest first) — iMessage order.
+        return messages
+            .sorted { $0.header.timestamp < $1.header.timestamp }
+            .map { message in
             let senderHex = message.header.senderPubkey.twHex
             var partnerHex = senderHex
             if senderHex == myHex {
