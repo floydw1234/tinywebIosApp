@@ -270,10 +270,11 @@ final class SetupTests: XCTestCase {
         model.deviceLabelDraft = "Parent iPhone"
         await model.submitFounderSetup()
         let ids = model.visibleFeatures.map(\.id)
-        XCTAssertEqual(ids, ["people", "chat", "events"])
+        XCTAssertEqual(ids, ["people", "chat", "events", "settings"])
         XCTAssertTrue(ids.contains(FeatureRegistry.peopleId))
         XCTAssertTrue(ids.contains(FeatureRegistry.chatId))
         XCTAssertTrue(ids.contains(FeatureRegistry.eventsId))
+        XCTAssertTrue(ids.contains(FeatureRegistry.settingsId))
         XCTAssertFalse(ids.contains(FeatureRegistry.joinId))
         XCTAssertEqual(model.shellRoute, .tabs)
         XCTAssertFalse(model.showsEnrollmentGate)

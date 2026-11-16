@@ -55,6 +55,7 @@ public enum FeatureRegistry {
     public static let peopleId = "people"
     public static let chatId = "chat"
     public static let eventsId = "events"
+    public static let settingsId = "settings"
 
     /// All baked-in tab features, in tab order. The join UI is
     /// not here: the host renders it as the pre-enrollment gate.
@@ -68,6 +69,9 @@ public enum FeatureRegistry {
         TinyWebFeature(id: eventsId, title: "Events", systemImage: "calendar") { services in
             AnyView(EventsView(model: services.model))
         },
+        TinyWebFeature(id: settingsId, title: "Settings", systemImage: "gearshape") { services in
+            AnyView(SettingsView(model: services.model))
+        },
     ]
 
     /// `messages` is an alias for `chat`. A config that still
@@ -78,11 +82,16 @@ public enum FeatureRegistry {
         var set = Set(enabled.map { $0.lowercased() })
         if set.contains("messages") { set.insert(chatId) }
         set.remove(joinId)
+        set.remove(settingsId)
         return set
     }
 
     public static func isVisible(featureId: String, config: FamilyConfig, isEnrolled: Bool) -> Bool {
         if featureId == joinId { return false }
+        // Settings is this phone's own page, not a family app:
+        // every enrolled phone gets it, whatever the family
+        // configuration lists, and no unenrolled phone does.
+        if featureId == settingsId { return isEnrolled }
         guard isEnrolled else { return false }
         guard let enabled = normalizedEnabledApps(config) else { return true }
         switch featureId {

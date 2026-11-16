@@ -71,6 +71,17 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var entryRoute: EntryRoute?
     /// Short message for a code that could not be used.
     @Published public private(set) var scanMessage: String?
+    /// Message from the last Settings scan (a bad code, or the
+    /// already-in-a-family stop below), shown on Settings.
+    @Published public private(set) var settingsScanMessage: String?
+
+    /// Shown when an enrolled phone scans a code for another
+    /// family. This phone holds one enrollment (one member and
+    /// device seed pair in the store), so completing a second
+    /// setup or join would overwrite the first; the scan stops
+    /// here instead of tearing the existing family down.
+    public static let alreadyInFamilyMessage =
+        "Already part of a family — multi-family support is coming"
 
     // Inviting someone (enrolled parent)
     /// Full join string to show as a QR code, once made.
@@ -340,6 +351,28 @@ public final class AppModel: ObservableObject {
         scanMessage = nil
     }
 
+    /// The Settings scan entry: the same live-scanner routing
+    /// as the front-door gate (`handleScannedEntryCode`), so a
+    /// setup code and a join code are read exactly the same way.
+    /// Settings only exists on an enrolled phone, and this phone
+    /// holds a single enrollment, so a good code for another
+    /// family is stopped here with a plain message — the route
+    /// is dropped and the existing enrollment, node and signed
+    /// client are left untouched rather than overwritten.
+    public func handleSettingsScannedCode(_ raw: String) {
+        settingsScanMessage = nil
+        handleScannedEntryCode(raw)
+        if let scanMessage {
+            settingsScanMessage = scanMessage
+            return
+        }
+        guard entryRoute != nil else { return }
+        if isEnrolled {
+            entryRoute = nil
+            settingsScanMessage = Self.alreadyInFamilyMessage
+        }
+    }
+
     /// Talks to the family box a scanned code named, from now on.
     private func useScannedNode(_ nodeURL: URL) {
         enrollmentManager.useNode(nodeURL)
@@ -353,6 +386,15 @@ public final class AppModel: ObservableObject {
     /// asked; this phone's label comes from the phone itself.
     public func submitScannedEntry() async {
         guard let route = entryRoute else { return }
+        // Defense in depth for the Settings entry: never let a
+        // second setup/join reach `useScannedNode` or the store
+        // while this phone is enrolled (see
+        // `handleSettingsScannedCode`).
+        if isEnrolled {
+            entryRoute = nil
+            settingsScanMessage = Self.alreadyInFamilyMessage
+            return
+        }
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
         let label = Self.currentDeviceLabel()

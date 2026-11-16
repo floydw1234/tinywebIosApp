@@ -18,7 +18,8 @@ struct TinyWebApp: App {
 /// Shell: joining is a gate, not a tab. Before enrollment
 /// (and while waiting to be let in) the gate fills the screen
 /// with no tab bar; only an enrolled phone sees the tab bar
-/// (People, Messages, Events per the family configuration).
+/// (People, Messages, Events per the family configuration,
+/// plus this phone's Settings).
 struct AppShell: View {
     @ObservedObject var model: AppModel
 

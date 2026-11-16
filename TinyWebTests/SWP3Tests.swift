@@ -98,23 +98,23 @@ final class SWP3Tests: XCTestCase {
 
     func testRegistryUnrestrictedShowsAllWhenEnrolled() {
         let ids = FeatureRegistry.visibleFeatureIds(config: .unrestricted, isEnrolled: true)
-        XCTAssertEqual(ids, ["people", "chat", "events"])
+        XCTAssertEqual(ids, ["people", "chat", "events", "settings"])
     }
 
     func testRegistryRestrictedListFiltersFeatures() {
         let config = FamilyConfig(enabledApps: ["events"])
         let ids = FeatureRegistry.visibleFeatureIds(config: config, isEnrolled: true)
-        XCTAssertEqual(ids, ["events"])
+        XCTAssertEqual(ids, ["events", "settings"])
     }
 
     func testRegistryJoinInConfigIsIgnoredNotATab() {
         let config = FamilyConfig(enabledApps: ["join", "people", "chat", "events"])
         let ids = FeatureRegistry.visibleFeatureIds(config: config, isEnrolled: true)
-        XCTAssertEqual(ids, ["people", "chat", "events"])
+        XCTAssertEqual(ids, ["people", "chat", "events", "settings"])
         XCTAssertFalse(ids.contains(FeatureRegistry.joinId))
         let joinOnly = FeatureRegistry.visibleFeatureIds(
             config: FamilyConfig(enabledApps: ["join"]), isEnrolled: true)
-        XCTAssertEqual(joinOnly, [])
+        XCTAssertEqual(joinOnly, ["settings"])
         XCTAssertFalse(FeatureRegistry.isVisible(
             featureId: FeatureRegistry.joinId, config: .unrestricted, isEnrolled: true))
     }
