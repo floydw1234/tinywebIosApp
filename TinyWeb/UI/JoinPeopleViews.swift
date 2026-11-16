@@ -2,68 +2,51 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 
-/// Join feature (id `join`): getting into the family and letting
-/// others in. Nobody types a code: every code moves by camera.
-struct JoinView: View {
+/// The pre-enrollment gate: getting into the family. Nobody
+/// types a code: every code moves by camera. This fills the
+/// screen before enrollment (and while waiting to be let in);
+/// it is never a tab.
+struct EnrollmentGateView: View {
     @ObservedObject var model: AppModel
-    @State private var showResetConfirm = false
-    @State private var scannerKind: ScannerKind?
-
-    private enum ScannerKind: Identifiable {
-        case entry
-        case joiner
-        var id: Self { self }
-    }
+    @State private var showEntryScanner = false
 
     var body: some View {
         NavigationStack {
-        ZStack {
-            AppBackground()
-            ScrollView {
-                VStack(spacing: 16) {
-                    ErrorBanner(model: model)
-                    if model.showsRecoveryBackup {
-                        recoveryBackupCard
-                    } else {
-                        switch model.meta?.phase {
-                        case .enrolled:
-                            enrolledCard
-                            inviteCard
-                            approveJoinCard
-                        case .pending: pendingCard
-                        default:
-                            if model.entryRoute != nil {
-                                nameCard
-                            } else {
-                                entryCard
-                            }
+            ZStack {
+                AppBackground()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        ErrorBanner(model: model)
+                        if model.showsRecoveryBackup {
+                            RecoveryBackupCard(model: model)
+                        } else if model.isPending {
+                            PendingCard(model: model)
+                        } else if model.entryRoute != nil {
+                            NameCard(model: model)
+                        } else {
+                            EntryCard(model: model, onScan: { showEntryScanner = true })
                         }
                     }
+                    .padding()
                 }
-                .padding()
             }
-        }
-        .navigationTitle("Join")
-        .sheet(item: $scannerKind) { kind in
-            switch kind {
-            case .entry:
+            .navigationTitle(model.isPending ? "Waiting to join" : "Join your family")
+            .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(
                     title: "Scan a code",
                     onCode: { model.handleScannedEntryCode($0) },
                     onUnavailable: { model.showError($0) }
                 )
-            case .joiner:
-                CodeScannerSheet(
-                    title: "Scan their code",
-                    onCode: { value in Task { await model.handleScannedJoinerCode(value) } },
-                    onUnavailable: { model.showError($0) }
-                )
             }
         }
-        }
     }
+}
 
-    private var entryCard: some View {
+struct EntryCard: View {
+    @ObservedObject var model: AppModel
+    let onScan: () -> Void
+
+    var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Scan a code to get started").font(.title3).bold()
@@ -74,7 +57,7 @@ struct JoinView: View {
                         .font(.subheadline).foregroundStyle(.red)
                 }
                 Button {
-                    scannerKind = .entry
+                    onScan()
                 } label: {
                     Label("Scan", systemImage: "qrcode.viewfinder")
                         .frame(maxWidth: .infinity)
@@ -83,8 +66,12 @@ struct JoinView: View {
             }
         }
     }
+}
 
-    private var nameCard: some View {
+struct NameCard: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 switch model.entryRoute {
@@ -127,8 +114,12 @@ struct JoinView: View {
         case nil: return "Continue"
         }
     }
+}
 
-    private var recoveryBackupCard: some View {
+struct RecoveryBackupCard: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Your family's recovery card").font(.title3).bold()
@@ -150,8 +141,12 @@ struct JoinView: View {
             }
         }
     }
+}
 
-    private var pendingCard: some View {
+struct PendingCard: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Waiting to join").font(.title3).bold()
@@ -180,8 +175,12 @@ struct JoinView: View {
             }
         }
     }
+}
 
-    private var inviteCard: some View {
+struct InviteCard: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Invite someone").font(.title3).bold()
@@ -204,15 +203,20 @@ struct JoinView: View {
             }
         }
     }
+}
 
-    private var approveJoinCard: some View {
+struct ApproveJoinCard: View {
+    @ObservedObject var model: AppModel
+    let onScan: () -> Void
+
+    var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Join requests").font(.title3).bold()
                 Text("When someone wants to join, ask them to show the code on their phone, then scan it here to check who they are before you let them in.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button {
-                    scannerKind = .joiner
+                    onScan()
                 } label: {
                     Label(
                         model.isCheckingJoin ? "Looking…" : "Scan their code",
@@ -247,8 +251,13 @@ struct JoinView: View {
             }
         }
     }
+}
 
-    private var enrolledCard: some View {
+struct EnrollmentStatusCard: View {
+    @ObservedObject var model: AppModel
+    @State private var showResetConfirm = false
+
+    var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Label("You're in", systemImage: "checkmark.seal.fill")
@@ -328,23 +337,54 @@ struct JoinQRCodeView: View {
     }
 }
 
-/// People feature (id `people`): GET /users, tap → chat thread.
+/// People feature (id `people`): who is in the family, plus
+/// the cards for letting someone in. GET /users, tap → chat.
 struct PeopleView: View {
     @ObservedObject var model: AppModel
+    @State private var showJoinerScanner = false
 
     var body: some View {
         NavigationStack {
-        ZStack {
-            AppBackground()
-            VStack(spacing: 0) {
-                ErrorBanner(model: model).padding(.top, 8)
+            ZStack {
+                AppBackground()
+                VStack(spacing: 0) {
+                    ErrorBanner(model: model).padding(.top, 8)
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            if model.showsRecoveryBackup {
+                                RecoveryBackupCard(model: model)
+                            }
+                            EnrollmentStatusCard(model: model)
+                            InviteCard(model: model)
+                            ApproveJoinCard(model: model, onScan: { showJoinerScanner = true })
+                            peopleCard
+                        }
+                        .padding()
+                    }
+                    .refreshable { await model.loadUsers() }
+                }
+            }
+            .navigationTitle("People")
+            .task { if model.users.isEmpty { await model.loadUsers() } }
+            .sheet(isPresented: $showJoinerScanner) {
+                CodeScannerSheet(
+                    title: "Scan their code",
+                    onCode: { value in Task { await model.handleScannedJoinerCode(value) } },
+                    onUnavailable: { model.showError($0) }
+                )
+            }
+        }
+    }
+
+    private var peopleCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Your family").font(.title3).bold()
                 if model.users.isEmpty {
-                    ContentUnavailableView(
-                        "No People", systemImage: "person.2.slash",
-                        description: Text("Join and pull to refresh.")
-                    )
+                    Text("No one here yet. Pull to refresh, or invite someone above.")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 } else {
-                    List(model.users, id: \.pubkey) { user in
+                    ForEach(model.users, id: \.pubkey) { user in
                         Button {
                             Task { await model.selectPerson(user) }
                         } label: {
@@ -364,13 +404,8 @@ struct PeopleView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .scrollContentBackground(.hidden)
                 }
             }
-        }
-        .navigationTitle("People")
-        .refreshable { await model.loadUsers() }
-        .task { if model.users.isEmpty { await model.loadUsers() } }
         }
     }
 }

@@ -98,13 +98,25 @@ final class SWP3Tests: XCTestCase {
 
     func testRegistryUnrestrictedShowsAllWhenEnrolled() {
         let ids = FeatureRegistry.visibleFeatureIds(config: .unrestricted, isEnrolled: true)
-        XCTAssertEqual(ids, ["join", "people", "chat", "events"])
+        XCTAssertEqual(ids, ["people", "chat", "events"])
     }
 
     func testRegistryRestrictedListFiltersFeatures() {
         let config = FamilyConfig(enabledApps: ["events"])
         let ids = FeatureRegistry.visibleFeatureIds(config: config, isEnrolled: true)
-        XCTAssertEqual(ids, ["join", "events"])
+        XCTAssertEqual(ids, ["events"])
+    }
+
+    func testRegistryJoinInConfigIsIgnoredNotATab() {
+        let config = FamilyConfig(enabledApps: ["join", "people", "chat", "events"])
+        let ids = FeatureRegistry.visibleFeatureIds(config: config, isEnrolled: true)
+        XCTAssertEqual(ids, ["people", "chat", "events"])
+        XCTAssertFalse(ids.contains(FeatureRegistry.joinId))
+        let joinOnly = FeatureRegistry.visibleFeatureIds(
+            config: FamilyConfig(enabledApps: ["join"]), isEnrolled: true)
+        XCTAssertEqual(joinOnly, [])
+        XCTAssertFalse(FeatureRegistry.isVisible(
+            featureId: FeatureRegistry.joinId, config: .unrestricted, isEnrolled: true))
     }
 
     func testRegistryMessagesAliasEnablesChatAndPeople() {
@@ -122,16 +134,16 @@ final class SWP3Tests: XCTestCase {
         ))
     }
 
-    func testRegistryUnenrolledShowsOnlyJoin() {
+    func testRegistryUnenrolledShowsNoTabs() {
         XCTAssertEqual(
             FeatureRegistry.visibleFeatureIds(config: .unrestricted, isEnrolled: false),
-            ["join"]
+            []
         )
         XCTAssertEqual(
             FeatureRegistry.visibleFeatureIds(
                 config: FamilyConfig(enabledApps: ["chat", "events"]), isEnrolled: false
             ),
-            ["join"]
+            []
         )
     }
 }

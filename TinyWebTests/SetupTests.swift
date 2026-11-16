@@ -260,6 +260,47 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(model.canContinueFromRecoveryBackup)
     }
 
+    // MARK: Shell: gate before enrollment, tabs after
+
+    @MainActor
+    func testEnrolledTabSetIsPeopleChatEventsAndNotJoin() async {
+        let store = InMemoryEnrollmentStore()
+        let model = makeModel(store: store, client: stubNode(fresh: true))
+        model.displayNameDraft = "Founder Parent"
+        model.deviceLabelDraft = "Parent iPhone"
+        await model.submitFounderSetup()
+        let ids = model.visibleFeatures.map(\.id)
+        XCTAssertEqual(ids, ["people", "chat", "events"])
+        XCTAssertTrue(ids.contains(FeatureRegistry.peopleId))
+        XCTAssertTrue(ids.contains(FeatureRegistry.chatId))
+        XCTAssertTrue(ids.contains(FeatureRegistry.eventsId))
+        XCTAssertFalse(ids.contains(FeatureRegistry.joinId))
+        XCTAssertEqual(model.shellRoute, .tabs)
+        XCTAssertFalse(model.showsEnrollmentGate)
+    }
+
+    @MainActor
+    func testUnenrolledStateSelectsTheGate() {
+        let model = makeModel(store: InMemoryEnrollmentStore(), client: stubNode(fresh: false))
+        XCTAssertFalse(model.isEnrolled)
+        XCTAssertFalse(model.isPending)
+        XCTAssertEqual(model.shellRoute, .startGate)
+        XCTAssertTrue(model.showsEnrollmentGate)
+        let ids = model.visibleFeatures.map(\.id)
+        XCTAssertEqual(ids, [])
+        XCTAssertFalse(ids.contains(FeatureRegistry.joinId))
+    }
+
+    @MainActor
+    func testShellRoutePendingSelectsPendingGate() {
+        let pendingRoute = AppModel.shellRouteForEnrollment(isEnrolled: false, isPending: true)
+        XCTAssertEqual(pendingRoute, .pendingGate)
+        let enrolledRoute = AppModel.shellRouteForEnrollment(isEnrolled: true, isPending: true)
+        XCTAssertEqual(enrolledRoute, .tabs)
+        let startRoute = AppModel.shellRouteForEnrollment(isEnrolled: false, isPending: false)
+        XCTAssertEqual(startRoute, .startGate)
+    }
+
     @MainActor
     func testFounderConflictAtModelSurfacesErrorAndReturnsToJoinFlow() async throws {
         let store = InMemoryEnrollmentStore()

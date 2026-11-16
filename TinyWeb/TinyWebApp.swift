@@ -15,23 +15,29 @@ struct TinyWebApp: App {
     }
 }
 
-/// Registry-driven shell: TabView (floating glass tab bar on
-/// iOS 26+) with one NavigationStack per visible feature.
+/// Shell: joining is a gate, not a tab. Before enrollment
+/// (and while waiting to be let in) the gate fills the screen
+/// with no tab bar; only an enrolled phone sees the tab bar
+/// (People, Messages, Events per the family configuration).
 struct AppShell: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        let services = model.hostServices
-        TabView(selection: $model.selectedFeatureId) {
-            ForEach(model.visibleFeatures, id: \.id) { feature in
-                feature.makeRoot(services)
-                .tabItem { Label(feature.title, systemImage: feature.systemImage) }
-                .tag(feature.id)
+        switch model.shellRoute {
+        case .startGate, .pendingGate:
+            EnrollmentGateView(model: model)
+        case .tabs:
+            TabView(selection: $model.selectedFeatureId) {
+                ForEach(model.visibleFeatures, id: \.id) { feature in
+                    feature.makeRoot(model.hostServices)
+                        .tabItem { Label(feature.title, systemImage: feature.systemImage) }
+                        .tag(feature.id)
+                }
             }
-        }
-        .onChange(of: model.visibleFeatures.map(\.id)) { _, ids in
-            if !ids.contains(model.selectedFeatureId) {
-                model.selectedFeatureId = FeatureRegistry.joinId
+            .onChange(of: model.visibleFeatures.map(\.id)) { _, ids in
+                if !ids.contains(model.selectedFeatureId) {
+                    model.selectedFeatureId = ids.first ?? FeatureRegistry.peopleId
+                }
             }
         }
     }

@@ -2,6 +2,16 @@ import Combine
 import Foundation
 import UIKit
 
+/// Which top-level shell the app shows. Joining is a gate,
+/// not a tab: before enrollment the gate fills the screen,
+/// while pending it shows the waiting screen, and only an
+/// enrolled phone sees the tab bar.
+public enum AppShellRoute: Equatable {
+    case startGate
+    case pendingGate
+    case tabs
+}
+
 /// Programmatic navigation destinations inside the chat feature.
 public enum ChatDestination: Hashable {
     case direct(String) // partner pubkey hex
@@ -90,7 +100,7 @@ public final class AppModel: ObservableObject {
     // Presentation
     @Published public var errorMessage: String?
     @Published public var warningMessage: String?
-    @Published public var selectedFeatureId: String = FeatureRegistry.joinId
+    @Published public var selectedFeatureId: String = FeatureRegistry.peopleId
     @Published public var selectedPartnerHex: String?
     @Published public var selectedGroupId: String?
     @Published public var chatPath: [ChatDestination] = []
@@ -134,6 +144,20 @@ public final class AppModel: ObservableObject {
     public var canContinueFromRecoveryBackup: Bool {
         showsRecoveryBackup && recoverySaveConfirmed
     }
+    /// The shell route for the current enrollment state.
+    public var shellRoute: AppShellRoute {
+        Self.shellRouteForEnrollment(isEnrolled: isEnrolled, isPending: isPending)
+    }
+    /// True while the full-screen gate (start or pending)
+    /// replaces the tab bar.
+    public var showsEnrollmentGate: Bool { shellRoute != .tabs }
+
+    public static func shellRouteForEnrollment(isEnrolled: Bool, isPending: Bool) -> AppShellRoute {
+        if isEnrolled { return .tabs }
+        if isPending { return .pendingGate }
+        return .startGate
+    }
+
     public var pairingCode: String? { meta?.code }
     public var myPubkeyHex: String? { meta?.memberPubkey }
     public var hostServices: FeatureHostServices { FeatureHostServices(model: self) }
@@ -524,7 +548,7 @@ public final class AppModel: ObservableObject {
         joinCodeDraft = ""; pendingJoiner = nil; joinApprovalStatus = nil
         entryRoute = nil; scanMessage = nil; inviteQRString = nil
         familyConfig = .unrestricted; configWarning = nil
-        selectedFeatureId = FeatureRegistry.joinId
+        selectedFeatureId = FeatureRegistry.peopleId
         statusText = "Not enrolled yet."
     }
 
@@ -553,7 +577,7 @@ public final class AppModel: ObservableObject {
         }
         // Keep the selected tab valid under the new visibility.
         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
-            selectedFeatureId = FeatureRegistry.joinId
+            selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
         }
     }
 

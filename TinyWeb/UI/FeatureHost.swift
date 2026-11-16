@@ -47,17 +47,18 @@ public struct TinyWebFeature {
 }
 
 /// Ordered baked-in features and their visibility rules.
+/// Joining is a gate, not a tab: `joinId` is kept only so a
+/// server config that still lists "join" is understood and
+/// ignored, never rendered as a tab.
 public enum FeatureRegistry {
     public static let joinId = "join"
     public static let peopleId = "people"
     public static let chatId = "chat"
     public static let eventsId = "events"
 
-    /// All baked-in features, in tab order.
+    /// All baked-in tab features, in tab order. The join UI is
+    /// not here: the host renders it as the pre-enrollment gate.
     public static let bakedIn: [TinyWebFeature] = [
-        TinyWebFeature(id: joinId, title: "Join", systemImage: "person.badge.key") { services in
-            AnyView(JoinView(model: services.model))
-        },
         TinyWebFeature(id: peopleId, title: "People", systemImage: "person.2") { services in
             AnyView(PeopleView(model: services.model))
         },
@@ -69,16 +70,19 @@ public enum FeatureRegistry {
         },
     ]
 
-    /// `messages` is an alias for `chat`.
+    /// `messages` is an alias for `chat`. A config that still
+    /// lists "join" is accepted and ignored: joining is the
+    /// gate before the tabs, not a tab of its own.
     public static func normalizedEnabledApps(_ config: FamilyConfig) -> Set<String>? {
         guard let enabled = config.enabledApps else { return nil }
         var set = Set(enabled.map { $0.lowercased() })
         if set.contains("messages") { set.insert(chatId) }
+        set.remove(joinId)
         return set
     }
 
     public static func isVisible(featureId: String, config: FamilyConfig, isEnrolled: Bool) -> Bool {
-        if featureId == joinId { return true }
+        if featureId == joinId { return false }
         guard isEnrolled else { return false }
         guard let enabled = normalizedEnabledApps(config) else { return true }
         switch featureId {
