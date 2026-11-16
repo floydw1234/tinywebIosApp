@@ -514,7 +514,8 @@ public final class EnrollmentManager {
     /// Approves by code in one step: look the code up, then sign.
     @discardableResult
     public func approveJoin(code: String) async throws -> EnrollApproveResult {
-        try await approvePendingJoin(lookupPendingJoin(code: code))
+        let pending = try await lookupPendingJoin(code: code)
+        return try await approvePendingJoin(pending)
     }
 
     /// Approves someone else's join (parent path): parses the
@@ -525,9 +526,9 @@ public final class EnrollmentManager {
     /// `TinyWebClientError.node`, unchanged.
     @discardableResult
     public func approveJoin(payload: String) async throws -> EnrollApproveResult {
-        let payload: JoinPayload
+        let parsed: JoinPayload
         do {
-            payload = try JoinPayload.decoded(from: payload)
+            parsed = try JoinPayload.decoded(from: payload)
         } catch let error as JoinPayloadError {
             throw ApproveJoinError.malformedPayload(Self.joinPayloadMessage(error))
         } catch {
@@ -540,10 +541,10 @@ public final class EnrollmentManager {
         } catch is EnrollmentError {
             throw ApproveJoinError.notEnrolled
         }
-        _ = try await checkJoinPayload(payload)
-        let certHash = Digests.sha256(try payload.certData())
-        let joinerMember = try TinyWebHex.decode(payload.memberPubkey)
-        let joinerDevice = try TinyWebHex.decode(payload.devicePubkey)
+        _ = try await checkJoinPayload(parsed)
+        let certHash = Digests.sha256(try parsed.certData())
+        let joinerMember = try TinyWebHex.decode(parsed.memberPubkey)
+        let joinerDevice = try TinyWebHex.decode(parsed.devicePubkey)
         let timestamp = nowProvider()
         let digest = try Digests.enrollmentApprovalDigest(
             memberPubkey: joinerMember, devicePubkey: joinerDevice,
@@ -553,7 +554,7 @@ public final class EnrollmentManager {
             message: digest, secretKey: approver.device.secretKey
         )
         return try await client.enrollApprove(
-            code: payload.code,
+            code: parsed.code,
             timestamp: timestamp,
             signatureHex: signature.twHex,
             approverMemberPubkeyHex: approver.memberPubkeyHex,
