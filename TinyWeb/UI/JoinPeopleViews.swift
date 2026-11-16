@@ -2,10 +2,18 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 
-/// Join feature (id `join`): enrollment state machine UI.
+/// Join feature (id `join`): getting into the family and letting
+/// others in. Nobody types a code: every code moves by camera.
 struct JoinView: View {
     @ObservedObject var model: AppModel
     @State private var showResetConfirm = false
+    @State private var scannerKind: ScannerKind?
+
+    private enum ScannerKind: Identifiable {
+        case entry
+        case joiner
+        var id: Self { self }
+    }
 
     var body: some View {
         NavigationStack {
@@ -20,13 +28,14 @@ struct JoinView: View {
                         switch model.meta?.phase {
                         case .enrolled:
                             enrolledCard
+                            inviteCard
                             approveJoinCard
                         case .pending: pendingCard
                         default:
-                            if model.isFreshHousehold {
-                                setupCard
+                            if model.entryRoute != nil {
+                                nameCard
                             } else {
-                                unenrolledCard
+                                entryCard
                             }
                         }
                     }
@@ -35,29 +44,87 @@ struct JoinView: View {
             }
         }
         .navigationTitle("Join")
-        .task { await model.loadSetupStatus() }
+        .sheet(item: $scannerKind) { kind in
+            switch kind {
+            case .entry:
+                CodeScannerSheet(
+                    title: "Scan a code",
+                    onCode: { model.handleScannedEntryCode($0) },
+                    onUnavailable: { model.showError($0) }
+                )
+            case .joiner:
+                CodeScannerSheet(
+                    title: "Scan their code",
+                    onCode: { value in Task { await model.handleScannedJoinerCode(value) } },
+                    onUnavailable: { model.showError($0) }
+                )
+            }
+        }
         }
     }
 
-    private var setupCard: some View {
+    private var entryCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Set up a new family").font(.title3).bold()
-                Text("This phone will be the parent phone for your family.")
+                Text("Scan a code to get started").font(.title3).bold()
+                Text("The person who gave you this app can show you a code, or scan the code inside your family box.")
                     .font(.subheadline).foregroundStyle(.secondary)
+                if let scanMessage = model.scanMessage {
+                    Text(scanMessage)
+                        .font(.subheadline).foregroundStyle(.red)
+                }
+                Button {
+                    scannerKind = .entry
+                } label: {
+                    Label("Scan", systemImage: "qrcode.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+            }
+        }
+    }
+
+    private var nameCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                switch model.entryRoute {
+                case .setup:
+                    Text("Set up your family").font(.title3).bold()
+                    Text("This phone will look after your family. You can add everyone else next.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                case .join:
+                    Text("Join your family").font(.title3).bold()
+                    Text("Nearly there — we just need your name.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                case nil:
+                    EmptyView()
+                }
                 TextField("Your name", text: $model.displayNameDraft)
                     .textFieldStyle(.roundedBorder)
-                TextField("Label for this phone", text: $model.deviceLabelDraft)
-                    .textFieldStyle(.roundedBorder)
                 Button {
-                    Task { await model.submitFounderSetup() }
+                    Task { await model.submitScannedEntry() }
                 } label: {
-                    Text("Set up a new family").frame(maxWidth: .infinity)
+                    Text(nameButtonTitle).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(model.isLoading
                     || model.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button {
+                    model.clearEntryRoute()
+                } label: {
+                    Text("Start over").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .disabled(model.isLoading)
             }
+        }
+    }
+
+    private var nameButtonTitle: String {
+        switch model.entryRoute {
+        case .setup: return "Set up my family"
+        case .join: return "Join my family"
+        case nil: return "Continue"
         }
     }
 
@@ -84,35 +151,20 @@ struct JoinView: View {
         }
     }
 
-    private var unenrolledCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Join this family").font(.title3).bold()
-                Text(model.statusText).font(.subheadline).foregroundStyle(.secondary)
-                TextField("Your name", text: $model.displayNameDraft)
-                    .textFieldStyle(.roundedBorder)
-                TextField("Label for this phone", text: $model.deviceLabelDraft)
-                    .textFieldStyle(.roundedBorder)
-                Button {
-                    Task { await model.createIdentityAndBegin() }
-                } label: {
-                    Text("Ask to join").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(model.isLoading
-                    || model.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-    }
-
     private var pendingCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Pairing code").font(.title3).bold()
-                Text(model.pairingCode ?? "—")
-                    .font(.system(size: 44, weight: .bold, design: .monospaced))
-                if let expires = model.meta?.expiresAt {
-                    Text("Expires \(AppModel.formatTime(expires))")
+                Text("Waiting to join").font(.title3).bold()
+                if let joinText = model.joinPayloadString {
+                    JoinQRCodeView(text: joinText, size: 240)
+                        .frame(maxWidth: .infinity)
+                    Text("Show this to a parent")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                    Text("A parent scans this with their app to let you in. Keep this open — we will check now and then for you.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    Text("Ask to join again to refresh your code, then show the new code to a parent.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
@@ -125,8 +177,30 @@ struct JoinView: View {
                     Text("Check now").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                Text("Show the code above to a parent. They can type it into Join requests on their phone to approve you.")
+            }
+        }
+    }
+
+    private var inviteCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Invite someone").font(.title3).bold()
+                Text("Make a code here, then show it to the person joining. It works once, so make a fresh one for each person.")
                     .font(.subheadline).foregroundStyle(.secondary)
+                Button {
+                    Task { await model.createInvite() }
+                } label: {
+                    Text(model.isCreatingInvite ? "Making your code…" : "Make a code to show")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .disabled(model.isCreatingInvite)
+                if let inviteText = model.inviteQRString {
+                    JoinQRCodeView(text: inviteText, size: 260)
+                        .frame(maxWidth: .infinity)
+                    Text("Show this to the person joining. They scan it with their app.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -135,27 +209,23 @@ struct JoinView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Join requests").font(.title3).bold()
-                Text("When someone asks to join, type in the code shown on their phone and look them up before you approve.")
+                Text("When someone wants to join, ask them to show the code on their phone, then scan it here to check who they are before you let them in.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                TextField("Code shown on their phone", text: $model.joinCodeDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onChange(of: model.joinCodeDraft) { _, _ in model.joinCodeDidChange() }
                 Button {
-                    Task { await model.lookupJoinRequest() }
+                    scannerKind = .joiner
                 } label: {
-                    Text(model.isCheckingJoin ? "Looking…" : "Look up")
-                        .frame(maxWidth: .infinity)
+                    Label(
+                        model.isCheckingJoin ? "Looking…" : "Scan their code",
+                        systemImage: "qrcode.viewfinder"
+                    )
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                .disabled(model.isCheckingJoin || model.isApprovingJoin
-                    || model.joinCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(model.isCheckingJoin || model.isApprovingJoin)
                 if let joiner = model.pendingJoiner {
                     Text("\(joiner.displayName) — \(joiner.deviceLabel)")
                         .font(.headline)
-                    Text("is asking to join. Check this is who you expect, then approve them.")
+                    Text("is asking to join. Check this is who you expect, then let them in.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     if let expires = joiner.expiresAt {
                         Text("Ask them to hurry — this request expires \(AppModel.formatTime(expires)).")
@@ -164,7 +234,7 @@ struct JoinView: View {
                     Button {
                         Task { await model.approvePendingJoin() }
                     } label: {
-                        Text(model.isApprovingJoin ? "Approving…" : "Approve")
+                        Text(model.isApprovingJoin ? "Letting them in…" : "Let them in")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent)
@@ -181,13 +251,13 @@ struct JoinView: View {
     private var enrolledCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Enrolled", systemImage: "checkmark.seal.fill")
+                Label("You're in", systemImage: "checkmark.seal.fill")
                     .font(.title3).bold()
                 if let meta = model.meta {
                     row("Name", meta.displayName)
                     row("This phone", meta.deviceLabel)
                 }
-                row("Node", model.configuration.baseURL.absoluteString)
+                row("Family box", model.configuration.baseURL.absoluteString)
                 row("Apps", enabledAppsSummary)
                 if model.isLoading { ProgressView() }
                 HStack {
@@ -204,10 +274,10 @@ struct JoinView: View {
             }
         }
         .confirmationDialog(
-            "Reset enrollment? This phone will forget its sign-in, and you will need to join again to use it here.",
+            "Leave this family on this phone? This phone will forget its sign-in, and you will need to join again to use it here.",
             isPresented: $showResetConfirm, titleVisibility: .visible
         ) {
-            Button("Reset enrollment", role: .destructive) { model.resetEnrollment() }
+            Button("Leave this family", role: .destructive) { model.resetEnrollment() }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -226,9 +296,10 @@ struct JoinView: View {
     }
 }
 
-/// QR code for the join payload (CoreImage, no extra packages).
+/// QR code picture for a short string (CoreImage, no extra packages).
 struct JoinQRCodeView: View {
     let text: String
+    var size: CGFloat = 220
 
     var body: some View {
         if let image = Self.makeImage(text: text) {
@@ -236,10 +307,10 @@ struct JoinQRCodeView: View {
                 .interpolation(.none)
                 .resizable()
                 .scaledToFit()
-                .frame(maxWidth: 220, maxHeight: 220)
-                .accessibilityLabel("Picture a parent can open to see your join info")
+                .frame(maxWidth: size, maxHeight: size)
+                .accessibilityLabel("Code picture to show the other person")
         } else {
-            Text("Use “Copy join info” below instead.")
+            Text("We could not make the code picture. Try again.")
                 .font(.subheadline).foregroundStyle(.secondary)
         }
     }
@@ -270,7 +341,7 @@ struct PeopleView: View {
                 if model.users.isEmpty {
                     ContentUnavailableView(
                         "No People", systemImage: "person.2.slash",
-                        description: Text("Enroll and pull to refresh.")
+                        description: Text("Join and pull to refresh.")
                     )
                 } else {
                     List(model.users, id: \.pubkey) { user in

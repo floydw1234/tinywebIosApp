@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import UIKit
 
 /// Programmatic navigation destinations inside the chat feature.
 public enum ChatDestination: Hashable {
@@ -34,7 +35,9 @@ public final class AppModel: ObservableObject {
     // Host services (exposed to features via FeatureHostServices)
     public let enrollmentManager: EnrollmentManager
     public let groupSessions: GroupSessionManager
-    public let configuration: TinyWebClientConfiguration
+    /// Where this phone talks. Starts from the build settings and
+    /// follows any code the person scans.
+    public private(set) var configuration: TinyWebClientConfiguration
     /// Signed client, built once enrollment is approved/loaded.
     @Published public private(set) var signedClient: TinyWebClient?
 
@@ -52,6 +55,17 @@ public final class AppModel: ObservableObject {
     /// founder's saved-it confirmation; shown exactly once.
     @Published public private(set) var recoverySecretHex: String?
     @Published public var recoverySaveConfirmed: Bool = false
+
+    // First-scan entry (no codes typed anywhere)
+    /// Where the code the person just scanned leads, if anywhere.
+    @Published public private(set) var entryRoute: EntryRoute?
+    /// Short message for a code that could not be used.
+    @Published public private(set) var scanMessage: String?
+
+    // Inviting someone (enrolled parent)
+    /// Full join string to show as a QR code, once made.
+    @Published public private(set) var inviteQRString: String?
+    @Published public private(set) var isCreatingInvite: Bool = false
 
     // Parent-side join approval
     @Published public var joinCodeDraft: String = ""
@@ -219,6 +233,12 @@ public final class AppModel: ObservableObject {
         return String(out.prefix(64))
     }
 
+    /// This phone's own name as a label for the family box,
+    /// cleaned to the rules the box accepts.
+    static func currentDeviceLabel() -> String {
+        sanitizedDeviceLabel(UIDevice.current.name)
+    }
+
     /// Groups a long hex secret into chunks of four so it is easier
     /// to write down or print. Display only; the secret is unchanged.
     static func groupedRecoverySecret(_ hex: String) -> String {
@@ -271,6 +291,86 @@ public final class AppModel: ObservableObject {
         statusText = "Enrolled."
         buildSignedClient()
         await refreshAll()
+    }
+
+    // MARK: First-scan entry
+
+    /// Routes one scanned code. A good code is remembered for
+    /// the name step; anything else becomes a short message.
+    public func handleScannedEntryCode(_ raw: String) {
+        scanMessage = nil
+        do {
+            entryRoute = try EntryCode.parse(raw)
+        } catch let error as EntryCodeError {
+            entryRoute = nil
+            scanMessage = error.plainMessage
+        } catch {
+            entryRoute = nil
+            scanMessage = "That code is not for this app. Try scanning the code again."
+        }
+    }
+
+    /// Forgets the scanned code and goes back to the scan button.
+    public func clearEntryRoute() {
+        entryRoute = nil
+        scanMessage = nil
+    }
+
+    /// Talks to the family box a scanned code named, from now on.
+    private func useScannedNode(_ nodeURL: URL) {
+        enrollmentManager.useNode(nodeURL)
+        configuration = TinyWebClientConfiguration(
+            baseURL: nodeURL, apiKey: configuration.apiKey
+        )
+    }
+
+    /// The one action on the name step: sets up a new family or
+    /// joins one, following the scanned code. Only a name is
+    /// asked; this phone's label comes from the phone itself.
+    public func submitScannedEntry() async {
+        guard let route = entryRoute else { return }
+        let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { errorMessage = "Enter your name."; return }
+        let label = Self.currentDeviceLabel()
+        isLoading = true; defer { isLoading = false }
+        switch route {
+        case .setup(let nodeURL):
+            useScannedNode(nodeURL)
+            do {
+                let outcome = try await enrollmentManager.setupFounder(
+                    displayName: name, deviceLabel: label
+                )
+                meta = outcome.meta
+                recoverySecretHex = outcome.recoverySecretHex
+                recoverySaveConfirmed = false
+                entryRoute = nil
+                statusText = "Family created — save your recovery card."
+                buildSignedClient()
+            } catch {
+                recoverySecretHex = nil
+                recoverySaveConfirmed = false
+                surface(error)
+            }
+        case .join(let nodeURL, let inviteCode):
+            useScannedNode(nodeURL)
+            do {
+                _ = try enrollmentManager.createIdentity(
+                    displayName: name, deviceLabel: label
+                )
+                _ = try await enrollmentManager.begin(inviteCode: inviteCode)
+                meta = try enrollmentManager.meta()
+                entryRoute = nil
+                let result = try await enrollmentManager.check()
+                await handleEnrollmentCheck(result)
+                switch result {
+                case .pending:
+                    statusText = "Waiting for a parent to let you in…"
+                    startPolling()
+                default:
+                    break
+                }
+            } catch { surface(error) }
+        }
     }
 
     public func createIdentityAndBegin() async {
@@ -342,14 +442,48 @@ public final class AppModel: ObservableObject {
         (try? enrollmentManager.joinPayload().encodedString()) ?? nil
     }
 
-    /// "Look up" step: checks the entered pairing code with the
-    /// family box and shows who is asking. Nothing is approved yet.
+    /// "Look up" step: checks a pairing code with the family box
+    /// and shows who is asking. Nothing is approved yet.
     public func lookupJoinRequest() async {
+        await lookupJoinRequest(code: joinCodeDraft)
+    }
+
+    /// Looks up one pairing code — the code read from the QR code
+    /// on the joining phone, never typed by hand.
+    public func lookupJoinRequest(code rawCode: String) async {
         joinApprovalStatus = nil
         pendingJoiner = nil
         isCheckingJoin = true; defer { isCheckingJoin = false }
         do {
-            pendingJoiner = try await enrollmentManager.lookupPendingJoin(code: joinCodeDraft)
+            pendingJoiner = try await enrollmentManager.lookupPendingJoin(code: rawCode)
+        } catch { surface(error) }
+    }
+
+    /// Handles the QR code on a joining phone: reads who they are
+    /// from it, looks them up with the family box, and shows them
+    /// for approval. A code that cannot be read is a short
+    /// message, never a crash.
+    public func handleScannedJoinerCode(_ raw: String) async {
+        let scanned: JoinPayload
+        do {
+            scanned = try JoinPayload.decoded(from: raw)
+        } catch {
+            errorMessage = "That code could not be read. Ask them to show it again and hold it steady."
+            return
+        }
+        await lookupJoinRequest(code: scanned.code)
+    }
+
+    /// Makes a fresh join code for someone else and the QR string
+    /// that carries it to their phone.
+    public func createInvite() async {
+        isCreatingInvite = true; defer { isCreatingInvite = false }
+        do {
+            let invite = try await enrollmentManager.createInvite()
+            inviteQRString = EntryCode.joinString(
+                nodeBase: configuration.baseURL.absoluteString,
+                inviteCode: invite.code
+            )
         } catch { surface(error) }
     }
 
@@ -388,6 +522,7 @@ public final class AppModel: ObservableObject {
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
         joinCodeDraft = ""; pendingJoiner = nil; joinApprovalStatus = nil
+        entryRoute = nil; scanMessage = nil; inviteQRString = nil
         familyConfig = .unrestricted; configWarning = nil
         selectedFeatureId = FeatureRegistry.joinId
         statusText = "Not enrolled yet."

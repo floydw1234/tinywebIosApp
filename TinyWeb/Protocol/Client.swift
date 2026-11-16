@@ -185,6 +185,18 @@ public struct EnrollPendingResult: Codable, Equatable {
     }
 }
 
+/// Success reply from `POST /enroll/invite`: a single-use join
+/// code a parent shows as a QR code, plus its expiry.
+public struct EnrollInviteResult: Codable, Equatable {
+    public var code: String
+    public var expires_at: UInt64
+
+    public init(code: String, expires_at: UInt64) {
+        self.code = code
+        self.expires_at = expires_at
+    }
+}
+
 /// First-run state from `GET /setup/status`: `fresh` is true while
 /// no household exists on the node yet.
 public struct SetupStatus: Codable, Equatable {
@@ -371,6 +383,21 @@ public final class TinyWebClient {
         self.init(configuration: config, identity: identity, session: session)
     }
 
+    /// A copy of this client pointed at a different family box,
+    /// keeping the API key, transport and clock. Used to route a
+    /// scanned code's node URL into this enrollment.
+    public func withBaseURL(_ baseURL: URL) -> TinyWebClient {
+        TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: baseURL, apiKey: configuration.apiKey
+            ),
+            identity: identity,
+            session: session,
+            transport: transportOverride,
+            now: nowProvider
+        )
+    }
+
     /// A copy of this client carrying `identity` for signed
     /// calls, sharing this client's transport and clock (so a
     /// stubbed transport in tests still applies).
@@ -525,22 +552,37 @@ public extension TinyWebClient {
 
     // Enrollment (unsigned; the pairing code is the capability)
 
-    /// POST /enroll/begin (unsigned).
+    /// POST /enroll/begin (unsigned). With a valid `inviteCode`
+    /// the reply status is `approved` straight away; a bad invite
+    /// fails the whole call, it never falls back quietly.
     func enrollBegin(
         memberPubkeyHex: String,
         devicePubkeyHex: String,
         displayName: String,
-        deviceCertHex: String
+        deviceCertHex: String,
+        inviteCode: String? = nil
     ) async throws -> EnrollBeginResult {
-        let body = try jsonBody([
+        var fields: [String: Any] = [
             "member_pubkey": memberPubkeyHex,
             "device_pubkey": devicePubkeyHex,
             "display_name": displayName,
             "device_cert": deviceCertHex,
-        ])
+        ]
+        if let inviteCode {
+            fields["invite_code"] = inviteCode
+        }
+        let body = try jsonBody(fields)
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/begin",
             body: body, contentType: "application/json", signed: false
+        ))
+    }
+
+    /// POST /enroll/invite (signed; parents only). Mints a
+    /// single-use join code to show as a QR code.
+    func enrollInvite() async throws -> EnrollInviteResult {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/enroll/invite", signed: true
         ))
     }
 

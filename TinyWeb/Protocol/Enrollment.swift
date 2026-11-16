@@ -198,7 +198,7 @@ public struct FounderSetupOutcome: Equatable {
 /// injected client. Every failure throws — nothing is swallowed.
 public final class EnrollmentManager {
     private let store: EnrollmentStoring
-    private let client: TinyWebClient
+    private var client: TinyWebClient
     private let nowProvider: () -> UInt64
 
     /// - Parameters:
@@ -213,6 +213,13 @@ public final class EnrollmentManager {
         self.store = store
         self.client = client
         self.nowProvider = now
+    }
+
+    /// Points every call from now on at another family box,
+    /// keeping the API key. A scanned code carries its box, so
+    /// joining or setting up always talks to that box.
+    public func useNode(_ baseURL: URL) {
+        client = client.withBaseURL(baseURL)
     }
 
     // MARK: Stored state
@@ -355,7 +362,7 @@ public final class EnrollmentManager {
     /// with the pairing code to show an approver. Re-beginning is
     /// also the retry path after an expiry.
     @discardableResult
-    public func begin() async throws -> EnrollBeginResult {
+    public func begin(inviteCode: String? = nil) async throws -> EnrollBeginResult {
         guard let meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
         _ = try identity() // fail loudly if the seeds are gone
         let cert = try buildDeviceCertificate()
@@ -364,7 +371,8 @@ public final class EnrollmentManager {
             memberPubkeyHex: meta.memberPubkey,
             devicePubkeyHex: meta.devicePubkey,
             displayName: meta.displayName,
-            deviceCertHex: certHex
+            deviceCertHex: certHex,
+            inviteCode: inviteCode
         )
         var updated = meta
         updated.phase = .pending
@@ -478,6 +486,18 @@ public final class EnrollmentManager {
             throw ApproveJoinError.codeUnknownOrExpired(
                 "We could not find that join request. Ask them to try again.")
         }
+    }
+
+    /// Mints a single-use join code for someone else, signed as
+    /// this enrolled parent. The code comes back exactly once.
+    public func createInvite() async throws -> EnrollInviteResult {
+        let approver: TinyWebIdentity
+        do {
+            approver = try identity()
+        } catch is EnrollmentError {
+            throw ApproveJoinError.notEnrolled
+        }
+        return try await client.withIdentity(approver).enrollInvite()
     }
 
     /// Approves a looked-up join: signs the approval digest over
