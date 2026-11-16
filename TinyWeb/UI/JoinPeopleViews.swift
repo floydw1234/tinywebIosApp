@@ -10,6 +10,16 @@ struct EnrollmentGateView: View {
     @ObservedObject var model: AppModel
     @State private var showEntryScanner = false
 
+    /// The title follows the code that was scanned: a setup
+    /// code is setting up a family, not joining one.
+    private var gateTitle: String {
+        if model.isPending { return "Waiting to join" }
+        if let route = model.entryRoute, case .setup = route {
+            return "Set up your family"
+        }
+        return "Join your family"
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -30,7 +40,7 @@ struct EnrollmentGateView: View {
                     .padding()
                 }
             }
-            .navigationTitle(model.isPending ? "Waiting to join" : "Join your family")
+            .navigationTitle(gateTitle)
             .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(
                     title: "Scan a code",
