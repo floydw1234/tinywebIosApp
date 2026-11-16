@@ -169,8 +169,9 @@ final class EnrollmentApprovalTests: XCTestCase {
         let payload = try manager.joinPayload()
         XCTAssertEqual(payload.code, "code42")
         XCTAssertEqual(payload.deviceCertHex, certHex)
-        XCTAssertEqual(payload.certHash(), Digests.sha256(
-            try TinyWebHex.decode(certHex)))
+        let certHash = try payload.certHash()
+        let expectedHash = Digests.sha256(try TinyWebHex.decode(certHex))
+        XCTAssertEqual(certHash, expectedHash)
     }
 
     // MARK: Join payload
