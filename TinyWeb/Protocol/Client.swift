@@ -155,6 +155,36 @@ public struct EnrollStatusResult: Codable, Equatable {
     public var expires_at: UInt64?
 }
 
+/// Signed approver lookup reply from `GET /enroll/pending`.
+/// Joiner details are present only when `status == "pending"`.
+public struct EnrollPendingResult: Codable, Equatable {
+    public var status: String // pending | approved | expired | unknown
+    public var display_name: String?
+    public var device_label: String?
+    public var member_pubkey: String?
+    public var device_pubkey: String?
+    public var cert_hash: String?
+    public var expires_at: UInt64?
+
+    public init(
+        status: String,
+        display_name: String? = nil,
+        device_label: String? = nil,
+        member_pubkey: String? = nil,
+        device_pubkey: String? = nil,
+        cert_hash: String? = nil,
+        expires_at: UInt64? = nil
+    ) {
+        self.status = status
+        self.display_name = display_name
+        self.device_label = device_label
+        self.member_pubkey = member_pubkey
+        self.device_pubkey = device_pubkey
+        self.cert_hash = cert_hash
+        self.expires_at = expires_at
+    }
+}
+
 /// First-run state from `GET /setup/status`: `fresh` is true while
 /// no household exists on the node yet.
 public struct SetupStatus: Codable, Equatable {
@@ -339,6 +369,19 @@ public final class TinyWebClient {
             apiKeyOverride: apiKeyOverride
         )
         self.init(configuration: config, identity: identity, session: session)
+    }
+
+    /// A copy of this client carrying `identity` for signed
+    /// calls, sharing this client's transport and clock (so a
+    /// stubbed transport in tests still applies).
+    public func withIdentity(_ identity: TinyWebIdentity?) -> TinyWebClient {
+        TinyWebClient(
+            configuration: configuration,
+            identity: identity,
+            session: session,
+            transport: transportOverride,
+            now: nowProvider
+        )
     }
 
     public var baseURLString: String {
@@ -555,6 +598,17 @@ public extension TinyWebClient {
                 "approver_device_pubkey": approverDevicePubkeyHex,
             ]),
             contentType: "application/json", signed: false
+        ))
+    }
+
+    /// GET /enroll/pending?code= (signed; enrolled members only).
+    /// Looks up who is asking to join so a parent can check them
+    /// before approving. Joiner details come back only for a
+    /// still-pending code.
+    func enrollPending(code: String) async throws -> EnrollPendingResult {
+        let encoded = code.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? code
+        return try await performJSON(makeRequest(
+            method: "GET", nodePath: "/enroll/pending", query: "code=\(encoded)", signed: true
         ))
     }
 

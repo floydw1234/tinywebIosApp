@@ -125,38 +125,24 @@ struct JoinView: View {
                     Text("Check now").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                showToParentSection
+                Text("Show the code above to a parent. They can type it into Join requests on their phone to approve you.")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var showToParentSection: some View {
-        if let payload = model.joinPayloadString {
-            Divider()
-            Text("Show this to a parent").font(.title3).bold()
-            Text("A parent can open this on their phone, or you can copy it and send it to them.")
-                .font(.subheadline).foregroundStyle(.secondary)
-            JoinQRCodeView(text: payload)
-            Button {
-                UIPasteboard.general.string = payload
-            } label: {
-                Text("Copy join info").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.glass)
         }
     }
 
     private var approveJoinCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Approve a join").font(.title3).bold()
-                Text("When someone asks to join, paste their join info here and look them up before you approve.")
+                Text("Join requests").font(.title3).bold()
+                Text("When someone asks to join, type in the code shown on their phone and look them up before you approve.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                TextField("Paste join info", text: $model.joinInfoDraft, axis: .vertical)
-                    .lineLimit(3...6)
+                TextField("Code shown on their phone", text: $model.joinCodeDraft)
                     .textFieldStyle(.roundedBorder)
-                    .onChange(of: model.joinInfoDraft) { _, _ in model.joinInfoDidChange() }
+                    .font(.system(.body, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: model.joinCodeDraft) { _, _ in model.joinCodeDidChange() }
                 Button {
                     Task { await model.lookupJoinRequest() }
                 } label: {
@@ -165,12 +151,16 @@ struct JoinView: View {
                 }
                 .buttonStyle(.glass)
                 .disabled(model.isCheckingJoin || model.isApprovingJoin
-                    || model.joinInfoDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    || model.joinCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if let joiner = model.pendingJoiner {
                     Text("\(joiner.displayName) — \(joiner.deviceLabel)")
                         .font(.headline)
-                    Text("Check this is who you expect, then approve them.")
+                    Text("is asking to join. Check this is who you expect, then approve them.")
                         .font(.subheadline).foregroundStyle(.secondary)
+                    if let expires = joiner.expiresAt {
+                        Text("Ask them to hurry — this request expires \(AppModel.formatTime(expires)).")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                     Button {
                         Task { await model.approvePendingJoin() }
                     } label: {

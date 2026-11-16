@@ -54,8 +54,8 @@ public final class AppModel: ObservableObject {
     @Published public var recoverySaveConfirmed: Bool = false
 
     // Parent-side join approval
-    @Published public var joinInfoDraft: String = ""
-    @Published public private(set) var pendingJoiner: JoinPayload?
+    @Published public var joinCodeDraft: String = ""
+    @Published public private(set) var pendingJoiner: PendingJoiner?
     @Published public private(set) var joinApprovalStatus: String?
     @Published public private(set) var isCheckingJoin: Bool = false
     @Published public private(set) var isApprovingJoin: Bool = false
@@ -342,42 +342,33 @@ public final class AppModel: ObservableObject {
         (try? enrollmentManager.joinPayload().encodedString()) ?? nil
     }
 
-    /// "Look up" step: reads the pasted join info and checks it
-    /// with the family box. Nothing is approved yet.
+    /// "Look up" step: checks the entered pairing code with the
+    /// family box and shows who is asking. Nothing is approved yet.
     public func lookupJoinRequest() async {
         joinApprovalStatus = nil
         pendingJoiner = nil
-        let payload: JoinPayload
-        do {
-            payload = try JoinPayload.decoded(from: joinInfoDraft)
-        } catch {
-            surface(ApproveJoinError.malformedPayload(
-                "That join info could not be read. Check you pasted the whole thing and try again."))
-            return
-        }
         isCheckingJoin = true; defer { isCheckingJoin = false }
         do {
-            _ = try await enrollmentManager.checkJoinPayload(payload)
-            pendingJoiner = payload
+            pendingJoiner = try await enrollmentManager.lookupPendingJoin(code: joinCodeDraft)
         } catch { surface(error) }
     }
 
-    /// Clears the looked-up person when the pasted text changes
+    /// Clears the looked-up person when the code changes
     /// (the success note stays until the next look-up).
-    public func joinInfoDidChange() {
+    public func joinCodeDidChange() {
         pendingJoiner = nil
     }
 
     public func approvePendingJoin() async {
-        guard let payload = pendingJoiner else { return }
+        guard let joiner = pendingJoiner else { return }
         isApprovingJoin = true; defer { isApprovingJoin = false }
         do {
-            let result = try await enrollmentManager.approveJoin(payload: joinInfoDraft)
+            let result = try await enrollmentManager.approvePendingJoin(joiner)
             pendingJoiner = nil
-            joinInfoDraft = ""
+            joinCodeDraft = ""
             joinApprovalStatus = result.status == "approved"
-                ? "\(payload.displayName) can now open the app on their \(payload.deviceLabel)."
-                : "\(payload.displayName)'s request is sorted."
+                ? "\(joiner.displayName) can now open the app on their \(joiner.deviceLabel)."
+                : "\(joiner.displayName)'s request is sorted."
             await loadUsers()
         } catch { surface(error) }
     }
@@ -396,7 +387,7 @@ public final class AppModel: ObservableObject {
         users = []; conversations = []; groups = []; events = []
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
-        joinInfoDraft = ""; pendingJoiner = nil; joinApprovalStatus = nil
+        joinCodeDraft = ""; pendingJoiner = nil; joinApprovalStatus = nil
         familyConfig = .unrestricted; configWarning = nil
         selectedFeatureId = FeatureRegistry.joinId
         statusText = "Not enrolled yet."

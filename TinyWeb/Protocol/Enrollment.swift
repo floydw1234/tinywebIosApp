@@ -143,6 +143,37 @@ public enum ApproveJoinError: Error, Equatable {
     case pubkeyMismatch
 }
 
+/// Who is asking to join, as the signed `GET /enroll/pending`
+/// lookup returns them for a still-pending code. Everything a
+/// parent needs to check the person and sign the approval.
+public struct PendingJoiner: Equatable {
+    public var code: String
+    public var displayName: String
+    public var deviceLabel: String
+    public var memberPubkey: String // hex, 32 bytes
+    public var devicePubkey: String // hex, 32 bytes
+    public var certHash: String // hex, 32 bytes
+    public var expiresAt: UInt64?
+
+    public init(
+        code: String,
+        displayName: String,
+        deviceLabel: String,
+        memberPubkey: String,
+        devicePubkey: String,
+        certHash: String,
+        expiresAt: UInt64? = nil
+    ) {
+        self.code = code
+        self.displayName = displayName
+        self.deviceLabel = deviceLabel
+        self.memberPubkey = memberPubkey
+        self.devicePubkey = devicePubkey
+        self.certHash = certHash
+        self.expiresAt = expiresAt
+    }
+}
+
 /// Result of a successful founder setup. `recoverySecretHex` is
 /// the recovery keypair's seed as hex — the text of the family's
 /// recovery card. It is shown to the founder once and never
@@ -393,6 +424,97 @@ public final class EnrollmentManager {
         default:
             throw ApproveJoinError.codeUnknownOrExpired("This join request is no longer open. Ask them to try again.")
         }
+    }
+
+    /// Looks up who is asking to join by pairing code, WITHOUT
+    /// approving: a signed `GET /enroll/pending` as this enrolled
+    /// parent. Wrong, expired and already-used codes throw plain
+    /// `ApproveJoinError`s; node refusals (401/403) surface as
+    /// `TinyWebClientError.node`, unchanged.
+    public func lookupPendingJoin(code rawCode: String) async throws -> PendingJoiner {
+        let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else {
+            throw ApproveJoinError.codeUnknownOrExpired(
+                "Enter the code shown on their phone, then look them up.")
+        }
+        let approver: TinyWebIdentity
+        do {
+            approver = try identity()
+        } catch is EnrollmentError {
+            throw ApproveJoinError.notEnrolled
+        }
+        let result = try await client.withIdentity(approver).enrollPending(code: code)
+        switch result.status {
+        case "pending":
+            guard let name = result.display_name, !name.isEmpty,
+                  let label = result.device_label, !label.isEmpty,
+                  let member = result.member_pubkey,
+                  let device = result.device_pubkey,
+                  let certHash = result.cert_hash,
+                  (try? TinyWebHex.decode(member))?.count == 32,
+                  (try? TinyWebHex.decode(device))?.count == 32,
+                  (try? TinyWebHex.decode(certHash))?.count == 32 else {
+                throw TinyWebClientError.decoding(
+                    "The family box sent an incomplete join request. Ask them to try again.")
+            }
+            return PendingJoiner(
+                code: code,
+                displayName: name,
+                deviceLabel: label,
+                memberPubkey: member,
+                devicePubkey: device,
+                certHash: certHash,
+                expiresAt: result.expires_at
+            )
+        case "approved":
+            throw ApproveJoinError.codeAlreadyUsed
+        case "expired":
+            throw ApproveJoinError.codeUnknownOrExpired(
+                "This join request has expired. Ask them to try again for a fresh code.")
+        case "unknown":
+            throw ApproveJoinError.codeUnknownOrExpired(
+                "We could not find that join request. Check the code and try again — it may have expired.")
+        default:
+            throw ApproveJoinError.codeUnknownOrExpired(
+                "We could not find that join request. Ask them to try again.")
+        }
+    }
+
+    /// Approves a looked-up join: signs the approval digest over
+    /// the joiner's keys and certificate hash with OUR device key
+    /// and posts it. Node errors surface unchanged.
+    @discardableResult
+    public func approvePendingJoin(_ pending: PendingJoiner) async throws -> EnrollApproveResult {
+        let approver: TinyWebIdentity
+        do {
+            approver = try identity()
+        } catch is EnrollmentError {
+            throw ApproveJoinError.notEnrolled
+        }
+        let certHash = try TinyWebHex.decode(pending.certHash)
+        let joinerMember = try TinyWebHex.decode(pending.memberPubkey)
+        let joinerDevice = try TinyWebHex.decode(pending.devicePubkey)
+        let timestamp = nowProvider()
+        let digest = try Digests.enrollmentApprovalDigest(
+            memberPubkey: joinerMember, devicePubkey: joinerDevice,
+            certHash: certHash, timestamp: timestamp
+        )
+        let signature = try SodiumKit.signDetached(
+            message: digest, secretKey: approver.device.secretKey
+        )
+        return try await client.enrollApprove(
+            code: pending.code,
+            timestamp: timestamp,
+            signatureHex: signature.twHex,
+            approverMemberPubkeyHex: approver.memberPubkeyHex,
+            approverDevicePubkeyHex: approver.devicePubkeyHex
+        )
+    }
+
+    /// Approves by code in one step: look the code up, then sign.
+    @discardableResult
+    public func approveJoin(code: String) async throws -> EnrollApproveResult {
+        try await approvePendingJoin(lookupPendingJoin(code: code))
     }
 
     /// Approves someone else's join (parent path): parses the
