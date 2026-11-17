@@ -2,6 +2,27 @@ import AVKit
 import Combine
 import SwiftUI
 
+/// Layout constants for the Watch shelf grid. Two flexible
+/// columns; every poster area is 16:9, sized from the column
+/// width so a poster can never widen its tile past the column.
+enum WatchLayout {
+    static let columnCount = 2
+    static let gridSpacing: CGFloat = 12
+    static let posterAspectRatio: CGFloat = 16.0 / 9.0
+    static let cornerRadius: CGFloat = 12
+
+    static var columns: [GridItem] {
+        Array(
+            repeating: GridItem(.flexible(), spacing: gridSpacing),
+            count: columnCount
+        )
+    }
+
+    static func posterHeight(forWidth width: CGFloat) -> CGFloat {
+        width / posterAspectRatio
+    }
+}
+
 /// Watch: the living-room TV shelf. Continue Watching first,
 /// then Movies, then Shows grouped by show and season. Plain
 /// poster/title grid — no recommendations, no autoplay.
@@ -9,7 +30,7 @@ struct WatchView: View {
     @ObservedObject var model: AppModel
     @State private var selectedItem: NodeWatchItem?
 
-    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 12)]
+    private let columns = WatchLayout.columns
 
     var body: some View {
         ZStack {
@@ -124,28 +145,30 @@ struct WatchTile: View {
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Color.secondary.opacity(0.15))
-                    if let posterData, let image = UIImage(data: posterData) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Text(item.title)
-                            .font(.subheadline).bold()
-                            .multilineTextAlignment(.center)
-                            .padding(8)
+                RoundedRectangle(cornerRadius: WatchLayout.cornerRadius)
+                    .fill(Color.secondary.opacity(0.15))
+                    .frame(maxWidth: .infinity)
+                    .aspectRatio(WatchLayout.posterAspectRatio, contentMode: .fit)
+                    .overlay {
+                        if let posterData, let image = UIImage(data: posterData) {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Text(item.title)
+                                .font(.subheadline).bold()
+                                .multilineTextAlignment(.center)
+                                .padding(8)
+                        }
                     }
-                }
-                .frame(height: 150)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: WatchLayout.cornerRadius))
+                    .clipped()
 
                 Text(item.kind == "episode" ? item.title : item.title)
                     .font(.caption).bold()
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if item.kind == "episode" {
                     Text(subtitle)
                         .font(.caption2)
@@ -156,6 +179,7 @@ struct WatchTile: View {
                         .tint(.accentColor)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
         .task(id: item.poster_blob_id) {

@@ -212,6 +212,18 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(Watch.resumePositionSeconds(progress: progress("a", pos: 300, watched: true)), 0)
     }
 
+    // MARK: Library grid layout
+
+    func testWatchLayoutIsTwoColumnsWithSixteenNinePosters() {
+        XCTAssertEqual(WatchLayout.columnCount, 2)
+        XCTAssertEqual(WatchLayout.columns.count, 2)
+        XCTAssertEqual(WatchLayout.posterAspectRatio, 16.0 / 9.0, accuracy: 0.0001)
+        // Poster height derives from the column width, never a
+        // fixed height that would let a 16:9 frame overflow.
+        XCTAssertEqual(WatchLayout.posterHeight(forWidth: 160), 90, accuracy: 0.0001)
+        XCTAssertEqual(WatchLayout.posterHeight(forWidth: 320), 180, accuracy: 0.0001)
+    }
+
     // MARK: Monotonic progress stamps
 
     func testWatchProgressStamperIncreasesWithinSameSecond() {
