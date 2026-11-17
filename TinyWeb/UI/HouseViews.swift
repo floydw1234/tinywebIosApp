@@ -203,23 +203,22 @@ struct LivingRoomView: View {
     }
 
     private var tvCard: some View {
-        NavigationLink(value: HouseDestination.watch) {
-            HStack(spacing: 12) {
-                Image(systemName: "tv").font(.title2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("TV — Watch").font(.headline)
-                    Text("Movies and shows for the family")
+        VStack(spacing: 8) {
+            TVCardView(model: model)
+            NavigationLink(value: HouseDestination.watch) {
+                HStack(spacing: 8) {
+                    Image(systemName: "rectangle.stack").font(.subheadline)
+                    Text("Your shelf — watch on your own").font(.subheadline)
+                    Spacer()
+                    Image(systemName: "chevron.right")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .padding(.horizontal)
         .padding(.top, 10)
     }

@@ -26,17 +26,18 @@ public struct WatchShowGroup: Equatable, Identifiable {
     public var episodes: [NodeWatchItem] { seasons.flatMap(\.episodes) }
 }
 
-/// Monotonic `updated_at` stamps for WatchProgress submissions.
-///
-/// The node versions a progress record by `updated_at` (unix
-/// seconds) and rejects a submission whose stamp is not strictly
-/// newer than the stored row — including a different position
-/// stamped with the same second. Saves happen every ~15s, on
-/// pause, and on close, so two saves routinely land in the same
-/// second. Every stamp from one stamper is strictly greater than
-/// the previous one: `next = max(now, lastUsed + 1)`, even when
-/// the wall clock stands still or goes backwards.
-public struct WatchProgressStamper {
+/// Monotonic stamps for every signed record this device
+/// publishes whose version is its timestamp (WatchProgress
+/// `updated_at`, TvState/CouchSeat `updated_at`, CouchChat
+/// `created_at`). The node rejects a submission whose stamp is
+/// not strictly newer than the stored row — including a
+/// different value stamped with the same second — and saves
+/// routinely land in the same second. Every stamp from one
+/// stamper is strictly greater than the previous one:
+/// `next = max(now, lastUsed + 1)`, even when the wall clock
+/// stands still or goes backwards. One shared instance per
+/// device keeps stamps increasing across record types.
+public struct MonotonicStamper {
     private var lastUsed: UInt64
 
     public init(lastUsed: UInt64 = 0) {
@@ -52,6 +53,9 @@ public struct WatchProgressStamper {
         return stamp
     }
 }
+
+/// The original WatchProgress name, kept for existing callers.
+public typealias WatchProgressStamper = MonotonicStamper
 
 /// Watch shelf derivation + progress-record construction.
 /// Mirrors `Locations`: the WatchProgress record is signed by

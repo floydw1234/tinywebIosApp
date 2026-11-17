@@ -172,9 +172,20 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var watchProgress: [NodeWatchProgress] = []
     /// Poster bytes fetched whole from /blobs, cached in memory.
     private var posterCache: [String: Data] = [:]
-    /// Stamps every progress submission from this device with a
-    /// strictly increasing `updated_at` (see WatchProgressStamper).
-    private var watchProgressStamper = WatchProgressStamper()
+    /// Stamps every timestamp-versioned submission from this
+    /// device (progress, TV state, seats, chat) with a strictly
+    /// increasing stamp (see MonotonicStamper).
+    private var monotonicStamper = MonotonicStamper()
+
+    // Watch Together (the one living-room TV)
+    @Published public private(set) var tvState: NodeTVState?
+    @Published public private(set) var couchSeats: [NodeCouchSeat] = []
+    @Published public private(set) var couchChatLines: [NodeCouchChatLine] = []
+    /// Brief, plain server answer for a TV action (e.g. a 403
+    /// refusal); shown once in the TV UI, never during playback
+    /// as raw noise. Poll failures never touch it.
+    @Published public var tvNotice: String?
+    private var couchChatCursor: UInt64 = 0
     /// Progress saves are best-effort: failures are logged here,
     /// never shown in the user-facing banner.
     private static let watchProgressLog = Logger(
@@ -573,6 +584,7 @@ public final class AppModel: ObservableObject {
         housePath = []; houseBadges = [:]; houseRecentMessages = []
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
+        tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
         locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         knownPendingJoiners = []
@@ -1063,6 +1075,7 @@ public final class AppModel: ObservableObject {
         housePath = []; houseBadges = [:]; houseRecentMessages = []
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
+        tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
         locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         entryRoute = nil; scanMessage = nil
@@ -1360,7 +1373,7 @@ public final class AppModel: ObservableObject {
         )
         do {
             let identity = try enrollmentManager.identity()
-            let stamp = watchProgressStamper.next(now: UInt64(Date().timeIntervalSince1970))
+            let stamp = monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
             let bytes = try Watch.buildProgressEnvelope(
                 itemIdHex: item.item_id,
                 positionSeconds: positionSeconds,
@@ -1386,6 +1399,246 @@ public final class AppModel: ObservableObject {
                 "Could not save watching progress: \(Self.describe(error), privacy: .public)")
         }
     }
+
+    // MARK: Watch Together (TV + couch + chat)
+
+    public var tvItem: NodeWatchItem? {
+        guard let tvState, !tvState.item_id.isEmpty else { return nil }
+        return watchItems.first { $0.item_id == tvState.item_id }
+    }
+
+    public var tvIsOn: Bool { !TV.isOff(tvState) }
+
+    public var iHoldTVRemote: Bool {
+        TV.holdsRemote(state: tvState, memberHex: myPubkeyHex, deviceHex: meta?.devicePubkey)
+    }
+
+    public func tvLivePosition(now: Date = Date()) -> UInt64 {
+        guard let tvState else { return 0 }
+        return TV.livePositionSeconds(state: tvState, now: now)
+    }
+
+    public func couchMemberNames() -> [String] {
+        couchSeats.map { userName(forPubkeyHex: $0.member_pubkey) }
+    }
+
+    /// Latest remote_request from someone else, if I hold the remote.
+    public var pendingRemoteRequest: NodeCouchChatLine? {
+        guard iHoldTVRemote else { return nil }
+        return couchChatLines.last {
+            $0.kind == "remote_request" && $0.member_pubkey != myPubkeyHex
+        }
+    }
+
+    private func nextStamp() -> UInt64 {
+        monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
+    }
+
+    private func hexData(_ hex: String) -> Data {
+        (try? TinyWebHex.decode(hex)) ?? Data()
+    }
+
+    private func surfaceTVError(_ error: Error) {
+        // The server's own plain words (e.g. "not the remote
+        // holder"); nothing raw or technical.
+        if let clientError = error as? TinyWebClientError {
+            tvNotice = clientError.message
+        } else {
+            tvNotice = "That didn't go through. Try again."
+        }
+    }
+
+    /// Fetches TV + couch. Quiet on failure (a poll must never
+    /// banner during playback); the next poll retries.
+    public func loadTV() async {
+        guard let client = signedClient else { return }
+        if let state = try? await client.getTVState() { tvState = state }
+        if let seats = try? await client.getCouch() { couchSeats = seats }
+    }
+
+    public func loadCouchChat(reset: Bool = false) async {
+        guard let client = signedClient, let session = tvState?.session_id, !session.isEmpty else { return }
+        if reset { couchChatCursor = 0; couchChatLines = [] }
+        guard let lines = try? await client.getCouchChat(session: session, since: couchChatCursor) else { return }
+        for line in lines where !couchChatLines.contains(where: { $0.message_id == line.message_id }) {
+            couchChatLines.append(line)
+            if line.created_at > couchChatCursor { couchChatCursor = line.created_at }
+        }
+        couchChatLines.sort { $0.created_at < $1.created_at }
+    }
+
+    /// One publish of a TvState. Returns true on acceptance;
+    /// a server refusal lands plainly in `tvNotice`.
+    @discardableResult
+    private func publishTVState(
+        itemId: Data, status: String, positionSeconds: UInt64,
+        remoteMember: Data, remoteDevice: Data, sessionId: Data
+    ) async -> Bool {
+        guard let client = signedClient else { return false }
+        do {
+            let identity = try enrollmentManager.identity()
+            let now = UInt64(Date().timeIntervalSince1970)
+            let bytes = try TV.buildTVStateEnvelope(
+                itemId: itemId, status: status, positionSeconds: positionSeconds,
+                stampedAt: now, remoteMemberPubkey: remoteMember,
+                remoteDevicePubkey: remoteDevice, sessionId: sessionId,
+                identity: identity, updatedAt: nextStamp()
+            )
+            try await client.submitTVState(bytes)
+            // Mirror locally at once; the next poll confirms.
+            let record = try TV.state(inEnvelopeBytes: bytes)
+            tvState = NodeTVState(
+                item_id: record.itemId.twHex, status: record.status,
+                position_seconds: record.positionSeconds, stamped_at: record.stampedAt,
+                remote_member_pubkey: record.remoteMemberPubkey.twHex,
+                remote_device_pubkey: record.remoteDevicePubkey.twHex,
+                session_id: record.sessionId.twHex, updated_at: record.updatedAt,
+                actor_member_pubkey: record.actorMemberPubkey.twHex,
+                actor_device_pubkey: record.actorDevicePubkey.twHex
+            )
+            if TV.isOff(tvState) { couchChatLines = []; couchChatCursor = 0 }
+            return true
+        } catch {
+            surfaceTVError(error)
+            return false
+        }
+    }
+
+    private func freshSessionId() -> Data {
+        (try? SodiumKit.randomBytes(count: 16)) ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+    }
+
+    /// Turns the TV on with `item`, playing from 0, fresh
+    /// session, me as remote. Deliberate: only from a tap.
+    public func turnOnTV(item: NodeWatchItem) async {
+        guard let me = try? enrollmentManager.identity() else { tvNotice = "Not enrolled."; return }
+        couchChatLines = []; couchChatCursor = 0
+        await publishTVState(
+            itemId: hexData(item.item_id), status: "playing", positionSeconds: 0,
+            remoteMember: me.member.publicKey, remoteDevice: me.device.publicKey,
+            sessionId: freshSessionId()
+        )
+    }
+
+    /// Turns the TV off (remote holder only; server enforces).
+    public func turnOffTV() async {
+        guard let state = tvState else { return }
+        await publishTVState(
+            itemId: Data(), status: "off", positionSeconds: 0,
+            remoteMember: Data(), remoteDevice: Data(),
+            sessionId: (try? TinyWebHex.decode(state.session_id)) ?? Data()
+        )
+    }
+
+    /// Play/pause for the remote holder, restamped at `position`.
+    public func setTVPlaying(_ playing: Bool, positionSeconds: UInt64) async {
+        guard let state = tvState, !TV.isOff(state) else { return }
+        await publishTVState(
+            itemId: hexData(state.item_id),
+            status: playing ? "playing" : "paused", positionSeconds: positionSeconds,
+            remoteMember: hexData(state.remote_member_pubkey),
+            remoteDevice: hexData(state.remote_device_pubkey),
+            sessionId: hexData(state.session_id)
+        )
+    }
+
+    /// Seek for the remote holder; keeps the current status.
+    public func seekTV(to positionSeconds: UInt64) async {
+        guard let state = tvState, !TV.isOff(state) else { return }
+        await publishTVState(
+            itemId: hexData(state.item_id), status: state.status,
+            positionSeconds: positionSeconds,
+            remoteMember: hexData(state.remote_member_pubkey),
+            remoteDevice: hexData(state.remote_device_pubkey),
+            sessionId: hexData(state.session_id)
+        )
+    }
+
+    /// Change what's on: new item, fresh session, playing, me
+    /// as remote (holder only; server enforces).
+    public func changeTVItem(item: NodeWatchItem) async {
+        guard let me = try? enrollmentManager.identity() else { tvNotice = "Not enrolled."; return }
+        couchChatLines = []; couchChatCursor = 0
+        await publishTVState(
+            itemId: hexData(item.item_id), status: "playing", positionSeconds: 0,
+            remoteMember: me.member.publicKey, remoteDevice: me.device.publicKey,
+            sessionId: freshSessionId()
+        )
+    }
+
+    /// Hands the remote to a seated member (holder only).
+    public func passTVRemote(toMemberHex memberHex: String) async {
+        guard let state = tvState, !TV.isOff(state) else { return }
+        let devices = await devices(forMemberHex: memberHex)
+        guard let deviceHex = devices.first else {
+            tvNotice = "Could not find \(userName(forPubkeyHex: memberHex))'s device."
+            return
+        }
+        await publishTVState(
+            itemId: hexData(state.item_id), status: state.status,
+            positionSeconds: tvLivePosition(),
+            remoteMember: hexData(memberHex),
+            remoteDevice: hexData(deviceHex),
+            sessionId: hexData(state.session_id)
+        )
+    }
+
+    /// Asks to take the remote. Anyone may ask; parents will
+    /// succeed, others get the server's plain refusal in
+    /// `tvNotice` (shown once, briefly).
+    public func takeTVRemote() async {
+        guard let state = tvState, !TV.isOff(state),
+              let me = try? enrollmentManager.identity() else { return }
+        await publishTVState(
+            itemId: hexData(state.item_id), status: state.status,
+            positionSeconds: tvLivePosition(),
+            remoteMember: me.member.publicKey, remoteDevice: me.device.publicKey,
+            sessionId: hexData(state.session_id)
+        )
+    }
+
+    /// Takes (or leaves) a couch seat for the current session.
+    public func setCouchSeat(seated: Bool) async {
+        guard let client = signedClient, let state = tvState, !state.session_id.isEmpty,
+              let session = try? TinyWebHex.decode(state.session_id) else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try TV.buildSeatEnvelope(
+                sessionId: session, seated: seated, identity: identity, updatedAt: nextStamp()
+            )
+            try await client.submitSeat(bytes)
+            if seated { await loadTV() }
+        } catch {
+            // Seats are presence, not playback: a missed beat is
+            // retried by the heartbeat, never bannered.
+            Self.watchProgressLog.error(
+                "Could not update couch seat: \(Self.describe(error), privacy: .public)")
+        }
+    }
+
+    /// Posts one couch-chat line ("text" or "remote_request").
+    public func postCouchChat(kind: String, text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard kind == "remote_request" || !trimmed.isEmpty else { return }
+        guard let client = signedClient, let state = tvState, !state.session_id.isEmpty,
+              let session = try? TinyWebHex.decode(state.session_id) else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let messageId = (try? SodiumKit.randomBytes(count: 16)) ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+            let bytes = try TV.buildChatEnvelope(
+                sessionId: session, messageId: messageId, kind: kind,
+                text: kind == "remote_request" ? "" : trimmed,
+                identity: identity, createdAt: nextStamp()
+            )
+            try await client.submitChatLine(bytes)
+            await loadCouchChat()
+        } catch {
+            surfaceTVError(error)
+        }
+    }
+
+    public func askForTVRemote() async { await postCouchChat(kind: "remote_request", text: "") }
+    public func sendCouchChat(text: String) async { await postCouchChat(kind: "text", text: text) }
 
     // MARK: Groups
 

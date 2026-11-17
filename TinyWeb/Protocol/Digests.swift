@@ -414,6 +414,97 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWTV / TWSEAT / TWCHAT (living-room TV, types 169-171)
+
+    /// SHA256("TWTV\0" || item_id raw || status lp ||
+    /// position_seconds u64LE || stamped_at u64LE ||
+    /// remote_member raw || remote_device raw || session_id raw ||
+    /// updated_at u64LE || actor_member raw || actor_device raw).
+    public static func tvStateDigest(state: TvState) -> Data {
+        tvStateDigest(
+            itemId: state.itemId, status: state.status,
+            positionSeconds: state.positionSeconds, stampedAt: state.stampedAt,
+            remoteMemberPubkey: state.remoteMemberPubkey, remoteDevicePubkey: state.remoteDevicePubkey,
+            sessionId: state.sessionId, updatedAt: state.updatedAt,
+            actorMemberPubkey: state.actorMemberPubkey, actorDevicePubkey: state.actorDevicePubkey
+        )
+    }
+
+    public static func tvStateDigest(
+        itemId: Data, status: String, positionSeconds: UInt64, stampedAt: UInt64,
+        remoteMemberPubkey: Data, remoteDevicePubkey: Data, sessionId: Data,
+        updatedAt: UInt64, actorMemberPubkey: Data, actorDevicePubkey: Data
+    ) -> Data {
+        var parts: [Data] = [Data("TWTV\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(itemId)
+        lp(Data(status.utf8))
+        parts.append(u64le(positionSeconds))
+        parts.append(u64le(stampedAt))
+        parts.append(remoteMemberPubkey)
+        parts.append(remoteDevicePubkey)
+        parts.append(sessionId)
+        parts.append(u64le(updatedAt))
+        parts.append(actorMemberPubkey)
+        parts.append(actorDevicePubkey)
+        return sha256(concat(parts))
+    }
+
+    /// SHA256("TWSEAT\0" || session raw || seated 1 byte ||
+    /// updated_at u64LE || member raw || device raw).
+    public static func couchSeatDigest(seat: CouchSeat) -> Data {
+        couchSeatDigest(
+            sessionId: seat.sessionId, seated: seat.seated, updatedAt: seat.updatedAt,
+            actorMemberPubkey: seat.actorMemberPubkey, actorDevicePubkey: seat.actorDevicePubkey
+        )
+    }
+
+    public static func couchSeatDigest(
+        sessionId: Data, seated: Bool, updatedAt: UInt64,
+        actorMemberPubkey: Data, actorDevicePubkey: Data
+    ) -> Data {
+        sha256(concat([
+            Data("TWSEAT\0".utf8),
+            sessionId,
+            Data([seated ? 1 : 0]),
+            u64le(updatedAt),
+            actorMemberPubkey,
+            actorDevicePubkey,
+        ]))
+    }
+
+    /// SHA256("TWCHAT\0" || session raw || message_id raw ||
+    /// kind lp || text lp || created_at u64LE || member raw || device raw).
+    public static func couchChatDigest(chat: CouchChat) -> Data {
+        couchChatDigest(
+            sessionId: chat.sessionId, messageId: chat.messageId, kind: chat.kind,
+            text: chat.text, createdAt: chat.createdAt,
+            actorMemberPubkey: chat.actorMemberPubkey, actorDevicePubkey: chat.actorDevicePubkey
+        )
+    }
+
+    public static func couchChatDigest(
+        sessionId: Data, messageId: Data, kind: String, text: String, createdAt: UInt64,
+        actorMemberPubkey: Data, actorDevicePubkey: Data
+    ) -> Data {
+        var parts: [Data] = [Data("TWCHAT\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(sessionId)
+        parts.append(messageId)
+        lp(Data(kind.utf8))
+        lp(Data(text.utf8))
+        parts.append(u64le(createdAt))
+        parts.append(actorMemberPubkey)
+        parts.append(actorDevicePubkey)
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
 
     /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||

@@ -953,6 +953,182 @@ public struct CallSignal: Equatable {
     }
 }
 
+/// Shared TV state (content type 169, `TvState`): item_id=1
+/// (16 bytes, empty = off), status=2, position_seconds=3,
+/// stamped_at=4, remote_member_pubkey=5, remote_device_pubkey=6,
+/// session_id=7 (16 bytes), updated_at=8, actor_member_pubkey=9,
+/// actor_device_pubkey=10, signature=11.
+public struct TvState: Equatable {
+    public var itemId: Data
+    public var status: String // "playing" | "paused" | "off"
+    public var positionSeconds: UInt64
+    public var stampedAt: UInt64
+    public var remoteMemberPubkey: Data
+    public var remoteDevicePubkey: Data
+    public var sessionId: Data
+    public var updatedAt: UInt64
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var signature: Data
+
+    public init(
+        itemId: Data = Data(), status: String = "off", positionSeconds: UInt64 = 0,
+        stampedAt: UInt64 = 0, remoteMemberPubkey: Data = Data(), remoteDevicePubkey: Data = Data(),
+        sessionId: Data = Data(), updatedAt: UInt64 = 0,
+        actorMemberPubkey: Data = Data(), actorDevicePubkey: Data = Data(), signature: Data = Data()
+    ) {
+        self.itemId = itemId; self.status = status; self.positionSeconds = positionSeconds
+        self.stampedAt = stampedAt; self.remoteMemberPubkey = remoteMemberPubkey
+        self.remoteDevicePubkey = remoteDevicePubkey; self.sessionId = sessionId
+        self.updatedAt = updatedAt; self.actorMemberPubkey = actorMemberPubkey
+        self.actorDevicePubkey = actorDevicePubkey; self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, itemId)
+        w.writeStringField(2, status)
+        w.writeUInt64Field(3, positionSeconds)
+        w.writeUInt64Field(4, stampedAt)
+        w.writeBytesField(5, remoteMemberPubkey)
+        w.writeBytesField(6, remoteDevicePubkey)
+        w.writeBytesField(7, sessionId)
+        w.writeUInt64Field(8, updatedAt)
+        w.writeBytesField(9, actorMemberPubkey)
+        w.writeBytesField(10, actorDevicePubkey)
+        w.writeBytesField(11, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): itemId = try r.readLengthDelimited()
+            case (2, 2): status = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (3, 0): positionSeconds = try r.readVarint()
+            case (4, 0): stampedAt = try r.readVarint()
+            case (5, 2): remoteMemberPubkey = try r.readLengthDelimited()
+            case (6, 2): remoteDevicePubkey = try r.readLengthDelimited()
+            case (7, 2): sessionId = try r.readLengthDelimited()
+            case (8, 0): updatedAt = try r.readVarint()
+            case (9, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (10, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (11, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// One couch seat heartbeat (content type 170, `CouchSeat`):
+/// session_id=1, seated=2, updated_at=3, actor_member=4,
+/// actor_device=5, signature=6.
+public struct CouchSeat: Equatable {
+    public var sessionId: Data
+    public var seated: Bool
+    public var updatedAt: UInt64
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var signature: Data
+
+    public init(
+        sessionId: Data = Data(), seated: Bool = false, updatedAt: UInt64 = 0,
+        actorMemberPubkey: Data = Data(), actorDevicePubkey: Data = Data(), signature: Data = Data()
+    ) {
+        self.sessionId = sessionId; self.seated = seated; self.updatedAt = updatedAt
+        self.actorMemberPubkey = actorMemberPubkey; self.actorDevicePubkey = actorDevicePubkey
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, sessionId)
+        w.writeBoolField(2, seated)
+        w.writeUInt64Field(3, updatedAt)
+        w.writeBytesField(4, actorMemberPubkey)
+        w.writeBytesField(5, actorDevicePubkey)
+        w.writeBytesField(6, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): sessionId = try r.readLengthDelimited()
+            case (2, 0): seated = try r.readVarint() != 0
+            case (3, 0): updatedAt = try r.readVarint()
+            case (4, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (5, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (6, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// One couch chat line (content type 171, `CouchChat`):
+/// session_id=1, message_id=2, kind=3, text=4, created_at=5,
+/// actor_member=6, actor_device=7, signature=8.
+public struct CouchChat: Equatable {
+    public var sessionId: Data
+    public var messageId: Data
+    public var kind: String // "text" | "remote_request"
+    public var text: String
+    public var createdAt: UInt64
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var signature: Data
+
+    public init(
+        sessionId: Data = Data(), messageId: Data = Data(), kind: String = "text",
+        text: String = "", createdAt: UInt64 = 0,
+        actorMemberPubkey: Data = Data(), actorDevicePubkey: Data = Data(), signature: Data = Data()
+    ) {
+        self.sessionId = sessionId; self.messageId = messageId; self.kind = kind
+        self.text = text; self.createdAt = createdAt
+        self.actorMemberPubkey = actorMemberPubkey; self.actorDevicePubkey = actorDevicePubkey
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, sessionId)
+        w.writeBytesField(2, messageId)
+        w.writeStringField(3, kind)
+        w.writeStringField(4, text)
+        w.writeUInt64Field(5, createdAt)
+        w.writeBytesField(6, actorMemberPubkey)
+        w.writeBytesField(7, actorDevicePubkey)
+        w.writeBytesField(8, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): sessionId = try r.readLengthDelimited()
+            case (2, 2): messageId = try r.readLengthDelimited()
+            case (3, 2): kind = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (4, 2): text = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (5, 0): createdAt = try r.readVarint()
+            case (6, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (7, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (8, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
 public struct ConversationMetadata: Equatable {
     public var groupId: Data
     public var senderMemberPubkey: Data

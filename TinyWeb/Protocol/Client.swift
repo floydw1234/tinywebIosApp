@@ -25,6 +25,86 @@ public enum TinyWebContentType {
     public static let memberLocation: UInt32 = 164
     public static let watchProgress: UInt32 = 167
     public static let callSignal: UInt32 = 168
+    public static let tvState: UInt32 = 169
+    public static let couchSeat: UInt32 = 170
+    public static let couchChat: UInt32 = 171
+}
+
+/// Shared TV state as `GET /watch/tv` returns it (hex ids;
+/// off = empty ids, status "off").
+public struct NodeTVState: Codable, Equatable {
+    public var item_id: String
+    public var status: String // "playing" | "paused" | "off"
+    public var position_seconds: UInt64
+    public var stamped_at: UInt64
+    public var remote_member_pubkey: String
+    public var remote_device_pubkey: String
+    public var session_id: String
+    public var updated_at: UInt64
+    public var actor_member_pubkey: String
+    public var actor_device_pubkey: String
+
+    public init(
+        item_id: String = "", status: String = "off", position_seconds: UInt64 = 0,
+        stamped_at: UInt64 = 0, remote_member_pubkey: String = "",
+        remote_device_pubkey: String = "", session_id: String = "",
+        updated_at: UInt64 = 0, actor_member_pubkey: String = "",
+        actor_device_pubkey: String = ""
+    ) {
+        self.item_id = item_id; self.status = status
+        self.position_seconds = position_seconds; self.stamped_at = stamped_at
+        self.remote_member_pubkey = remote_member_pubkey
+        self.remote_device_pubkey = remote_device_pubkey
+        self.session_id = session_id; self.updated_at = updated_at
+        self.actor_member_pubkey = actor_member_pubkey
+        self.actor_device_pubkey = actor_device_pubkey
+    }
+
+    public static let off = NodeTVState()
+
+    private enum CodingKeys: String, CodingKey {
+        case item_id, status, position_seconds, stamped_at
+        case remote_member_pubkey, remote_device_pubkey, session_id
+        case updated_at, actor_member_pubkey, actor_device_pubkey
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        item_id = try c.decodeIfPresent(String.self, forKey: .item_id) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "off"
+        position_seconds = try c.decodeIfPresent(UInt64.self, forKey: .position_seconds) ?? 0
+        stamped_at = try c.decodeIfPresent(UInt64.self, forKey: .stamped_at) ?? 0
+        remote_member_pubkey = try c.decodeIfPresent(String.self, forKey: .remote_member_pubkey) ?? ""
+        remote_device_pubkey = try c.decodeIfPresent(String.self, forKey: .remote_device_pubkey) ?? ""
+        session_id = try c.decodeIfPresent(String.self, forKey: .session_id) ?? ""
+        updated_at = try c.decodeIfPresent(UInt64.self, forKey: .updated_at) ?? 0
+        actor_member_pubkey = try c.decodeIfPresent(String.self, forKey: .actor_member_pubkey) ?? ""
+        actor_device_pubkey = try c.decodeIfPresent(String.self, forKey: .actor_device_pubkey) ?? ""
+    }
+}
+
+/// One current couch seat as `GET /watch/couch` returns it.
+public struct NodeCouchSeat: Codable, Equatable, Identifiable {
+    public var member_pubkey: String
+    public var updated_at: UInt64
+    public var id: String { member_pubkey }
+    public init(member_pubkey: String, updated_at: UInt64 = 0) {
+        self.member_pubkey = member_pubkey; self.updated_at = updated_at
+    }
+}
+
+/// One couch chat line as `GET /watch/chat` returns it.
+public struct NodeCouchChatLine: Codable, Equatable, Identifiable {
+    public var message_id: String
+    public var member_pubkey: String
+    public var kind: String // "text" | "remote_request"
+    public var text: String
+    public var created_at: UInt64
+    public var id: String { message_id }
+    public init(message_id: String, member_pubkey: String, kind: String, text: String = "", created_at: UInt64 = 0) {
+        self.message_id = message_id; self.member_pubkey = member_pubkey
+        self.kind = kind; self.text = text; self.created_at = created_at
+    }
 }
 
 /// One item on the family Watch shelf as `GET /watch/items`
@@ -1017,6 +1097,51 @@ public extension TinyWebClient {
     /// POST /content/submit — the watch-progress envelope path.
     @discardableResult
     func submitWatchProgress(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    // Watch Together (living-room TV, couch, couch chat)
+
+    /// GET /watch/tv (signed).
+    func getTVState() async throws -> NodeTVState {
+        try await performJSON(makeRequest(method: "GET", nodePath: "/watch/tv", signed: true))
+    }
+
+    /// GET /watch/couch (signed). Only current-session seats
+    /// fresher than 120s come back.
+    func getCouch() async throws -> [NodeCouchSeat] {
+        struct Reply: Decodable { var seats: [NodeCouchSeat]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/watch/couch", signed: true
+        ))
+        return reply.seats
+    }
+
+    /// GET /watch/chat?session=&since= (signed), oldest first.
+    func getCouchChat(session: String, since: UInt64) async throws -> [NodeCouchChatLine] {
+        struct Reply: Decodable { var lines: [NodeCouchChatLine]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/watch/chat",
+            query: "session=\(session)&since=\(since)", signed: true
+        ))
+        return reply.lines
+    }
+
+    /// POST /content/submit — the TvState envelope path.
+    @discardableResult
+    func submitTVState(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    /// POST /content/submit — the CouchSeat envelope path.
+    @discardableResult
+    func submitSeat(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    /// POST /content/submit — the CouchChat envelope path.
+    @discardableResult
+    func submitChatLine(_ envelopeBytes: Data) async throws -> String {
         try await submitContent(envelopeBytes)
     }
 
