@@ -164,6 +164,12 @@ public final class AppModel: ObservableObject {
     public let locationPublisher: LocationPublisher
     private var locationCancellables: Set<AnyCancellable> = []
 
+    // Watch (living-room TV: browse + play + progress)
+    @Published public private(set) var watchItems: [NodeWatchItem] = []
+    @Published public private(set) var watchProgress: [NodeWatchProgress] = []
+    /// Poster bytes fetched whole from /blobs, cached in memory.
+    private var posterCache: [String: Data] = [:]
+
     private var pollTask: Task<Void, Never>?
     /// Group-session file of the family that was active when
     /// this model was built; other families get siblings of it.
@@ -533,6 +539,7 @@ public final class AppModel: ObservableObject {
         chatPath = []
         housePath = []; houseBadges = [:]; houseRecentMessages = []
         locations = []
+        watchItems = []; watchProgress = []; posterCache = [:]
         locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         knownPendingJoiners = []
@@ -1022,6 +1029,7 @@ public final class AppModel: ObservableObject {
         selectedPartnerHex = nil; selectedGroupId = nil
         housePath = []; houseBadges = [:]; houseRecentMessages = []
         locations = []
+        watchItems = []; watchProgress = []; posterCache = [:]
         locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         entryRoute = nil; scanMessage = nil
@@ -1254,6 +1262,91 @@ public final class AppModel: ObservableObject {
         } else {
             locationPublisher.stop()
             await publishLocationTombstone()
+        }
+    }
+
+    // MARK: Watch
+
+    public var continueWatching: [(item: NodeWatchItem, progress: NodeWatchProgress)] {
+        Watch.continueWatching(items: watchItems, progress: watchProgress)
+    }
+
+    public var watchMovies: [NodeWatchItem] { Watch.movies(items: watchItems) }
+    public var watchShows: [WatchShowGroup] { Watch.shows(items: watchItems) }
+
+    public func watchProgress(for item: NodeWatchItem) -> NodeWatchProgress? {
+        Watch.progress(forItemId: item.item_id, in: watchProgress)
+    }
+
+    /// Fetches `GET /watch/items` + `GET /watch/progress`.
+    public func loadWatch() async {
+        guard let client = signedClient else { return }
+        do {
+            watchItems = try await client.getWatchItems()
+            watchProgress = try await client.getWatchProgress()
+        } catch {
+            warningMessage = "Could not load Watch (\(Self.describe(error)))."
+        }
+    }
+
+    /// Poster bytes for one item, cached in memory; nil when
+    /// the item has no poster or the fetch fails.
+    public func posterData(for item: NodeWatchItem) async -> Data? {
+        guard !item.poster_blob_id.isEmpty else { return nil }
+        if let cached = posterCache[item.poster_blob_id] { return cached }
+        guard let client = signedClient else { return nil }
+        guard let data = try? await client.fetchBlob(blobId: item.poster_blob_id) else { return nil }
+        posterCache[item.poster_blob_id] = data
+        return data
+    }
+
+    /// Cached poster without fetching (for synchronous views).
+    public func cachedPosterData(for item: NodeWatchItem) -> Data? {
+        guard !item.poster_blob_id.isEmpty else { return nil }
+        return posterCache[item.poster_blob_id]
+    }
+
+    /// Mints a stream token and returns the playback URL.
+    public func playbackURL(for item: NodeWatchItem) async throws -> URL {
+        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
+        let result = try await client.requestStreamToken(blobId: item.media_blob_id)
+        guard let url = client.playbackURL(mediaBlobId: item.media_blob_id, streamToken: result.stream_token) else {
+            throw TinyWebClientError.invalidBaseURL(client.baseURLString)
+        }
+        return url
+    }
+
+    /// Signs + submits one progress record and mirrors it
+    /// locally so Continue Watching updates at once.
+    public func saveWatchProgress(item: NodeWatchItem, positionSeconds: UInt64, playerDurationSeconds: Double? = nil) async {
+        guard let client = signedClient else { return }
+        let watched = Watch.isWatched(
+            positionSeconds: positionSeconds,
+            runtimeSeconds: item.runtime_seconds,
+            playerDurationSeconds: playerDurationSeconds
+        )
+        do {
+            let identity = try enrollmentManager.identity()
+            let now = UInt64(Date().timeIntervalSince1970)
+            let bytes = try Watch.buildProgressEnvelope(
+                itemIdHex: item.item_id,
+                positionSeconds: positionSeconds,
+                watched: watched,
+                identity: identity,
+                now: now
+            )
+            try await client.submitWatchProgress(bytes)
+            let row = NodeWatchProgress(
+                item_id: item.item_id,
+                member_pubkey: identity.memberPubkeyHex,
+                position_seconds: positionSeconds,
+                watched: watched,
+                updated_at: now
+            )
+            watchProgress.removeAll { $0.item_id == item.item_id }
+            watchProgress.append(row)
+        } catch {
+            warningMessage = "Could not save watching progress (\(Self.describe(error)))."
         }
     }
 

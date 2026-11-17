@@ -789,6 +789,68 @@ public struct MemberLocation: Equatable {
     }
 }
 
+/// One member's playback progress for one watch item
+/// (content type 167, `WatchProgress`): fields item_id=1
+/// (16 bytes), position_seconds=2, watched=3, updated_at=4,
+/// actor_member_pubkey=5, actor_device_pubkey=6, signature=7.
+public struct WatchProgress: Equatable {
+    public var itemId: Data
+    public var positionSeconds: UInt64
+    public var watched: Bool
+    public var updatedAt: UInt64
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var signature: Data
+
+    public init(
+        itemId: Data = Data(),
+        positionSeconds: UInt64 = 0,
+        watched: Bool = false,
+        updatedAt: UInt64 = 0,
+        actorMemberPubkey: Data = Data(),
+        actorDevicePubkey: Data = Data(),
+        signature: Data = Data()
+    ) {
+        self.itemId = itemId
+        self.positionSeconds = positionSeconds
+        self.watched = watched
+        self.updatedAt = updatedAt
+        self.actorMemberPubkey = actorMemberPubkey
+        self.actorDevicePubkey = actorDevicePubkey
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, itemId)
+        w.writeUInt64Field(2, positionSeconds)
+        w.writeBoolField(3, watched)
+        w.writeUInt64Field(4, updatedAt)
+        w.writeBytesField(5, actorMemberPubkey)
+        w.writeBytesField(6, actorDevicePubkey)
+        w.writeBytesField(7, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): itemId = try r.readLengthDelimited()
+            case (2, 0): positionSeconds = try r.readVarint()
+            case (3, 0): watched = try r.readVarint() != 0
+            case (4, 0): updatedAt = try r.readVarint()
+            case (5, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (6, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (7, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
 public extension Message {
     /// The thread-item id reactions and replies point at. One
     /// construction for every thread: group rows already use it

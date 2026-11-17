@@ -23,6 +23,82 @@ public enum TinyWebContentType {
     public static let calendarEvent: UInt32 = 162
     public static let messageReaction: UInt32 = 163
     public static let memberLocation: UInt32 = 164
+    public static let watchProgress: UInt32 = 167
+}
+
+/// One item on the family Watch shelf as `GET /watch/items`
+/// returns it.
+public struct NodeWatchItem: Codable, Equatable, Identifiable {
+    public var item_id: String // hex, 16 bytes
+    public var title: String
+    public var kind: String // "movie" | "episode"
+    public var show_title: String
+    public var season: Int
+    public var episode: Int
+    public var runtime_seconds: UInt64
+    public var media_blob_id: String // hex
+    public var poster_blob_id: String // hex, "" when none
+    public var format: String
+    public var added_by_member_pubkey: String
+    public var added_by_device_pubkey: String
+    public var created_at: UInt64
+    public var updated_at: UInt64
+
+    public var id: String { item_id }
+
+    public init(
+        item_id: String, title: String, kind: String,
+        show_title: String = "", season: Int = 0, episode: Int = 0,
+        runtime_seconds: UInt64 = 0, media_blob_id: String = "",
+        poster_blob_id: String = "", format: String = "",
+        added_by_member_pubkey: String = "",
+        added_by_device_pubkey: String = "",
+        created_at: UInt64 = 0, updated_at: UInt64 = 0
+    ) {
+        self.item_id = item_id
+        self.title = title
+        self.kind = kind
+        self.show_title = show_title
+        self.season = season
+        self.episode = episode
+        self.runtime_seconds = runtime_seconds
+        self.media_blob_id = media_blob_id
+        self.poster_blob_id = poster_blob_id
+        self.format = format
+        self.added_by_member_pubkey = added_by_member_pubkey
+        self.added_by_device_pubkey = added_by_device_pubkey
+        self.created_at = created_at
+        self.updated_at = updated_at
+    }
+}
+
+/// The caller's own progress for one item as
+/// `GET /watch/progress` returns it.
+public struct NodeWatchProgress: Codable, Equatable {
+    public var item_id: String
+    public var member_pubkey: String
+    public var position_seconds: UInt64
+    public var watched: Bool
+    public var updated_at: UInt64
+
+    public init(item_id: String, member_pubkey: String, position_seconds: UInt64, watched: Bool, updated_at: UInt64) {
+        self.item_id = item_id
+        self.member_pubkey = member_pubkey
+        self.position_seconds = position_seconds
+        self.watched = watched
+        self.updated_at = updated_at
+    }
+}
+
+/// Success reply from `POST /watch/stream-token`.
+public struct StreamTokenResult: Codable, Equatable {
+    public var stream_token: String
+    public var expires_at: UInt64
+
+    public init(stream_token: String, expires_at: UInt64) {
+        self.stream_token = stream_token
+        self.expires_at = expires_at
+    }
 }
 
 /// One member's current location as `GET /locations` returns it.
@@ -860,6 +936,60 @@ public extension TinyWebClient {
     /// the location envelope path, same as reactions.
     @discardableResult
     func submitLocation(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    // Watch (browse + play + progress)
+
+    /// GET /watch/items (signed).
+    func getWatchItems() async throws -> [NodeWatchItem] {
+        struct Reply: Decodable { var items: [NodeWatchItem]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/watch/items", signed: true
+        ))
+        return reply.items
+    }
+
+    /// GET /watch/progress (signed). Only the caller's own
+    /// rows ever come back.
+    func getWatchProgress() async throws -> [NodeWatchProgress] {
+        struct Reply: Decodable { var progress: [NodeWatchProgress]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/watch/progress", signed: true
+        ))
+        return reply.progress
+    }
+
+    /// POST /watch/stream-token (signed, JSON {"blob_id": hex}).
+    func requestStreamToken(blobId: String) async throws -> StreamTokenResult {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/watch/stream-token",
+            body: jsonBody(["blob_id": blobId]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// Playback URL for one blob: the token authorizes only
+    /// that blob and AVPlayer uses the URL as-is (no headers).
+    func playbackURL(mediaBlobId: String, streamToken: String) -> URL? {
+        let encoded = streamToken.addingPercentEncoding(
+            withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        ) ?? streamToken
+        return URL(string: "\(baseURLString)/blobs/\(mediaBlobId)?stream_token=\(encoded)")
+    }
+
+    /// GET /blobs/<id> (signed) — small blobs such as posters,
+    /// fetched whole (never streamed).
+    func fetchBlob(blobId: String) async throws -> Data {
+        let (data, _) = try await perform(makeRequest(
+            method: "GET", nodePath: "/blobs/\(blobId)", signed: true
+        ))
+        return data
+    }
+
+    /// POST /content/submit — the watch-progress envelope path.
+    @discardableResult
+    func submitWatchProgress(_ envelopeBytes: Data) async throws -> String {
         try await submitContent(envelopeBytes)
     }
 

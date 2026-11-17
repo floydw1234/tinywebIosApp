@@ -330,6 +330,43 @@ public enum Digests {
         ]))
     }
 
+    // MARK: - TWPROG (watch progress, content type 167)
+
+    /// SHA256("TWPROG\0" || item_id raw || u64le(position_seconds)
+    /// || watched(1 byte) || u64le(updated_at) ||
+    /// actor_member_pubkey || actor_device_pubkey). No length
+    /// prefixes anywhere. Signature excluded; signed with the
+    /// actor DEVICE key.
+    public static func watchProgressDigest(progress: WatchProgress) -> Data {
+        watchProgressDigest(
+            itemId: progress.itemId,
+            positionSeconds: progress.positionSeconds,
+            watched: progress.watched,
+            updatedAt: progress.updatedAt,
+            actorMemberPubkey: progress.actorMemberPubkey,
+            actorDevicePubkey: progress.actorDevicePubkey
+        )
+    }
+
+    public static func watchProgressDigest(
+        itemId: Data,
+        positionSeconds: UInt64,
+        watched: Bool,
+        updatedAt: UInt64,
+        actorMemberPubkey: Data,
+        actorDevicePubkey: Data
+    ) -> Data {
+        sha256(concat([
+            Data("TWPROG\0".utf8),
+            itemId,
+            u64le(positionSeconds),
+            Data([watched ? 1 : 0]),
+            u64le(updatedAt),
+            actorMemberPubkey,
+            actorDevicePubkey,
+        ]))
+    }
+
     // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
 
     /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||

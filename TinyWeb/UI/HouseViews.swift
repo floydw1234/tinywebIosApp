@@ -44,6 +44,8 @@ struct HouseView: View {
                     BedroomView(model: model, partnerHex: pubkeyHex)
                 case .familyMap(let centeredOn):
                     FamilyMapView(model: model, centeredOnHex: centeredOn)
+                case .watch:
+                    WatchView(model: model)
                 case .group(let groupId):
                     if let group = model.groups.first(where: { $0.group_id == groupId }) {
                         GroupThreadView(model: model, group: group)
@@ -171,15 +173,16 @@ struct RoomBadge: View {
     }
 }
 
-/// Living room: the family bulletin (all-family group chat), a
-/// photo wall strip (photos are not built yet — honest empty
-/// state), and the other groups as a simple list. No TV: watching
-/// is not built yet, so none is shown.
+/// Living room: the TV (Watch), the family bulletin
+/// (all-family group chat), a photo wall strip (photos are
+/// not built yet — honest empty state), and the other groups
+/// as a simple list.
 struct LivingRoomView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
+            tvCard
             photoWallStrip
             if !model.houseLayout.otherGroups.isEmpty {
                 otherGroupsBar
@@ -197,6 +200,28 @@ struct LivingRoomView: View {
         .background(AppBackground())
         .navigationTitle("Living Room")
         .onAppear { model.enterHouseRoom(.livingRoom) }
+    }
+
+    private var tvCard: some View {
+        NavigationLink(value: HouseDestination.watch) {
+            HStack(spacing: 12) {
+                Image(systemName: "tv").font(.title2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("TV — Watch").font(.headline)
+                    Text("Movies and shows for the family")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.top, 10)
     }
 
     private var photoWallStrip: some View {
