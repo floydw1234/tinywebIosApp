@@ -3,10 +3,10 @@ import XCTest
 
 /// Settings tab: the enrolled tab set gains Settings (never
 /// Join), and the Settings scan entry reads codes through the
-/// same handler as the front-door gate. An enrolled phone holds
-/// a single enrollment, so a good code for another family stops
-/// with a plain message and leaves the first family untouched.
-/// All node calls go through a stub transport, like SetupTests.
+/// same handler as the front-door gate. A good code for another
+/// family now leads to the name step and ADDS that family —
+/// the first family stays untouched. All node calls go
+/// through a stub transport, like SetupTests.
 final class SettingsTests: XCTestCase {
 
     override func setUp() {
@@ -176,10 +176,10 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(settingsModel.scanMessage, gateMessage)
     }
 
-    // MARK: Second family is stopped, first family untouched
+    // MARK: A second family is added, the first is untouched
 
     @MainActor
-    func testEnrolledSettingsScanSetupStopsAndKeepsEnrollment() async throws {
+    func testEnrolledSettingsScanSetupRoutesToNameStepAndKeepsEnrollment() async throws {
         let store = InMemoryEnrollmentStore()
         let model = await enrolledModel(store: store)
         let metaBefore = model.meta
@@ -189,21 +189,21 @@ final class SettingsTests: XCTestCase {
         let otherSetup = EntryCode.setupString(nodeBase: "https://other.example/api")
         model.handleSettingsScannedCode(otherSetup)
 
-        XCTAssertEqual(
-            model.settingsScanMessage, AppModel.alreadyInFamilyMessage)
-        XCTAssertEqual(
-            AppModel.alreadyInFamilyMessage,
-            "Already part of a family — multi-family support is coming")
-        XCTAssertNil(model.entryRoute)
+        let expectedRoute = EntryRoute.setup(
+            nodeURL: URL(string: "https://other.example/api")!)
+        XCTAssertEqual(model.entryRoute, expectedRoute)
+        XCTAssertNil(model.settingsScanMessage)
+        // Nothing is added or moved until the name step completes.
         XCTAssertTrue(model.isEnrolled)
         XCTAssertEqual(model.meta, metaBefore)
         let storedMetaAfter = try store.loadMeta()
         XCTAssertEqual(storedMetaAfter, storedMetaBefore)
         XCTAssertEqual(model.configuration.baseURL, nodeBefore)
+        XCTAssertEqual(model.families.count, 1)
     }
 
     @MainActor
-    func testEnrolledSettingsScanJoinStopsAndKeepsEnrollment() async throws {
+    func testEnrolledSettingsScanJoinRoutesToNameStepAndKeepsEnrollment() async throws {
         let store = InMemoryEnrollmentStore()
         let model = await enrolledModel(store: store)
         let metaBefore = model.meta
@@ -214,39 +214,56 @@ final class SettingsTests: XCTestCase {
             nodeBase: "https://other.example/api", inviteCode: "abc123code")
         model.handleSettingsScannedCode(otherJoin)
 
-        XCTAssertEqual(
-            model.settingsScanMessage, AppModel.alreadyInFamilyMessage)
-        XCTAssertNil(model.entryRoute)
+        let expectedRoute = EntryRoute.join(
+            nodeURL: URL(string: "https://other.example/api")!,
+            inviteCode: "abc123code")
+        XCTAssertEqual(model.entryRoute, expectedRoute)
+        XCTAssertNil(model.settingsScanMessage)
         XCTAssertTrue(model.isEnrolled)
         XCTAssertEqual(model.meta, metaBefore)
         let storedMetaAfter = try store.loadMeta()
         XCTAssertEqual(storedMetaAfter, storedMetaBefore)
         XCTAssertEqual(model.configuration.baseURL, nodeBefore)
+        XCTAssertEqual(model.families.count, 1)
     }
 
     @MainActor
-    func testEnrolledSubmitScannedEntryNeverOverwritesEnrollment() async throws {
+    func testEnrolledSubmitScannedSetupAddsSecondFamilyAndSwitches() async throws {
         let store = InMemoryEnrollmentStore()
         let model = await enrolledModel(store: store)
-        let metaBefore = model.meta
-        let storedMetaBefore = try store.loadMeta()
-        let nodeBefore = model.configuration.baseURL
+        let firstMeta = model.meta
+        let firstFamilyId = model.activeFamilyId
+        let firstRecord = model.activeFamily
         model.displayNameDraft = "Second Family Name"
 
-        // Route a code through the gate handler directly, then
-        // try to complete it: the submit must still stop.
         let otherSetup = EntryCode.setupString(nodeBase: "https://other.example/api")
-        model.handleScannedEntryCode(otherSetup)
+        model.handleSettingsScannedCode(otherSetup)
         XCTAssertNotNil(model.entryRoute)
         await model.submitScannedEntry()
 
-        XCTAssertEqual(
-            model.settingsScanMessage, AppModel.alreadyInFamilyMessage)
+        // The new family was added with its own fresh keys and
+        // is now active; the recovery card is this family's.
         XCTAssertNil(model.entryRoute)
+        XCTAssertEqual(model.families.count, 2)
         XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.meta, metaBefore)
-        let storedMetaAfter = try store.loadMeta()
-        XCTAssertEqual(storedMetaAfter, storedMetaBefore)
-        XCTAssertEqual(model.configuration.baseURL, nodeBefore)
+        XCTAssertEqual(model.meta?.displayName, "Second Family Name")
+        XCTAssertEqual(
+            model.configuration.baseURL,
+            URL(string: "https://other.example/api")!)
+        XCTAssertNotEqual(model.activeFamilyId, firstFamilyId)
+        XCTAssertNotEqual(model.meta?.memberPubkey, firstMeta?.memberPubkey)
+        XCTAssertTrue(model.showsRecoveryBackup)
+        let recoverySecret = model.recoverySecretHex
+        XCTAssertNotNil(recoverySecret)
+        // The first family is still held, exactly as it was.
+        let firstAfter = model.families.first { $0.id == firstFamilyId }
+        XCTAssertEqual(firstAfter, firstRecord)
+        // Signed identity follows the active (second) family.
+        let signedIdentity = model.signedClient?.identity
+        XCTAssertNotNil(signedIdentity)
+        XCTAssertEqual(signedIdentity?.memberPubkeyHex, model.meta?.memberPubkey)
+        XCTAssertEqual(
+            model.signedClient?.configuration.baseURL,
+            URL(string: "https://other.example/api")!)
     }
 }

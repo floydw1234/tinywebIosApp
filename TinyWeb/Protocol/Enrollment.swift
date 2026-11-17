@@ -197,7 +197,9 @@ public struct FounderSetupOutcome: Equatable {
 /// in the app); the unsigned enroll endpoints go through the
 /// injected client. Every failure throws — nothing is swallowed.
 public final class EnrollmentManager {
-    private let store: EnrollmentStoring
+    /// The scoped store this manager reads/writes (one family's
+    /// slice of the `FamilyStore` in the multi-family app).
+    let store: EnrollmentStoring
     private var client: TinyWebClient
     private let nowProvider: () -> UInt64
 
@@ -220,6 +222,25 @@ public final class EnrollmentManager {
     /// joining or setting up always talks to that box.
     public func useNode(_ baseURL: URL) {
         client = client.withBaseURL(baseURL)
+    }
+
+    /// This manager's client re-pointed at another family box,
+    /// keeping transport, API key and clock — the template from
+    /// which per-family managers (and their signed clients) are
+    /// built when the phone switches families.
+    public func clientForNode(_ baseURL: URL) -> TinyWebClient {
+        client.withBaseURL(baseURL)
+    }
+
+    /// A manager for one family: the given scoped store, this
+    /// manager's transport/API key/clock, pointed at `nodeURL`.
+    /// Switching families is simply constructing this.
+    public func managerForFamily(
+        store: EnrollmentStoring, nodeURL: URL
+    ) -> EnrollmentManager {
+        EnrollmentManager(
+            store: store, client: client.withBaseURL(nodeURL), now: nowProvider
+        )
     }
 
     // MARK: Stored state

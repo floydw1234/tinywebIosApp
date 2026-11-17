@@ -64,8 +64,13 @@ public struct NearbyJoiner: Identifiable, Equatable {
 @MainActor
 public final class AppModel: ObservableObject {
     // Host services (exposed to features via FeatureHostServices)
-    public let enrollmentManager: EnrollmentManager
-    public let groupSessions: GroupSessionManager
+    /// Manager for the ACTIVE family; rebuilt on every switch.
+    @Published public private(set) var enrollmentManager: EnrollmentManager
+    /// Group sessions for the ACTIVE family; rebuilt on switch
+    /// with that family's own state file.
+    @Published public private(set) var groupSessions: GroupSessionManager
+    /// Every family on this phone, plus which one is active.
+    public let familyStore: FamilyStore
     /// Where this phone talks. Starts from the build settings and
     /// follows any code the person scans.
     public private(set) var configuration: TinyWebClientConfiguration
@@ -92,17 +97,9 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var entryRoute: EntryRoute?
     /// Short message for a code that could not be used.
     @Published public private(set) var scanMessage: String?
-    /// Message from the last Settings scan (a bad code, or the
-    /// already-in-a-family stop below), shown on Settings.
+    /// Message from the last Settings scan (a bad code), shown
+    /// on Settings.
     @Published public private(set) var settingsScanMessage: String?
-
-    /// Shown when an enrolled phone scans a code for another
-    /// family. This phone holds one enrollment (one member and
-    /// device seed pair in the store), so completing a second
-    /// setup or join would overwrite the first; the scan stops
-    /// here instead of tearing the existing family down.
-    public static let alreadyInFamilyMessage =
-        "Already part of a family — multi-family support is coming"
 
     // Inviting someone (enrolled parent)
     /// Full join string to show as a QR code, once made.
@@ -150,15 +147,33 @@ public final class AppModel: ObservableObject {
     @Published public var chatPath: [ChatDestination] = []
 
     private var pollTask: Task<Void, Never>?
+    /// Group-session file of the family that was active when
+    /// this model was built; other families get siblings of it.
+    private let groupStateBaseFile: URL
+    private let initialFamilyId: String?
 
     public init(
         enrollmentManager: EnrollmentManager,
         groupSessions: GroupSessionManager,
-        configuration: TinyWebClientConfiguration
+        configuration: TinyWebClientConfiguration,
+        familyStore: FamilyStore? = nil
     ) {
         self.enrollmentManager = enrollmentManager
         self.groupSessions = groupSessions
         self.configuration = configuration
+        self.groupStateBaseFile = groupSessions.stateFileURL
+        let resolvedStore: FamilyStore
+        if let familyStore {
+            resolvedStore = familyStore
+        } else {
+            let created = FamilyStore.inMemory(
+                legacyStore: enrollmentManager.store)
+            _ = try? created.migrateIfNeeded(
+                defaultNodeURL: configuration.baseURL)
+            resolvedStore = created
+        }
+        self.familyStore = resolvedStore
+        self.initialFamilyId = resolvedStore.activeFamilyId
         // Views observe this model, so republish when either
         // Bluetooth role reports a change (sightings, radio
         // state, advertising, a signing failure).
@@ -179,16 +194,40 @@ public final class AppModel: ObservableObject {
             .store(in: &presenceCancellables)
     }
 
-    /// App entry: Keychain enrollment store + Info.plist config.
+    /// App entry: Keychain family store + Info.plist config.
+    /// The legacy single enrollment (William's live sign-in)
+    /// migrates to record #1 before anything is built, and the
+    /// first manager is constructed for the active family.
     public convenience init() {
         let configuration = (try? TinyWebClientConfiguration.fromInfoPlist())
             ?? TinyWebClientConfiguration(
                 baseURL: URL(string: TinyWebClientConfiguration.defaultBaseURLString)!
             )
+        let legacyStore = KeychainEnrollmentStore()
+        let families = (try? FamilyStore()) ?? FamilyStore.inMemory(
+            legacyStore: legacyStore)
+        _ = try? families.migrateIfNeeded(
+            defaultNodeURL: configuration.baseURL)
         let unsigned = TinyWebClient(configuration: configuration)
-        let manager = EnrollmentManager(client: unsigned)
-        let sessions = GroupSessionManager(identityProvider: { try manager.identity() })
-        self.init(enrollmentManager: manager, groupSessions: sessions, configuration: configuration)
+        let template = EnrollmentManager(
+            store: legacyStore, client: unsigned)
+        let manager: EnrollmentManager
+        let activeConfiguration: TinyWebClientConfiguration
+        if let active = families.activeRecord {
+            manager = template.managerForFamily(
+                store: families.store(for: active.id),
+                nodeURL: active.nodeURL)
+            activeConfiguration = TinyWebClientConfiguration(
+                baseURL: active.nodeURL, apiKey: configuration.apiKey)
+        } else {
+            manager = template
+            activeConfiguration = configuration
+        }
+        let sessions = GroupSessionManager(
+            identityProvider: { try manager.identity() })
+        self.init(
+            enrollmentManager: manager, groupSessions: sessions,
+            configuration: activeConfiguration, familyStore: families)
     }
 
     deinit { pollTask?.cancel() }
@@ -197,6 +236,15 @@ public final class AppModel: ObservableObject {
 
     public var isEnrolled: Bool { meta?.phase == .enrolled }
     public var isPending: Bool { meta?.phase == .pending }
+    /// Every family on this phone, in the order they were added.
+    public var families: [FamilyRecord] { familyStore.families }
+    public var activeFamilyId: String? { familyStore.activeFamilyId }
+    public var activeFamily: FamilyRecord? { familyStore.activeRecord }
+    /// True when any family on this phone is enrolled (the
+    /// active one may still be waiting to join).
+    public var hasEnrolledFamily: Bool {
+        familyStore.hasEnrolledFamily || isEnrolled
+    }
     /// The node has no household yet: "Set up a new family" is
     /// the primary action on Join.
     public var isFreshHousehold: Bool { setupStatus?.fresh == true }
@@ -206,9 +254,17 @@ public final class AppModel: ObservableObject {
     public var canContinueFromRecoveryBackup: Bool {
         showsRecoveryBackup && recoverySaveConfirmed
     }
-    /// The shell route for the current enrollment state.
+    /// The shell route for the current enrollment state. The
+    /// pre-enrollment gate appears only when this phone has
+    /// zero families (or none enrolled and the active one is
+    /// not yet waiting): once any family is enrolled the tabs
+    /// stay up, even while a newly added family waits for
+    /// approval in Settings.
     public var shellRoute: AppShellRoute {
-        Self.shellRouteForEnrollment(isEnrolled: isEnrolled, isPending: isPending)
+        if isEnrolled { return .tabs }
+        if hasEnrolledFamily { return .tabs }
+        if isPending { return .pendingGate }
+        return .startGate
     }
     /// True while the full-screen gate (start or pending)
     /// replaces the tab bar.
@@ -224,7 +280,8 @@ public final class AppModel: ObservableObject {
     public var myPubkeyHex: String? { meta?.memberPubkey }
     public var hostServices: FeatureHostServices { FeatureHostServices(model: self) }
     public var visibleFeatures: [TinyWebFeature] {
-        FeatureRegistry.visibleFeatures(config: familyConfig, isEnrolled: isEnrolled)
+        FeatureRegistry.visibleFeatures(
+            config: familyConfig, isEnrolled: hasEnrolledFamily)
     }
 
     public func userName(forPubkeyHex hex: String) -> String {
@@ -265,6 +322,23 @@ public final class AppModel: ObservableObject {
 
     public func bootstrap() async {
         _ = SodiumKit.initialize()
+        // An existing single enrollment becomes record #1
+        // before anything reads it (same keys, same meta).
+        _ = try? familyStore.migrateIfNeeded(
+            defaultNodeURL: configuration.baseURL)
+        if let active = familyStore.activeRecord {
+            configuration = TinyWebClientConfiguration(
+                baseURL: active.nodeURL, apiKey: configuration.apiKey)
+            if (enrollmentManager.store as? FamilyRecordStore)?.familyId != active.id {
+                enrollmentManager = enrollmentManager.managerForFamily(
+                    store: familyStore.store(for: active.id),
+                    nodeURL: active.nodeURL)
+                let manager = enrollmentManager
+                groupSessions = GroupSessionManager(
+                    identityProvider: { try manager.identity() },
+                    stateFileURL: groupStateFile(for: active.id))
+            }
+        }
         do {
             meta = try enrollmentManager.meta()
         } catch { surface(error); return }
@@ -287,6 +361,146 @@ public final class AppModel: ObservableObject {
         do {
             signedClient = try enrollmentManager.signedClient(configuration: configuration)
         } catch { surface(error) }
+    }
+
+    // MARK: Families (switching + registry sync)
+
+    /// The group-session state file for one family: the file
+    /// this model was built with for its first family, a
+    /// per-family sibling for every other, so ratchet state
+    /// never leaks between households.
+    private func groupStateFile(for familyId: String) -> URL {
+        if familyId == initialFamilyId { return groupStateBaseFile }
+        let directory = groupStateBaseFile.deletingLastPathComponent()
+        let baseName = groupStateBaseFile.deletingPathExtension().lastPathComponent
+        return directory.appendingPathComponent("\(baseName)-\(familyId).json")
+    }
+
+    /// Mirrors the current manager's identity into the family
+    /// registry: updates the active record in place, or — on
+    /// the first-ever setup/join, when no record exists yet —
+    /// creates record #1 at the current box. Scoped managers
+    /// already write through to the store; this keeps the
+    /// registry exact for managers built over the legacy store.
+    private func syncActiveRecordFromManager(recoverySecretHex newRecovery: String? = nil) {
+        let currentMeta: EnrollmentMeta
+        do {
+            guard let loadedMeta = try enrollmentManager.meta() else { return }
+            currentMeta = loadedMeta
+        } catch { return }
+        let memberSeed: Data?
+        let deviceSeed: Data?
+        do {
+            memberSeed = try enrollmentManager.memberKeyPair()?.seed
+            deviceSeed = try enrollmentManager.deviceKeyPair()?.seed
+        } catch {
+            memberSeed = nil
+            deviceSeed = nil
+        }
+        if var record = familyStore.activeRecord {
+            // Never let a manager scoped to another family
+            // overwrite this record.
+            if let scoped = enrollmentManager.store as? FamilyRecordStore,
+               scoped.familyId != record.id { return }
+            record.meta = currentMeta
+            if let memberSeed { record.memberSeed = memberSeed }
+            if let deviceSeed { record.deviceSeed = deviceSeed }
+            if let newRecovery { record.recoverySecretHex = newRecovery }
+            try? familyStore.updateFamily(record)
+        } else {
+            let record = FamilyRecord(
+                nodeURLString: configuration.baseURL.absoluteString,
+                meta: currentMeta,
+                memberSeed: memberSeed,
+                deviceSeed: deviceSeed,
+                recoverySecretHex: newRecovery
+            )
+            try? familyStore.addFamily(record)
+        }
+    }
+
+    /// Drops everything that belongs to the family on screen:
+    /// people, threads, events and pending-join state. Nothing
+    /// from one family may appear in another.
+    private func clearPerFamilyUIState() {
+        users = []; conversations = []; groups = []; events = []
+        directThread = []; groupThread = []
+        selectedPartnerHex = nil; selectedGroupId = nil
+        chatPath = []
+        pendingJoiner = nil; joinCodeDraft = ""; joinApprovalStatus = nil
+        knownPendingJoiners = []
+        inviteQRString = nil
+        isCreatingInvite = false
+        isCheckingJoin = false
+        isApprovingJoin = false
+        isPresenceApproving = false
+        familyConfig = .unrestricted; configWarning = nil
+        setupStatus = nil
+        entryRoute = nil; scanMessage = nil; settingsScanMessage = nil
+    }
+
+    /// Tears the current session down and builds it for
+    /// `record`: new manager over that family's scoped store,
+    /// new group sessions over its own state file, box and
+    /// signing identity following the record. Synchronous —
+    /// `switchFamily(id:)` adds the reload on top.
+    private func activateFamily(_ record: FamilyRecord) {
+        cancelPolling()
+        stopJoinerPresence()
+        stopNearbyPresenceScan()
+        clearPerFamilyUIState()
+        recoverySecretHex = nil
+        recoverySaveConfirmed = false
+        signedClient = nil
+        let newManager = enrollmentManager.managerForFamily(
+            store: familyStore.store(for: record.id),
+            nodeURL: record.nodeURL)
+        enrollmentManager = newManager
+        groupSessions = GroupSessionManager(
+            identityProvider: { try newManager.identity() },
+            stateFileURL: groupStateFile(for: record.id))
+        configuration = TinyWebClientConfiguration(
+            baseURL: record.nodeURL, apiKey: configuration.apiKey)
+        do {
+            meta = try newManager.meta()
+        } catch {
+            meta = record.meta
+            surface(error)
+        }
+        switch record.meta.phase {
+        case .enrolled:
+            statusText = "Enrolled."
+            buildSignedClient()
+        case .pending:
+            statusText = "Waiting for a parent to let you in…"
+        case .keys:
+            statusText = "Keys created — begin enrollment to get a pairing code."
+        }
+    }
+
+    /// Switches the phone to another family it already holds:
+    /// tear down, rebuild for the chosen record, clear
+    /// per-family UI state, reload. A pending family resumes
+    /// waiting; an enrolled one loads its people and events.
+    public func switchFamily(id: String) async {
+        guard id != familyStore.activeFamilyId else { return }
+        guard let record = familyStore.record(id: id) else {
+            errorMessage = "That family is no longer on this phone."
+            return
+        }
+        do {
+            try familyStore.setActive(id: id)
+        } catch { surface(error); return }
+        guard let activeRecord = familyStore.record(id: id) else { return }
+        activateFamily(activeRecord)
+        switch activeRecord.meta.phase {
+        case .enrolled:
+            await refreshAll()
+        case .pending:
+            startPolling()
+        case .keys:
+            break
+        }
     }
 
     // MARK: First-run founder setup
@@ -356,6 +570,8 @@ public final class AppModel: ObservableObject {
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
             )
             meta = outcome.meta
+            syncActiveRecordFromManager(
+                recoverySecretHex: outcome.recoverySecretHex)
             recoverySecretHex = outcome.recoverySecretHex
             recoverySaveConfirmed = false
             statusText = "Family created — save your recovery card."
@@ -407,78 +623,88 @@ public final class AppModel: ObservableObject {
     /// The Settings scan entry: the same live-scanner routing
     /// as the front-door gate (`handleScannedEntryCode`), so a
     /// setup code and a join code are read exactly the same way.
-    /// Settings only exists on an enrolled phone, and this phone
-    /// holds a single enrollment, so a good code for another
-    /// family is stopped here with a plain message — the route
-    /// is dropped and the existing enrollment, node and signed
-    /// client are left untouched rather than overwritten.
+    /// A good code now leads to the name step in Settings and
+    /// ADDS a family — existing families are never overwritten.
     public func handleSettingsScannedCode(_ raw: String) {
         settingsScanMessage = nil
         handleScannedEntryCode(raw)
         if let scanMessage {
             settingsScanMessage = scanMessage
-            return
-        }
-        guard entryRoute != nil else { return }
-        if isEnrolled {
-            entryRoute = nil
-            settingsScanMessage = Self.alreadyInFamilyMessage
         }
     }
 
-    /// Talks to the family box a scanned code named, from now on.
-    private func useScannedNode(_ nodeURL: URL) {
-        enrollmentManager.useNode(nodeURL)
-        configuration = TinyWebClientConfiguration(
-            baseURL: nodeURL, apiKey: configuration.apiKey
+    /// Builds one `FamilyRecord` from a finished temp-store
+    /// flow (fresh keys for the new family, read back whole).
+    private func newFamilyRecord(
+        nodeURL: URL, tempStore: InMemoryEnrollmentStore,
+        recoverySecretHex: String?
+    ) throws -> FamilyRecord {
+        guard let newMeta = try tempStore.loadMeta() else {
+            throw EnrollmentError.noIdentity
+        }
+        return FamilyRecord(
+            nodeURLString: nodeURL.absoluteString,
+            meta: newMeta,
+            memberSeed: try tempStore.loadMemberSeed(),
+            deviceSeed: try tempStore.loadDeviceSeed(),
+            recoverySecretHex: recoverySecretHex
         )
     }
 
     /// The one action on the name step: sets up a new family or
     /// joins one, following the scanned code. Only a name is
     /// asked; this phone's label comes from the phone itself.
+    /// The flow runs on a throwaway store with the new family's
+    /// own fresh keys, so a failure (a 409, a bad invite) stores
+    /// nothing and leaves every existing family untouched. On
+    /// success the new record is added and switched to: setup
+    /// lands on its recovery card, join waits for approval as
+    /// the gate's pending state does — in Settings when the
+    /// phone already holds a family, never leaving that context.
     public func submitScannedEntry() async {
         guard let route = entryRoute else { return }
-        // Defense in depth for the Settings entry: never let a
-        // second setup/join reach `useScannedNode` or the store
-        // while this phone is enrolled (see
-        // `handleSettingsScannedCode`).
-        if isEnrolled {
-            entryRoute = nil
-            settingsScanMessage = Self.alreadyInFamilyMessage
-            return
-        }
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
         let label = Self.currentDeviceLabel()
         isLoading = true; defer { isLoading = false }
         switch route {
         case .setup(let nodeURL):
-            useScannedNode(nodeURL)
+            let tempStore = InMemoryEnrollmentStore()
+            let tempManager = enrollmentManager.managerForFamily(
+                store: tempStore, nodeURL: nodeURL)
             do {
-                let outcome = try await enrollmentManager.setupFounder(
+                let outcome = try await tempManager.setupFounder(
                     displayName: name, deviceLabel: label
                 )
-                meta = outcome.meta
+                let record = try newFamilyRecord(
+                    nodeURL: nodeURL, tempStore: tempStore,
+                    recoverySecretHex: outcome.recoverySecretHex)
+                try familyStore.addFamily(record, makeActive: false)
+                entryRoute = nil
+                await switchFamily(id: record.id)
                 recoverySecretHex = outcome.recoverySecretHex
                 recoverySaveConfirmed = false
-                entryRoute = nil
                 statusText = "Family created — save your recovery card."
-                buildSignedClient()
             } catch {
                 recoverySecretHex = nil
                 recoverySaveConfirmed = false
                 surface(error)
             }
         case .join(let nodeURL, let inviteCode):
-            useScannedNode(nodeURL)
+            let tempStore = InMemoryEnrollmentStore()
+            let tempManager = enrollmentManager.managerForFamily(
+                store: tempStore, nodeURL: nodeURL)
             do {
-                _ = try enrollmentManager.createIdentity(
+                _ = try tempManager.createIdentity(
                     displayName: name, deviceLabel: label
                 )
-                _ = try await enrollmentManager.begin(inviteCode: inviteCode)
-                meta = try enrollmentManager.meta()
+                _ = try await tempManager.begin(inviteCode: inviteCode)
+                let record = try newFamilyRecord(
+                    nodeURL: nodeURL, tempStore: tempStore,
+                    recoverySecretHex: nil)
+                try familyStore.addFamily(record, makeActive: false)
                 entryRoute = nil
+                await switchFamily(id: record.id)
                 let result = try await enrollmentManager.check()
                 await handleEnrollmentCheck(result)
                 switch result {
@@ -503,6 +729,7 @@ public final class AppModel: ObservableObject {
             )
             _ = try await enrollmentManager.begin()
             meta = try enrollmentManager.meta()
+            syncActiveRecordFromManager()
             statusText = "Waiting for approval…"
             startPolling()
         } catch { surface(error) }
@@ -538,6 +765,7 @@ public final class AppModel: ObservableObject {
 
     private func handleEnrollmentCheck(_ result: EnrollmentCheck) async {
         do { meta = try enrollmentManager.meta() } catch { surface(error) }
+        syncActiveRecordFromManager()
         switch result {
         case .approved:
             cancelPolling()
@@ -755,13 +983,34 @@ public final class AppModel: ObservableObject {
         await loadUsers()
     }
 
+    /// Leaves the ACTIVE family on this phone: its record is
+    /// forgotten (the node-side enrollment is untouched) and,
+    /// when other families remain, the first of them takes
+    /// over. With none left the gate returns.
     public func resetEnrollment() {
         cancelPolling()
         stopJoinerPresence()
         stopNearbyPresenceScan()
         knownPendingJoiners = []
         do {
-            try enrollmentManager.reset()
+            if let activeId = familyStore.activeFamilyId {
+                // Scoped reset removes the record (and mirrors
+                // the legacy accounts for record #1); removing
+                // through the store covers managers built over
+                // the legacy store as well.
+                if (enrollmentManager.store as? FamilyRecordStore)?.familyId == activeId {
+                    try enrollmentManager.reset()
+                } else {
+                    try familyStore.removeFamily(id: activeId)
+                    // A manager over the legacy store holds the
+                    // same sign-in in its own accounts.
+                    if !(enrollmentManager.store is FamilyRecordStore) {
+                        try enrollmentManager.reset()
+                    }
+                }
+            } else {
+                try enrollmentManager.reset()
+            }
             try groupSessions.resetAllState()
         } catch { surface(error); return }
         signedClient = nil
@@ -777,6 +1026,14 @@ public final class AppModel: ObservableObject {
         familyConfig = .unrestricted; configWarning = nil
         selectedFeatureId = FeatureRegistry.peopleId
         statusText = "Not enrolled yet."
+        if let next = familyStore.activeRecord {
+            activateFamily(next)
+            if next.meta.phase == .enrolled {
+                Task { await refreshAll() }
+            } else if next.meta.phase == .pending {
+                startPolling()
+            }
+        }
     }
 
     // MARK: Refresh

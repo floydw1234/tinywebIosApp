@@ -1,0 +1,401 @@
+import Foundation
+
+/// One family this phone belongs to: its box, its enrollment
+/// bookkeeping, and this phone's keys *in that family*. Each
+/// family gets its own fresh member/device keys when it is set
+/// up or joined — certificates are per-household, so one
+/// family's keys never sign for another. The recovery secret
+/// (founder only) is kept with its record so the recovery card
+/// belongs to exactly one family; joined families have none.
+public struct FamilyRecord: Codable, Equatable, Identifiable {
+    public var id: String
+    /// The family box base URL, exactly as the scanned code
+    /// carried it (for example `https://box.example/api`).
+    public var nodeURLString: String
+    public var meta: EnrollmentMeta
+    /// This phone's member seed in this family (32 bytes).
+    public var memberSeed: Data?
+    /// This phone's device seed in this family (32 bytes).
+    public var deviceSeed: Data?
+    /// Recovery seed hex for a family this phone founded.
+    public var recoverySecretHex: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        nodeURLString: String,
+        meta: EnrollmentMeta,
+        memberSeed: Data? = nil,
+        deviceSeed: Data? = nil,
+        recoverySecretHex: String? = nil
+    ) {
+        self.id = id
+        self.nodeURLString = nodeURLString
+        self.meta = meta
+        self.memberSeed = memberSeed
+        self.deviceSeed = deviceSeed
+        self.recoverySecretHex = recoverySecretHex
+    }
+
+    public var nodeURL: URL {
+        URL(string: nodeURLString)
+            ?? URL(string: TinyWebClientConfiguration.defaultBaseURLString)!
+    }
+
+    /// List label: your display name in this family + its box.
+    public var label: String { "\(meta.displayName) · \(nodeURLString)" }
+
+    public var isEnrolled: Bool { meta.phase == .enrolled }
+    public var isPending: Bool { meta.phase == .pending }
+}
+
+/// The persisted form of the whole store: every family plus
+/// which one is on screen. `legacyFamilyId` names the record
+/// created by migrating the old single enrollment, whose seeds
+/// and meta still live in (and mirror to) the legacy accounts
+/// so the migration moves nothing.
+public struct FamilyPersistedState: Codable, Equatable {
+    public var families: [FamilyRecord] = []
+    public var activeFamilyId: String? = nil
+    public var legacyFamilyId: String? = nil
+
+    public init(
+        families: [FamilyRecord] = [],
+        activeFamilyId: String? = nil,
+        legacyFamilyId: String? = nil
+    ) {
+        self.families = families
+        self.activeFamilyId = activeFamilyId
+        self.legacyFamilyId = legacyFamilyId
+    }
+}
+
+/// Raw persistence for `FamilyPersistedState`. The production
+/// implementation is the Keychain; tests use memory.
+public protocol FamilyPersisting {
+    func loadState() throws -> FamilyPersistedState?
+    func saveState(_ state: FamilyPersistedState) throws
+}
+
+public enum FamilyStoreError: Error, Equatable {
+    case unknownFamily(String)
+    case malformedState
+}
+
+/// Keychain persistence: one JSON item holding every family
+/// (seeds included — the Keychain already held the single
+/// enrollment's seeds the same way). The legacy single-enrollment
+/// accounts are left in place and mirrored, never deleted.
+public struct KeychainFamilyPersisting: FamilyPersisting {
+    public static let familiesAccount = "families-v1"
+
+    public init() {}
+
+    public func loadState() throws -> FamilyPersistedState? {
+        guard let data = try KeychainStore.load(account: Self.familiesAccount) else {
+            return nil
+        }
+        return try JSONDecoder().decode(FamilyPersistedState.self, from: data)
+    }
+
+    public func saveState(_ state: FamilyPersistedState) throws {
+        let data = try JSONEncoder().encode(state)
+        try KeychainStore.save(data: data, account: Self.familiesAccount)
+    }
+}
+
+/// In-memory persistence for unit tests (no Keychain).
+public final class InMemoryFamilyPersisting: FamilyPersisting {
+    private var state: FamilyPersistedState?
+    private let lock = NSLock()
+
+    public init() {}
+
+    public func loadState() throws -> FamilyPersistedState? {
+        lock.lock(); defer { lock.unlock() }
+        return state
+    }
+
+    public func saveState(_ newState: FamilyPersistedState) throws {
+        lock.lock(); defer { lock.unlock() }
+        state = newState
+    }
+}
+
+/// Every family on this phone plus the active one. Replaces
+/// the old single-record store: an `EnrollmentManager` is
+/// simply constructed per family over `store(for:)` (below),
+/// which reads and writes that family's slice of this store,
+/// so all enrollment logic stays single-family.
+///
+/// Migration: on first load, an existing single enrollment in
+/// the legacy store becomes record #1 — same seeds, same meta,
+/// active — and its scoped store keeps mirroring the legacy
+/// accounts, so nobody re-enrolls and nothing moves.
+public final class FamilyStore {
+    private let persisting: FamilyPersisting
+    private let legacyStore: EnrollmentStoring?
+    private let lock = NSLock()
+    private var state: FamilyPersistedState
+    private var didMigrate = false
+
+    public init(
+        persisting: FamilyPersisting = KeychainFamilyPersisting(),
+        legacyStore: EnrollmentStoring? = nil
+    ) throws {
+        self.persisting = persisting
+        self.legacyStore = legacyStore
+        self.state = try persisting.loadState() ?? FamilyPersistedState()
+    }
+
+    /// Production store: Keychain families + Keychain legacy.
+    public convenience init() throws {
+        try self.init(
+            persisting: KeychainFamilyPersisting(),
+            legacyStore: KeychainEnrollmentStore()
+        )
+    }
+
+    /// In-memory store for tests and as a non-failing fallback:
+    /// its persistence only ever reads its own memory, so
+    /// loading it cannot throw.
+    public static func inMemory(legacyStore: EnrollmentStoring?) -> FamilyStore {
+        try! FamilyStore(
+            persisting: InMemoryFamilyPersisting(), legacyStore: legacyStore
+        )
+    }
+
+    // MARK: Reading
+
+    public var families: [FamilyRecord] {
+        lock.lock(); defer { lock.unlock() }
+        return state.families
+    }
+
+    public var activeFamilyId: String? {
+        lock.lock(); defer { lock.unlock() }
+        return state.activeFamilyId
+    }
+
+    public var activeRecord: FamilyRecord? {
+        lock.lock(); defer { lock.unlock() }
+        guard let activeId = state.activeFamilyId else { return nil }
+        return state.families.first { $0.id == activeId }
+    }
+
+    public func record(id: String) -> FamilyRecord? {
+        lock.lock(); defer { lock.unlock() }
+        return state.families.first { $0.id == id }
+    }
+
+    public var hasEnrolledFamily: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return state.families.contains { $0.isEnrolled }
+    }
+
+    // MARK: Migration
+
+    /// Turns the legacy single enrollment (if any) into record
+    /// #1. A no-op when families already exist, when it already
+    /// ran, or when there is no legacy enrollment. The migrated
+    /// record's node is `defaultNodeURL` — the box the app was
+    /// already talking to, which is the only node the legacy
+    /// enrollment ever named. Returns the migrated record.
+    @discardableResult
+    public func migrateIfNeeded(defaultNodeURL: URL) throws -> FamilyRecord? {
+        lock.lock()
+        let needsMigration = !didMigrate && state.families.isEmpty
+        lock.unlock()
+        guard needsMigration, let legacyStore else { return nil }
+        let legacyMeta = try legacyStore.loadMeta()
+        lock.lock(); defer { lock.unlock() }
+        didMigrate = true
+        guard state.families.isEmpty, let legacyMeta else { return nil }
+        let record = FamilyRecord(
+            nodeURLString: defaultNodeURL.absoluteString,
+            meta: legacyMeta,
+            memberSeed: try legacyStore.loadMemberSeed(),
+            deviceSeed: try legacyStore.loadDeviceSeed()
+        )
+        state.families = [record]
+        state.activeFamilyId = record.id
+        state.legacyFamilyId = record.id
+        try persisting.saveState(state)
+        return record
+    }
+
+    // MARK: Writing
+
+    private func persistLocked() throws {
+        try persisting.saveState(state)
+    }
+
+    /// Adds a family and (by default) makes it the one on
+    /// screen: a completed scan switches to the family it just
+    /// set up or joined.
+    @discardableResult
+    public func addFamily(_ record: FamilyRecord, makeActive: Bool = true) throws -> FamilyRecord {
+        lock.lock(); defer { lock.unlock() }
+        state.families.removeAll { $0.id == record.id }
+        state.families.append(record)
+        if makeActive { state.activeFamilyId = record.id }
+        try persistLocked()
+        return record
+    }
+
+    /// Replaces one family's record (meta/seeds/recovery as the
+    /// enrollment flow rewrites them).
+    public func updateFamily(_ record: FamilyRecord) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard let index = state.families.firstIndex(where: { $0.id == record.id }) else {
+            throw FamilyStoreError.unknownFamily(record.id)
+        }
+        state.families[index] = record
+        try persistLocked()
+        if state.legacyFamilyId == record.id, let legacyStore {
+            if let memberSeed = record.memberSeed {
+                try legacyStore.saveMemberSeed(memberSeed)
+            }
+            if let deviceSeed = record.deviceSeed {
+                try legacyStore.saveDeviceSeed(deviceSeed)
+            }
+            try legacyStore.saveMeta(record.meta)
+        }
+    }
+
+    /// Points the phone at another family already on it.
+    public func setActive(id: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard state.families.contains(where: { $0.id == id }) else {
+            throw FamilyStoreError.unknownFamily(id)
+        }
+        state.activeFamilyId = id
+        try persistLocked()
+    }
+
+    /// Forgets one family on this phone (its node-side
+    /// enrollment is untouched). When the active family goes,
+    /// the first remaining family becomes active.
+    public func removeFamily(id: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        let wasLegacy = state.legacyFamilyId == id
+        state.families.removeAll { $0.id == id }
+        if state.legacyFamilyId == id { state.legacyFamilyId = nil }
+        if state.activeFamilyId == id {
+            state.activeFamilyId = state.families.first?.id
+        }
+        try persistLocked()
+        if wasLegacy { try legacyStore?.resetEnrollment() }
+    }
+
+    // MARK: Per-family enrollment store
+
+    /// The `EnrollmentStoring` view of one family — the same
+    /// seam `EnrollmentManager` already uses, scoped so the
+    /// manager built over it can only see its own family.
+    public func store(for familyId: String) -> EnrollmentStoring {
+        FamilyRecordStore(familyStore: self, familyId: familyId)
+    }
+
+    fileprivate func loadMemberSeed(familyId: String) -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        return state.families.first { $0.id == familyId }?.memberSeed
+    }
+
+    fileprivate func loadDeviceSeed(familyId: String) -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        return state.families.first { $0.id == familyId }?.deviceSeed
+    }
+
+    fileprivate func loadMeta(familyId: String) -> EnrollmentMeta? {
+        lock.lock(); defer { lock.unlock() }
+        return state.families.first { $0.id == familyId }?.meta
+    }
+
+    fileprivate func saveMemberSeed(familyId: String, seed: Data) throws {
+        try mutateRecord(familyId: familyId) { $0.memberSeed = seed }
+    }
+
+    fileprivate func saveDeviceSeed(familyId: String, seed: Data) throws {
+        try mutateRecord(familyId: familyId) { $0.deviceSeed = seed }
+    }
+
+    fileprivate func saveMeta(familyId: String, meta: EnrollmentMeta) throws {
+        try mutateRecord(familyId: familyId) { $0.meta = meta }
+    }
+
+    fileprivate func resetRecord(familyId: String) throws {
+        lock.lock()
+        let wasLegacy = state.legacyFamilyId == familyId
+        state.families.removeAll { $0.id == familyId }
+        if state.legacyFamilyId == familyId { state.legacyFamilyId = nil }
+        if state.activeFamilyId == familyId {
+            state.activeFamilyId = state.families.first?.id
+        }
+        try persistLocked()
+        lock.unlock()
+        if wasLegacy { try legacyStore?.resetEnrollment() }
+    }
+
+    private func mutateRecord(
+        familyId: String, change: (inout FamilyRecord) -> Void
+    ) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard let index = state.families.firstIndex(where: { $0.id == familyId }) else {
+            throw FamilyStoreError.unknownFamily(familyId)
+        }
+        change(&state.families[index])
+        try persistLocked()
+        if state.legacyFamilyId == familyId, let legacyStore {
+            let record = state.families[index]
+            if let memberSeed = record.memberSeed {
+                try legacyStore.saveMemberSeed(memberSeed)
+            }
+            if let deviceSeed = record.deviceSeed {
+                try legacyStore.saveDeviceSeed(deviceSeed)
+            }
+            try legacyStore.saveMeta(record.meta)
+        }
+    }
+}
+
+/// `EnrollmentStoring` scoped to one `FamilyRecord`. Every
+/// save lands in the `FamilyStore` (and, for the migrated
+/// record, mirrors to the legacy accounts).
+public final class FamilyRecordStore: EnrollmentStoring {
+    private let familyStore: FamilyStore
+    public let familyId: String
+
+    public init(familyStore: FamilyStore, familyId: String) {
+        self.familyStore = familyStore
+        self.familyId = familyId
+    }
+
+    public func saveMemberSeed(_ seed: Data) throws {
+        try familyStore.saveMemberSeed(familyId: familyId, seed: seed)
+    }
+
+    public func loadMemberSeed() throws -> Data? {
+        familyStore.loadMemberSeed(familyId: familyId)
+    }
+
+    public func saveDeviceSeed(_ seed: Data) throws {
+        try familyStore.saveDeviceSeed(familyId: familyId, seed: seed)
+    }
+
+    public func loadDeviceSeed() throws -> Data? {
+        familyStore.loadDeviceSeed(familyId: familyId)
+    }
+
+    public func saveMeta(_ meta: EnrollmentMeta) throws {
+        try familyStore.saveMeta(familyId: familyId, meta: meta)
+    }
+
+    public func loadMeta() throws -> EnrollmentMeta? {
+        familyStore.loadMeta(familyId: familyId)
+    }
+
+    /// Forgetting this family's sign-in removes its record.
+    public func resetEnrollment() throws {
+        try familyStore.resetRecord(familyId: familyId)
+    }
+}

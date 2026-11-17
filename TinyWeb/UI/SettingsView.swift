@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// Settings feature (id `settings`): this phone and its family,
-/// plus joining or setting up another family by scanning a code.
-/// Same glass cards and plain words as the rest of the app.
-/// Nobody types a code: every code moves by camera.
+/// Settings feature (id `settings`): this phone and its
+/// families, plus joining or setting up another family by
+/// scanning a code. Same glass cards and plain words as the
+/// rest of the app. Nobody types a code: every code moves by
+/// camera. Tap a family to switch to it — People, Messages
+/// and Events always show the active family only.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var showEntryScanner = false
@@ -15,8 +17,14 @@ struct SettingsView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         ErrorBanner(model: model)
-                        yourFamilyCard
+                        yourFamiliesCard
+                        if model.isPending {
+                            PendingCard(model: model)
+                        }
                         joinOrSetUpCard
+                        if model.entryRoute != nil {
+                            NameCard(model: model)
+                        }
                         if model.showsRecoveryBackup {
                             RecoveryBackupCard(model: model)
                         }
@@ -37,13 +45,32 @@ struct SettingsView: View {
         }
     }
 
-    private var yourFamilyCard: some View {
+    private var yourFamiliesCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Your family").font(.title3).bold()
-                row("Family box", model.configuration.baseURL.absoluteString)
+                Text("Your families").font(.title3).bold()
+                ForEach(model.families) { family in
+                    Button {
+                        Task { await model.switchFamily(id: family.id) }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(family.meta.displayName)
+                                Text(family.nodeURLString)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if family.id == model.activeFamilyId {
+                                Label("Active", systemImage: "checkmark.circle.fill")
+                                    .font(.subheadline)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(family.id == model.activeFamilyId)
+                }
                 if let meta = model.meta {
-                    row("Your name", meta.displayName)
                     row("This phone", meta.deviceLabel)
                 }
                 if !model.users.isEmpty {
