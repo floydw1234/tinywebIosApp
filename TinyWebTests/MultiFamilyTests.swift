@@ -183,7 +183,7 @@ final class MultiFamilyTests: XCTestCase {
     // MARK: Add a second family via the Settings scan (join)
 
     @MainActor
-    func testSettingsScanJoinAddsPendingFamilyAndStaysInTabs() async throws {
+    func testSettingsScanJoinAddsPendingFamilyAndStaysInHouse() async throws {
         let legacyStore = InMemoryEnrollmentStore()
         _ = try seedLegacyEnrollment(store: legacyStore)
         let families = FamilyStore.inMemory(legacyStore: legacyStore)
@@ -196,7 +196,7 @@ final class MultiFamilyTests: XCTestCase {
             now: { 1_700_000_000 })
         let model = makeModel(familyStore: families, manager: manager, client: client)
         await model.bootstrap()
-        XCTAssertEqual(model.shellRoute, .tabs)
+        XCTAssertEqual(model.shellRoute, .house)
         model.selectedFeatureId = FeatureRegistry.settingsId
 
         model.displayNameDraft = "William"
@@ -212,7 +212,7 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertNotEqual(model.activeFamilyId, firstRecord.id)
         XCTAssertTrue(model.isPending)
         XCTAssertFalse(model.isEnrolled)
-        XCTAssertEqual(model.shellRoute, .tabs)
+        XCTAssertEqual(model.shellRoute, .house)
         XCTAssertEqual(model.selectedFeatureId, FeatureRegistry.settingsId)
         XCTAssertEqual(
             model.configuration.baseURL, URL(string: "https://node-b.test/api")!)
@@ -247,7 +247,7 @@ final class MultiFamilyTests: XCTestCase {
 
         XCTAssertEqual(model.families.count, 2)
         XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.shellRoute, .tabs)
+        XCTAssertEqual(model.shellRoute, .house)
         XCTAssertEqual(model.selectedFeatureId, FeatureRegistry.settingsId)
         XCTAssertEqual(
             model.configuration.baseURL, URL(string: "https://node-b.test/api")!)
@@ -344,7 +344,7 @@ final class MultiFamilyTests: XCTestCase {
 
         XCTAssertEqual(model.families.count, 1)
         XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.shellRoute, .tabs)
+        XCTAssertEqual(model.shellRoute, .house)
         XCTAssertFalse(model.showsEnrollmentGate)
     }
 

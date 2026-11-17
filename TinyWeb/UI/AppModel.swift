@@ -9,7 +9,7 @@ import UIKit
 public enum AppShellRoute: Equatable {
     case startGate
     case pendingGate
-    case tabs
+    case house
 }
 
 /// Programmatic navigation destinations inside the chat feature.
@@ -146,6 +146,19 @@ public final class AppModel: ObservableObject {
     @Published public var selectedGroupId: String?
     @Published public var chatPath: [ChatDestination] = []
 
+    // House
+    /// Last-entered bookkeeping for room badges (per family, on
+    /// this phone). Injectable for tests.
+    public let houseBadgeStore: HouseBadgeStore
+    /// Navigation path inside the House (rooms, groups).
+    @Published public var housePath: [HouseDestination] = []
+    /// Badge counts by room, recomputed from loaded data; a room
+    /// absent here (or at zero) shows no badge.
+    @Published public private(set) var houseBadges: [HouseRoomID: Int] = [:]
+    /// Recent messages (direct + group) used only to count what
+    /// is new in each room since it was last entered.
+    @Published public private(set) var houseRecentMessages: [Message] = []
+
     private var pollTask: Task<Void, Never>?
     /// Group-session file of the family that was active when
     /// this model was built; other families get siblings of it.
@@ -156,11 +169,13 @@ public final class AppModel: ObservableObject {
         enrollmentManager: EnrollmentManager,
         groupSessions: GroupSessionManager,
         configuration: TinyWebClientConfiguration,
-        familyStore: FamilyStore? = nil
+        familyStore: FamilyStore? = nil,
+        houseBadgeStore: HouseBadgeStore = HouseBadgeStore()
     ) {
         self.enrollmentManager = enrollmentManager
         self.groupSessions = groupSessions
         self.configuration = configuration
+        self.houseBadgeStore = houseBadgeStore
         self.groupStateBaseFile = groupSessions.stateFileURL
         let resolvedStore: FamilyStore
         if let familyStore {
@@ -257,23 +272,106 @@ public final class AppModel: ObservableObject {
     /// The shell route for the current enrollment state. The
     /// pre-enrollment gate appears only when this phone has
     /// zero families (or none enrolled and the active one is
-    /// not yet waiting): once any family is enrolled the tabs
+    /// not yet waiting): once any family is enrolled the House
     /// stay up, even while a newly added family waits for
     /// approval in Settings.
     public var shellRoute: AppShellRoute {
-        if isEnrolled { return .tabs }
-        if hasEnrolledFamily { return .tabs }
+        if isEnrolled { return .house }
+        if hasEnrolledFamily { return .house }
         if isPending { return .pendingGate }
         return .startGate
     }
     /// True while the full-screen gate (start or pending)
-    /// replaces the tab bar.
-    public var showsEnrollmentGate: Bool { shellRoute != .tabs }
+    /// replaces the House.
+    public var showsEnrollmentGate: Bool { shellRoute != .house }
 
     public static func shellRouteForEnrollment(isEnrolled: Bool, isPending: Bool) -> AppShellRoute {
-        if isEnrolled { return .tabs }
+        if isEnrolled { return .house }
         if isPending { return .pendingGate }
         return .startGate
+    }
+
+    // MARK: House
+
+    /// The family id badge bookkeeping is keyed by; nil before
+    /// any family exists on this phone.
+    public var houseFamilyId: String? { familyStore.activeFamilyId }
+
+    /// Bedrooms, bulletin and other groups derived from the
+    /// loaded family data.
+    public var houseLayout: HouseLayout {
+        HouseViewModel.layout(
+            users: users, groups: groups, conversations: conversations,
+            myPubkeyHex: myPubkeyHex)
+    }
+
+    /// Every room that can carry a badge for the active family.
+    public var allHouseRooms: [HouseRoomID] {
+        [.livingRoom, .kitchen, .frontDoor, .utilityRoom]
+            + users.map { HouseRoomID.bedroom($0.pubkey) }
+    }
+
+    public func badge(for room: HouseRoomID) -> Int {
+        houseBadges[room] ?? 0
+    }
+
+    /// Recomputes every room badge from loaded data. First run
+    /// for a family stamps each room's last-entered time with
+    /// now, so no badge avalanche appears on upgrade.
+    public func refreshHouseBadges(now: Date = Date()) {
+        guard let familyId = houseFamilyId else {
+            houseBadges = [:]
+            return
+        }
+        let rooms = allHouseRooms
+        houseBadgeStore.ensureInitialized(familyId: familyId, rooms: rooms, now: now)
+        var badges: [HouseRoomID: Int] = [:]
+        for door in houseLayout.bedrooms {
+            let since = houseBadgeStore.lastEntered(familyId: familyId, room: door.room)
+            badges[door.room] = HouseBadges.countNew(
+                timestamps: HouseBadges.directTimestamps(
+                    messages: houseRecentMessages,
+                    partnerPubkeyHex: door.pubkeyHex, myPubkeyHex: myPubkeyHex),
+                since: since)
+        }
+        let livingSince = houseBadgeStore.lastEntered(familyId: familyId, room: .livingRoom)
+        var livingTimestamps: [UInt64] = []
+        for group in groups {
+            livingTimestamps += HouseBadges.groupTimestamps(
+                messages: houseRecentMessages, groupId: group.group_id,
+                myPubkeyHex: myPubkeyHex)
+        }
+        badges[.livingRoom] = HouseBadges.countNew(timestamps: livingTimestamps, since: livingSince)
+        let kitchenSince = houseBadgeStore.lastEntered(familyId: familyId, room: .kitchen)
+        badges[.kitchen] = HouseBadges.countNew(events: events, since: kitchenSince)
+        badges[.frontDoor] = 0
+        badges[.utilityRoom] = 0
+        houseBadges = badges
+    }
+
+    /// Entering a room stamps its last-entered time with now and
+    /// recomputes badges, clearing that room's badge.
+    public func enterHouseRoom(_ room: HouseRoomID, at date: Date = Date()) {
+        guard let familyId = houseFamilyId else { return }
+        houseBadgeStore.markEntered(familyId: familyId, room: room, at: date)
+        refreshHouseBadges(now: date)
+    }
+
+    /// Loads recent messages for badge counting (the threads
+    /// themselves still load on entry, as before).
+    public func loadHouseRecentMessages() async {
+        guard let client = signedClient, let me = myPubkeyHex else { return }
+        do {
+            houseRecentMessages = try await client.getRecentMessages(
+                userPubkeyHex: me, limit: 100)
+            refreshHouseBadges()
+        } catch {
+            // Badges are derived from this list; the threads
+            // themselves surface their own errors on entry, so a
+            // failed badge fetch is a warning, not an error.
+            warningMessage = "Could not load new-message counts (\(Self.describe(error)))."
+            refreshHouseBadges()
+        }
     }
 
     public var pairingCode: String? { meta?.code }
@@ -427,6 +525,7 @@ public final class AppModel: ObservableObject {
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
         chatPath = []
+        housePath = []; houseBadges = [:]; houseRecentMessages = []
         pendingJoiner = nil; joinCodeDraft = ""; joinApprovalStatus = nil
         knownPendingJoiners = []
         inviteQRString = nil
@@ -587,7 +686,7 @@ public final class AppModel: ObservableObject {
     /// Continue from the recovery-card step. A no-op until the
     /// founder confirms they saved the card; afterwards the
     /// secret is dropped and the enrolled state takes over
-    /// (signed client + refresh, tabs per the visibility rules).
+    /// (signed client + refresh, then the House).
     public func continueFromRecoveryBackup() async {
         guard canContinueFromRecoveryBackup else { return }
         recoverySecretHex = nil
@@ -1021,6 +1120,7 @@ public final class AppModel: ObservableObject {
         users = []; conversations = []; groups = []; events = []
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
+        housePath = []; houseBadges = [:]; houseRecentMessages = []
         joinCodeDraft = ""; pendingJoiner = nil; joinApprovalStatus = nil
         entryRoute = nil; scanMessage = nil; inviteQRString = nil
         familyConfig = .unrestricted; configWarning = nil
@@ -1046,6 +1146,8 @@ public final class AppModel: ObservableObject {
         await loadConversations()
         await loadGroups()
         await loadEvents()
+        await loadHouseRecentMessages()
+        refreshHouseBadges()
     }
 
     /// Failure sets a warning and falls back to unrestricted —
@@ -1098,7 +1200,7 @@ public final class AppModel: ObservableObject {
 
     public func selectPerson(_ user: NodeUser) async {
         selectedPartnerHex = user.pubkey
-        selectedFeatureId = FeatureRegistry.chatId
+        housePath = [.bedroom(user.pubkey)]
         chatPath = [.direct(user.pubkey)]
         await loadDirectThread(partnerHex: user.pubkey)
     }

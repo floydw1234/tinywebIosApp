@@ -95,7 +95,7 @@ final class SettingsTests: XCTestCase {
         let ids = model.visibleFeatures.map(\.id)
         XCTAssertEqual(ids, ["people", "chat", "events", "settings"])
         XCTAssertFalse(ids.contains(FeatureRegistry.joinId))
-        XCTAssertEqual(model.shellRoute, .tabs)
+        XCTAssertEqual(model.shellRoute, .house)
     }
 
     func testSettingsTabIsEnrolledOnlyAndIgnoresFamilyConfig() {

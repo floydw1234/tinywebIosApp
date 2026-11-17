@@ -276,7 +276,7 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(ids.contains(FeatureRegistry.eventsId))
         XCTAssertTrue(ids.contains(FeatureRegistry.settingsId))
         XCTAssertFalse(ids.contains(FeatureRegistry.joinId))
-        XCTAssertEqual(model.shellRoute, .tabs)
+        XCTAssertEqual(model.shellRoute, .house)
         XCTAssertFalse(model.showsEnrollmentGate)
     }
 
@@ -297,7 +297,7 @@ final class SetupTests: XCTestCase {
         let pendingRoute = AppModel.shellRouteForEnrollment(isEnrolled: false, isPending: true)
         XCTAssertEqual(pendingRoute, .pendingGate)
         let enrolledRoute = AppModel.shellRouteForEnrollment(isEnrolled: true, isPending: true)
-        XCTAssertEqual(enrolledRoute, .tabs)
+        XCTAssertEqual(enrolledRoute, .house)
         let startRoute = AppModel.shellRouteForEnrollment(isEnrolled: false, isPending: false)
         XCTAssertEqual(startRoute, .startGate)
     }
