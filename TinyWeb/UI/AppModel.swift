@@ -388,15 +388,15 @@ public final class AppModel: ObservableObject {
             guard let loadedMeta = try enrollmentManager.meta() else { return }
             currentMeta = loadedMeta
         } catch { return }
-        let memberSeed: Data?
-        let deviceSeed: Data?
+        let seeds: (member: Data?, device: Data?)
         do {
-            memberSeed = try enrollmentManager.memberKeyPair()?.seed
-            deviceSeed = try enrollmentManager.deviceKeyPair()?.seed
+            seeds = (member: try enrollmentManager.memberKeyPair()?.seed,
+                     device: try enrollmentManager.deviceKeyPair()?.seed)
         } catch {
-            memberSeed = nil
-            deviceSeed = nil
+            seeds = (member: nil, device: nil)
         }
+        let memberSeed = seeds.member
+        let deviceSeed = seeds.device
         if var record = familyStore.activeRecord {
             // Never let a manager scoped to another family
             // overwrite this record.
