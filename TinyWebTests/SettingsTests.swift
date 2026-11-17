@@ -234,7 +234,7 @@ final class SettingsTests: XCTestCase {
         await model.submitScannedEntry()
 
         // The new family was added with its own fresh keys and
-        // is now active; the recovery card is this family's.
+        // is now active.
         XCTAssertNil(model.entryRoute)
         XCTAssertEqual(model.families.count, 2)
         XCTAssertTrue(model.isEnrolled)
@@ -244,9 +244,6 @@ final class SettingsTests: XCTestCase {
             URL(string: "https://other.example/api")!)
         XCTAssertNotEqual(model.activeFamilyId, firstFamilyId)
         XCTAssertNotEqual(model.meta?.memberPubkey, firstMeta?.memberPubkey)
-        XCTAssertTrue(model.showsRecoveryBackup)
-        let recoverySecret = model.recoverySecretHex
-        XCTAssertNotNil(recoverySecret)
         // The first family is still held, exactly as it was.
         let firstAfter = model.families.first { $0.id == firstFamilyId }
         XCTAssertEqual(firstAfter, firstRecord)

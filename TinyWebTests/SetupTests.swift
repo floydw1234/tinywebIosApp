@@ -3,8 +3,8 @@ import XCTest
 
 /// First-run "Set up a new family" tests: /setup/status gating,
 /// the founder payload, identity persistence through the same
-/// store enrollment uses, the one-time recovery-card step, and
-/// the 409 path. All node calls go through a stub transport.
+/// store enrollment uses, and the 409 path. There is no
+/// recovery-card step: setup completes at enrollment. All node calls go through a stub transport.
 final class SetupTests: XCTestCase {
 
     override func setUp() {
@@ -176,14 +176,11 @@ final class SetupTests: XCTestCase {
             publicKey: TinyWebHex.decode(memberHex)
         ))
 
-        // The recovery secret is the seed of the posted recovery
-        // keypair (and of no other keypair).
-        let recoverySeed = try TinyWebHex.decode(outcome.recoverySecretHex)
-        XCTAssertEqual(recoverySeed.count, 32)
-        XCTAssertEqual(outcome.recoveryPubkeyHex, recoveryHex)
-        XCTAssertEqual(
-            try SodiumKit.signKeyPair(seed: recoverySeed).publicKey.twHex, recoveryHex
-        )
+        // The request still carries a recovery_pubkey (the
+        // server's current contract — one of the six fields
+        // checked above), but the outcome holds no recovery
+        // secret: there is no recovery card, and nothing about
+        // recovery is returned, shown or stored.
 
         // Success persists exactly like a completed enrollment:
         // seeds + enrolled meta in the same store, readable back
@@ -245,19 +242,10 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(model.visibleFeatures.map(\.id).contains(FeatureRegistry.chatId))
         XCTAssertTrue(model.visibleFeatures.map(\.id).contains(FeatureRegistry.eventsId))
 
-        // The backup-card step is shown once, carrying only the
-        // recovery secret (member/device secrets never appear).
-        XCTAssertTrue(model.showsRecoveryBackup)
-        let recoverySecretHex = try XCTUnwrap(model.recoverySecretHex)
-        XCTAssertEqual(recoverySecretHex.count, 64)
-        XCTAssertEqual(try TinyWebHex.decode(recoverySecretHex).count, 32)
-
-        // Continue is gated on the saved-it confirmation.
-        XCTAssertFalse(model.canContinueFromRecoveryBackup)
-        await model.continueFromRecoveryBackup()
-        XCTAssertTrue(model.showsRecoveryBackup)
-        model.recoverySaveConfirmed = true
-        XCTAssertTrue(model.canContinueFromRecoveryBackup)
+        // There is no backup-card step: setup is complete the
+        // moment the founder is enrolled, and the shell goes
+        // straight to the House.
+        XCTAssertEqual(model.shellRoute, .house)
     }
 
     // MARK: Shell: gate before enrollment, tabs after
@@ -322,7 +310,6 @@ final class SetupTests: XCTestCase {
 
         XCTAssertEqual(model.errorMessage, "Household already set up")
         XCTAssertFalse(model.isEnrolled)
-        XCTAssertFalse(model.showsRecoveryBackup)
         // Back on the existing join flow, with nothing stored.
         XCTAssertFalse(model.isFreshHousehold)
         XCTAssertNil(try store.loadMeta())

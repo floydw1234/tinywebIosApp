@@ -4,9 +4,7 @@ import Foundation
 /// bookkeeping, and this phone's keys *in that family*. Each
 /// family gets its own fresh member/device keys when it is set
 /// up or joined — certificates are per-household, so one
-/// family's keys never sign for another. The recovery secret
-/// (founder only) is kept with its record so the recovery card
-/// belongs to exactly one family; joined families have none.
+/// family's keys never sign for another.
 public struct FamilyRecord: Codable, Equatable, Identifiable {
     public var id: String
     /// The family box base URL, exactly as the scanned code
@@ -17,23 +15,19 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
     public var memberSeed: Data?
     /// This phone's device seed in this family (32 bytes).
     public var deviceSeed: Data?
-    /// Recovery seed hex for a family this phone founded.
-    public var recoverySecretHex: String?
 
     public init(
         id: String = UUID().uuidString,
         nodeURLString: String,
         meta: EnrollmentMeta,
         memberSeed: Data? = nil,
-        deviceSeed: Data? = nil,
-        recoverySecretHex: String? = nil
+        deviceSeed: Data? = nil
     ) {
         self.id = id
         self.nodeURLString = nodeURLString
         self.meta = meta
         self.memberSeed = memberSeed
         self.deviceSeed = deviceSeed
-        self.recoverySecretHex = recoverySecretHex
     }
 
     public var nodeURL: URL {
@@ -242,7 +236,7 @@ public final class FamilyStore {
         return record
     }
 
-    /// Replaces one family's record (meta/seeds/recovery as the
+    /// Replaces one family's record (meta/seeds as the
     /// enrollment flow rewrites them).
     public func updateFamily(_ record: FamilyRecord) throws {
         lock.lock(); defer { lock.unlock() }

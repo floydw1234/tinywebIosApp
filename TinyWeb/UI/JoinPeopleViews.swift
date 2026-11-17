@@ -27,9 +27,7 @@ struct EnrollmentGateView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         ErrorBanner(model: model)
-                        if model.showsRecoveryBackup {
-                            RecoveryBackupCard(model: model)
-                        } else if model.isPending {
+                        if model.isPending {
                             PendingCard(model: model)
                         } else if model.entryRoute != nil {
                             NameCard(model: model)
@@ -117,33 +115,6 @@ struct NameCard: View {
         switch model.entryRoute {
         case .setup: return "Set up my family"
         case nil: return "Continue"
-        }
-    }
-}
-
-struct RecoveryBackupCard: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Your family's recovery card").font(.title3).bold()
-                Text("Save or print this recovery card and keep it somewhere safe. It is the only way back into your family if this phone is lost.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                if let recoverySecretHex = model.recoverySecretHex {
-                    Text(AppModel.groupedRecoverySecret(recoverySecretHex))
-                        .font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled)
-                }
-                Toggle("I've saved it", isOn: $model.recoverySaveConfirmed)
-                Button {
-                    Task { await model.continueFromRecoveryBackup() }
-                } label: {
-                    Text("Continue").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(!model.canContinueFromRecoveryBackup)
-            }
         }
     }
 }
@@ -373,9 +344,6 @@ struct PeopleView: View {
                     ErrorBanner(model: model).padding(.top, 8)
                     ScrollView {
                         VStack(spacing: 16) {
-                            if model.showsRecoveryBackup {
-                                RecoveryBackupCard(model: model)
-                            }
                             EnrollmentStatusCard(model: model)
                             ApproveJoinCard(model: model, onScan: { showJoinerScanner = true })
                             peopleCard

@@ -89,10 +89,6 @@ public final class AppModel: ObservableObject {
     /// Last `GET /setup/status` answer; nil until fetched (or after
     /// a failed fetch, which falls back to the join flow).
     @Published public private(set) var setupStatus: SetupStatus?
-    /// Recovery-card secret (recovery seed hex) awaiting the
-    /// founder's saved-it confirmation; shown exactly once.
-    @Published public private(set) var recoverySecretHex: String?
-    @Published public var recoverySaveConfirmed: Bool = false
 
     // First-scan entry (no codes typed anywhere)
     /// Where the code the person just scanned leads, if anywhere.
@@ -262,12 +258,6 @@ public final class AppModel: ObservableObject {
     /// The node has no household yet: "Set up a new family" is
     /// the primary action on Join.
     public var isFreshHousehold: Bool { setupStatus?.fresh == true }
-    /// The one-time recovery-card step is on screen.
-    public var showsRecoveryBackup: Bool { recoverySecretHex != nil }
-    /// Continue stays disabled until "I've saved it" is tapped.
-    public var canContinueFromRecoveryBackup: Bool {
-        showsRecoveryBackup && recoverySaveConfirmed
-    }
     /// The shell route for the current enrollment state. The
     /// pre-enrollment gate appears only when this phone has
     /// zero families (or none enrolled and the active one is
@@ -477,7 +467,7 @@ public final class AppModel: ObservableObject {
     /// creates record #1 at the current box. Scoped managers
     /// already write through to the store; this keeps the
     /// registry exact for managers built over the legacy store.
-    private func syncActiveRecordFromManager(recoverySecretHex newRecovery: String? = nil) {
+    private func syncActiveRecordFromManager() {
         let currentMeta: EnrollmentMeta
         do {
             guard let loadedMeta = try enrollmentManager.meta() else { return }
@@ -500,15 +490,13 @@ public final class AppModel: ObservableObject {
             record.meta = currentMeta
             if let memberSeed { record.memberSeed = memberSeed }
             if let deviceSeed { record.deviceSeed = deviceSeed }
-            if let newRecovery { record.recoverySecretHex = newRecovery }
             try? familyStore.updateFamily(record)
         } else {
             let record = FamilyRecord(
                 nodeURLString: configuration.baseURL.absoluteString,
                 meta: currentMeta,
                 memberSeed: memberSeed,
-                deviceSeed: deviceSeed,
-                recoverySecretHex: newRecovery
+                deviceSeed: deviceSeed
             )
             try? familyStore.addFamily(record)
         }
@@ -542,8 +530,6 @@ public final class AppModel: ObservableObject {
         stopJoinerPresence()
         stopNearbyPresenceScan()
         clearPerFamilyUIState()
-        recoverySecretHex = nil
-        recoverySaveConfirmed = false
         signedClient = nil
         let newManager = enrollmentManager.managerForFamily(
             store: familyStore.store(for: record.id),
@@ -603,7 +589,7 @@ public final class AppModel: ObservableObject {
     /// leaves `setupStatus` nil, so Join falls back to the
     /// existing pairing-code flow.
     public func loadSetupStatus() async {
-        guard !isEnrolled, !showsRecoveryBackup else { return }
+        guard !isEnrolled else { return }
         do {
             setupStatus = try await enrollmentManager.setupStatus()
         } catch {
@@ -634,25 +620,13 @@ public final class AppModel: ObservableObject {
         sanitizedDeviceLabel(UIDevice.current.name)
     }
 
-    /// Groups a long hex secret into chunks of four so it is easier
-    /// to write down or print. Display only; the secret is unchanged.
-    static func groupedRecoverySecret(_ hex: String) -> String {
-        var parts: [String] = []
-        var i = hex.startIndex
-        while i < hex.endIndex {
-            let j = hex.index(i, offsetBy: 4, limitedBy: hex.endIndex) ?? hex.endIndex
-            parts.append(String(hex[i..<j]))
-            i = j
-        }
-        return parts.joined(separator: " ")
-    }
-
     /// Submits the "Set up a new family" form. On success the
     /// identity is already persisted as enrolled (see
-    /// `EnrollmentManager.setupFounder`); the recovery-card step
-    /// is shown once before the normal enrolled state takes over.
-    /// On failure (e.g. the 409 for an already-set-up household)
-    /// the error is surfaced and Join returns to the join flow.
+    /// `EnrollmentManager.setupFounder`) and setup is complete:
+    /// the enrolled state takes over at once and the House opens,
+    /// with no further step. On failure (e.g. the 409 for an
+    /// already-set-up household) the error is surfaced and Join
+    /// returns to the join flow.
     public func submitFounderSetup() async {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -663,31 +637,13 @@ public final class AppModel: ObservableObject {
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
             )
             meta = outcome.meta
-            syncActiveRecordFromManager(
-                recoverySecretHex: outcome.recoverySecretHex)
-            recoverySecretHex = outcome.recoverySecretHex
-            recoverySaveConfirmed = false
-            statusText = "Family created — save your recovery card."
+            syncActiveRecordFromManager()
+            statusText = "Enrolled."
             buildSignedClient()
         } catch {
-            recoverySecretHex = nil
-            recoverySaveConfirmed = false
             setupStatus = nil
             surface(error)
         }
-    }
-
-    /// Continue from the recovery-card step. A no-op until the
-    /// founder confirms they saved the card; afterwards the
-    /// secret is dropped and the enrolled state takes over
-    /// (signed client + refresh, then the House).
-    public func continueFromRecoveryBackup() async {
-        guard canContinueFromRecoveryBackup else { return }
-        recoverySecretHex = nil
-        recoverySaveConfirmed = false
-        statusText = "Enrolled."
-        buildSignedClient()
-        await refreshAll()
     }
 
     // MARK: First-scan entry
@@ -728,8 +684,7 @@ public final class AppModel: ObservableObject {
     /// Builds one `FamilyRecord` from a finished temp-store
     /// flow (fresh keys for the new family, read back whole).
     private func newFamilyRecord(
-        nodeURL: URL, tempStore: InMemoryEnrollmentStore,
-        recoverySecretHex: String?
+        nodeURL: URL, tempStore: InMemoryEnrollmentStore
     ) throws -> FamilyRecord {
         guard let newMeta = try tempStore.loadMeta() else {
             throw EnrollmentError.noIdentity
@@ -738,8 +693,7 @@ public final class AppModel: ObservableObject {
             nodeURLString: nodeURL.absoluteString,
             meta: newMeta,
             memberSeed: try tempStore.loadMemberSeed(),
-            deviceSeed: try tempStore.loadDeviceSeed(),
-            recoverySecretHex: recoverySecretHex
+            deviceSeed: try tempStore.loadDeviceSeed()
         )
     }
 
@@ -749,9 +703,9 @@ public final class AppModel: ObservableObject {
     /// runs on a throwaway store with the new family's own fresh
     /// keys, so a failure (a 409) stores nothing and leaves
     /// every existing family untouched. On success the new
-    /// record is added and switched to, landing on its recovery
-    /// card — in Settings when the phone already holds a family,
-    /// never leaving that context. Joining an existing family is
+    /// record is added and switched to, landing in its House —
+    /// in Settings when the phone already holds a family, never
+    /// leaving that context. Joining an existing family is
     /// not a scanned-entry flow: it happens in person.
     public func submitScannedEntry() async {
         guard let route = entryRoute else { return }
@@ -765,21 +719,15 @@ public final class AppModel: ObservableObject {
             let tempManager = enrollmentManager.managerForFamily(
                 store: tempStore, nodeURL: nodeURL)
             do {
-                let outcome = try await tempManager.setupFounder(
+                _ = try await tempManager.setupFounder(
                     displayName: name, deviceLabel: label
                 )
                 let record = try newFamilyRecord(
-                    nodeURL: nodeURL, tempStore: tempStore,
-                    recoverySecretHex: outcome.recoverySecretHex)
+                    nodeURL: nodeURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
                 entryRoute = nil
                 await switchFamily(id: record.id)
-                recoverySecretHex = outcome.recoverySecretHex
-                recoverySaveConfirmed = false
-                statusText = "Family created — save your recovery card."
             } catch {
-                recoverySecretHex = nil
-                recoverySaveConfirmed = false
                 surface(error)
             }
         }
@@ -1046,8 +994,6 @@ public final class AppModel: ObservableObject {
         signedClient = nil
         meta = nil
         setupStatus = nil
-        recoverySecretHex = nil
-        recoverySaveConfirmed = false
         users = []; conversations = []; groups = []; events = []
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil

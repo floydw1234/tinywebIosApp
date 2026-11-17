@@ -410,9 +410,6 @@ struct FrontDoorView: View {
                     if model.isPending {
                         PendingCard(model: model)
                     }
-                    if model.showsRecoveryBackup {
-                        RecoveryBackupCard(model: model)
-                    }
                 }
                 .padding()
             }
@@ -487,7 +484,7 @@ struct FrontDoorView: View {
 }
 
 /// Utility room: the existing Settings content (your family info,
-/// box address, member count, join or set up, recovery backup,
+/// box address, member count, join or set up,
 /// family switching).
 struct UtilityRoomView: View {
     @ObservedObject var model: AppModel

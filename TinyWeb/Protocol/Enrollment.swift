@@ -173,19 +173,15 @@ public struct PendingJoiner: Equatable {
     }
 }
 
-/// Result of a successful founder setup. `recoverySecretHex` is
-/// the recovery keypair's seed as hex — the text of the family's
-/// recovery card. It is shown to the founder once and never
-/// stored; the member/device seeds are in the store as usual.
+/// Result of a successful founder setup: the enrolled meta.
+/// There is no recovery card and no recovery secret to save —
+/// recovery is only via the other parent, in person. The
+/// member/device seeds are in the store as usual.
 public struct FounderSetupOutcome: Equatable {
     public var meta: EnrollmentMeta
-    public var recoveryPubkeyHex: String
-    public var recoverySecretHex: String
 
-    public init(meta: EnrollmentMeta, recoveryPubkeyHex: String, recoverySecretHex: String) {
+    public init(meta: EnrollmentMeta) {
         self.meta = meta
-        self.recoveryPubkeyHex = recoveryPubkeyHex
-        self.recoverySecretHex = recoverySecretHex
     }
 }
 
@@ -330,9 +326,13 @@ public final class EnrollmentManager {
     }
 
     /// Creates the household as founder/parent (`POST
-    /// /setup/founder`): generates member, device AND recovery
-    /// keypairs, builds the device certificate exactly as
-    /// enrollment does, and posts all six contract fields.
+    /// /setup/founder`): generates member and device keypairs,
+    /// builds the device certificate exactly as enrollment does,
+    /// and posts all six contract fields. The server still
+    /// requires `recovery_pubkey` in that contract, so an
+    /// ephemeral recovery keypair is generated for the request
+    /// only; its seed is discarded at once — never stored,
+    /// returned or shown, and there is no recovery card.
     ///
     /// Nothing is stored until the node accepts: on any failure
     /// (including the 409 for an already-set-up household) the
@@ -340,12 +340,11 @@ public final class EnrollmentManager {
     /// persisted exactly as a completed enrollment persists it —
     /// member + device seeds and a meta in phase `enrolled` — so
     /// `identity()`, `signedClient(configuration:)` and the
-    /// feature-visibility rules work with no special-casing. The
-    /// recovery seed is returned (never stored) for the one-time
-    /// recovery-card step.
+    /// feature-visibility rules work with no special-casing.
     public func setupFounder(displayName: String, deviceLabel: String) async throws -> FounderSetupOutcome {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
+        // Ephemeral, for the server's current contract only.
         let recovery = try SodiumKit.generateSignKeyPair()
         let identity = TinyWebIdentity(member: member, device: device)
         let cert = try makeDeviceCertificate(
@@ -370,11 +369,7 @@ public final class EnrollmentManager {
             enrolledAt: nowProvider()
         )
         try store.saveMeta(meta)
-        return FounderSetupOutcome(
-            meta: meta,
-            recoveryPubkeyHex: recovery.publicKey.twHex,
-            recoverySecretHex: recovery.seed.twHex
-        )
+        return FounderSetupOutcome(meta: meta)
     }
 
     /// POST /enroll/begin with the member-signed device cert

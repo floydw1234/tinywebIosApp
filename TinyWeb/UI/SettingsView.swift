@@ -35,9 +35,6 @@ struct SettingsView: View {
                         if model.entryRoute != nil {
                             NameCard(model: model)
                         }
-                        if model.showsRecoveryBackup {
-                            RecoveryBackupCard(model: model)
-                        }
                     }
                     .padding()
                 }
