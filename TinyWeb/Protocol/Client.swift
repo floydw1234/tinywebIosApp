@@ -185,6 +185,19 @@ public struct EnrollPendingResult: Codable, Equatable {
     }
 }
 
+/// Success reply from `POST /enroll/presence-challenge`: the
+/// 32-byte challenge nonce (hex) the parent passes to the joining
+/// device over Bluetooth, plus its 2-minute expiry.
+public struct EnrollPresenceChallengeResult: Codable, Equatable {
+    public var nonce: String // hex, 32 bytes
+    public var expires_at: UInt64
+
+    public init(nonce: String, expires_at: UInt64) {
+        self.nonce = nonce
+        self.expires_at = expires_at
+    }
+}
+
 /// Success reply from `POST /enroll/invite`: a single-use join
 /// code a parent shows as a QR code, plus its expiry.
 public struct EnrollInviteResult: Codable, Equatable {
@@ -620,25 +633,45 @@ public extension TinyWebClient {
         ))
     }
 
+    /// POST /enroll/presence-challenge (signed; parents only).
+    /// Mints the single live Bluetooth presence challenge for a
+    /// pending enrollment named by its pairing code. A new mint
+    /// replaces any earlier challenge for that enrollment.
+    func enrollPresenceChallenge(code: String) async throws -> EnrollPresenceChallengeResult {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/enroll/presence-challenge",
+            body: jsonBody(["code": code]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     /// POST /enroll/approve (unsigned; authorization is the
     /// approval signature in the body). Parent path: the
     /// approver device key signed the enrollment approval digest.
+    /// With `presenceNonceHex` + `presenceSignatureHex` the node
+    /// also verifies the joiner device's Bluetooth presence proof
+    /// before approving; without them approval is unchanged.
     func enrollApprove(
         code: String,
         timestamp: UInt64,
         signatureHex: String,
         approverMemberPubkeyHex: String,
-        approverDevicePubkeyHex: String
+        approverDevicePubkeyHex: String,
+        presenceNonceHex: String? = nil,
+        presenceSignatureHex: String? = nil
     ) async throws -> EnrollApproveResult {
-        try await performJSON(makeRequest(
+        var fields: [String: Any] = [
+            "code": code,
+            "timestamp": NSNumber(value: timestamp),
+            "signature": signatureHex,
+            "approver_member_pubkey": approverMemberPubkeyHex,
+            "approver_device_pubkey": approverDevicePubkeyHex,
+        ]
+        if let presenceNonceHex { fields["presence_nonce"] = presenceNonceHex }
+        if let presenceSignatureHex { fields["presence_signature"] = presenceSignatureHex }
+        return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/approve",
-            body: jsonBody([
-                "code": code,
-                "timestamp": NSNumber(value: timestamp),
-                "signature": signatureHex,
-                "approver_member_pubkey": approverMemberPubkeyHex,
-                "approver_device_pubkey": approverDevicePubkeyHex,
-            ]),
+            body: jsonBody(fields),
             contentType: "application/json", signed: false
         ))
     }

@@ -160,6 +160,16 @@ struct PendingCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Waiting to join").font(.title3).bold()
+                Text("Waiting for a parent nearby to approve you — keep this screen open.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let bluetoothMessage = model.presenceAdvertiser.bluetoothState.joinerMessage {
+                    Text(bluetoothMessage)
+                        .font(.subheadline).foregroundStyle(.red)
+                }
+                if let advertiserError = model.presenceAdvertiser.lastError {
+                    Text(advertiserError)
+                        .font(.subheadline).foregroundStyle(.red)
+                }
                 if let joinText = model.joinPayloadString {
                     JoinQRCodeView(text: joinText, size: 240)
                         .frame(maxWidth: .infinity)
@@ -184,6 +194,8 @@ struct PendingCard: View {
                 .buttonStyle(.glass)
             }
         }
+        .onAppear { model.startJoinerPresence() }
+        .onDisappear { model.stopJoinerPresence() }
     }
 }
 
@@ -223,7 +235,46 @@ struct ApproveJoinCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Join requests").font(.title3).bold()
-                Text("When someone wants to join, ask them to show the code on their phone, then scan it here to check who they are before you let them in.")
+                Text("When someone nearby wants to join, tap their name here to let them in. Their phone needs to stay on its waiting screen.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let bluetoothMessage = model.presenceScanner.bluetoothState.parentMessage {
+                    Text(bluetoothMessage)
+                        .font(.subheadline).foregroundStyle(.red)
+                }
+                if model.nearbyJoiners.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Looking for people nearby…")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(model.nearbyJoiners) { nearby in
+                        Button {
+                            Task { await model.approveNearbyJoin(nearby) }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(nearby.displayName)
+                                        .foregroundStyle(nearby.band.isWeak ? .secondary : .primary)
+                                    Text(nearby.band.label)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if model.isPresenceApproving {
+                                    ProgressView()
+                                } else {
+                                    Text("Let them in")
+                                        .font(.subheadline)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
+                        .disabled(model.isPresenceApproving || model.isApprovingJoin)
+                    }
+                }
+                Text("or scan their code")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button {
                     onScan()
@@ -260,6 +311,8 @@ struct ApproveJoinCard: View {
                 }
             }
         }
+        .onAppear { model.startNearbyPresenceScan() }
+        .onDisappear { model.stopNearbyPresenceScan() }
     }
 }
 

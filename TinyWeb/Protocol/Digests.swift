@@ -10,6 +10,8 @@ public enum DigestError: Error, Equatable {
     case invalidMemberPubkeyLength
     case invalidDevicePubkeyLength
     case invalidCertHashLength
+    case invalidNonceLength
+    case invalidEnrollmentIdLength
 }
 
 public enum Digests {
@@ -183,6 +185,33 @@ public enum Digests {
             devicePubkey,
             certHash,
             u64le(timestamp),
+        ]))
+    }
+
+    // MARK: - TWPRESENCE (Bluetooth presence proof, SETUP_API.md)
+
+    /// SHA256("TWPRESENCE\0" || nonce_bytes || enrollment_id_bytes
+    /// || parent_device_pubkey_bytes). `nonce_bytes` is the raw
+    /// 32-byte challenge nonce; `enrollmentId` is the enrollment's
+    /// canonical id — the 32-byte `code_hash`, SHA256 of the
+    /// normalized (trimmed, lowercased) pairing-code ASCII bytes
+    /// (see `Presence.enrollmentId(forPairingCode:)`); the parent
+    /// key is the approving parent's 32-byte device public key.
+    /// The JOINER device key signs this digest. Byte-identical to
+    /// Rust `identity::presence_digest`.
+    public static func presenceDigest(
+        nonce: Data,
+        enrollmentId: Data,
+        parentDevicePubkey: Data
+    ) throws -> Data {
+        guard nonce.count == 32 else { throw DigestError.invalidNonceLength }
+        guard enrollmentId.count == 32 else { throw DigestError.invalidEnrollmentIdLength }
+        guard parentDevicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        return sha256(concat([
+            Data("TWPRESENCE\0".utf8),
+            nonce,
+            enrollmentId,
+            parentDevicePubkey,
         ]))
     }
 

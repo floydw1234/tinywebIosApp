@@ -500,11 +500,66 @@ public final class EnrollmentManager {
         return try await client.withIdentity(approver).enrollInvite()
     }
 
+    /// Mints the Bluetooth presence challenge for a pending
+    /// enrollment, signed as this enrolled parent. The nonce
+    /// comes back exactly once and lives 2 minutes; minting
+    /// again replaces it.
+    public func presenceChallenge(code: String) async throws -> EnrollPresenceChallengeResult {
+        let approver: TinyWebIdentity
+        do {
+            approver = try identity()
+        } catch is EnrollmentError {
+            throw ApproveJoinError.notEnrolled
+        }
+        return try await client.withIdentity(approver).enrollPresenceChallenge(code: code)
+    }
+
+    // MARK: Joiner-side presence proof
+
+    /// What this joining phone advertises while it waits: the
+    /// service-data a parent matches against this enrollment.
+    public func presenceServiceData() throws -> Data {
+        guard let meta = try store.loadMeta(), let code = meta.code else {
+            throw EnrollmentError.noPendingPairing
+        }
+        return Presence.serviceData(forPairingCode: code)
+    }
+
+    /// The display name this joining phone serves over Bluetooth.
+    public func presenceDisplayName() throws -> String {
+        guard let meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
+        return meta.displayName
+    }
+
+    /// Signs the presence transcript with OUR device key: the
+    /// answer to a parent's CHALLENGE write. The transcript is
+    /// SHA256("TWPRESENCE\0" || nonce || enrollment_id ||
+    /// parent_device_pubkey), where enrollment_id is this
+    /// pairing's code_hash (see `Presence.enrollmentId`).
+    public func signPresenceProof(nonce: Data, parentDevicePubkey: Data) throws -> Data {
+        guard let meta = try store.loadMeta(), let code = meta.code else {
+            throw EnrollmentError.noPendingPairing
+        }
+        let joiner = try identity()
+        let digest = try Digests.presenceDigest(
+            nonce: nonce,
+            enrollmentId: Presence.enrollmentId(forPairingCode: code),
+            parentDevicePubkey: parentDevicePubkey
+        )
+        return try SodiumKit.signDetached(message: digest, secretKey: joiner.device.secretKey)
+    }
+
     /// Approves a looked-up join: signs the approval digest over
     /// the joiner's keys and certificate hash with OUR device key
-    /// and posts it. Node errors surface unchanged.
+    /// and posts it. With a presence nonce + the joiner's
+    /// Bluetooth signature the node also checks the two phones
+    /// were together. Node errors surface unchanged.
     @discardableResult
-    public func approvePendingJoin(_ pending: PendingJoiner) async throws -> EnrollApproveResult {
+    public func approvePendingJoin(
+        _ pending: PendingJoiner,
+        presenceNonceHex: String? = nil,
+        presenceSignatureHex: String? = nil
+    ) async throws -> EnrollApproveResult {
         let approver: TinyWebIdentity
         do {
             approver = try identity()
@@ -527,7 +582,9 @@ public final class EnrollmentManager {
             timestamp: timestamp,
             signatureHex: signature.twHex,
             approverMemberPubkeyHex: approver.memberPubkeyHex,
-            approverDevicePubkeyHex: approver.devicePubkeyHex
+            approverDevicePubkeyHex: approver.devicePubkeyHex,
+            presenceNonceHex: presenceNonceHex,
+            presenceSignatureHex: presenceSignatureHex
         )
     }
 

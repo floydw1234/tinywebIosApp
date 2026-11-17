@@ -37,6 +37,27 @@ public struct GroupThreadItem: Identifiable, Equatable {
     }
 }
 
+/// One person nearby whose Bluetooth sighting matches a
+/// pending enrollment this parent can see (cross-checked through
+/// the signed `GET /enroll/pending` lookup that produced
+/// `pending`), ready to approve in person.
+public struct NearbyJoiner: Identifiable, Equatable {
+    public var pending: PendingJoiner
+    public var peripheralId: UUID
+    public var displayName: String
+    public var rssi: Int
+
+    public var id: String { pending.code }
+    public var band: RSSIBand { RSSIBand(rssi: rssi) }
+
+    public init(pending: PendingJoiner, peripheralId: UUID, displayName: String, rssi: Int) {
+        self.pending = pending
+        self.peripheralId = peripheralId
+        self.displayName = displayName
+        self.rssi = rssi
+    }
+}
+
 /// App-wide state and flows for the plugin shell. All thrown
 /// errors land in `errorMessage`; warnings in `warningMessage`.
 /// Nothing is swallowed silently.
@@ -95,6 +116,18 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isCheckingJoin: Bool = false
     @Published public private(set) var isApprovingJoin: Bool = false
 
+    // Bluetooth presence-proof joining
+    /// Joiner side: advertises this phone while it waits.
+    public let presenceAdvertiser = PresenceAdvertiser()
+    /// Parent side: scans for joining phones while approving.
+    public let presenceScanner = PresenceScanner()
+    /// Pending enrollments this parent can see (each came from a
+    /// signed `GET /enroll/pending` lookup), matched against
+    /// Bluetooth sightings by service-data.
+    @Published public private(set) var knownPendingJoiners: [PendingJoiner] = []
+    @Published public private(set) var isPresenceApproving: Bool = false
+    private var presenceCancellables: Set<AnyCancellable> = []
+
     // Family configuration
     @Published public private(set) var familyConfig: FamilyConfig = .unrestricted
     @Published public private(set) var configWarning: String?
@@ -126,6 +159,24 @@ public final class AppModel: ObservableObject {
         self.enrollmentManager = enrollmentManager
         self.groupSessions = groupSessions
         self.configuration = configuration
+        // Views observe this model, so republish when either
+        // Bluetooth role reports a change (sightings, radio
+        // state, advertising, a signing failure).
+        presenceScanner.$discoveries
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &presenceCancellables)
+        presenceScanner.$bluetoothState
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &presenceCancellables)
+        presenceAdvertiser.$bluetoothState
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &presenceCancellables)
+        presenceAdvertiser.$isAdvertising
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &presenceCancellables)
+        presenceAdvertiser.$lastError
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &presenceCancellables)
     }
 
     /// App entry: Keychain enrollment store + Info.plist config.
@@ -193,6 +244,8 @@ public final class AppModel: ObservableObject {
             errorMessage = "Ask to join again to refresh your code, then show the new code to a parent."
         } else if let groupError = error as? GroupSessionError, case .sessionRetired = groupError {
             errorMessage = "group keys rotated — press Send again"
+        } else if let exchangeError = error as? PresenceExchangeError {
+            errorMessage = exchangeError.plainMessage
         } else {
             errorMessage = error.localizedDescription
         }
@@ -488,6 +541,7 @@ public final class AppModel: ObservableObject {
         switch result {
         case .approved:
             cancelPolling()
+            stopJoinerPresence()
             statusText = "Enrolled."
             buildSignedClient()
             await refreshAll()
@@ -521,8 +575,17 @@ public final class AppModel: ObservableObject {
         pendingJoiner = nil
         isCheckingJoin = true; defer { isCheckingJoin = false }
         do {
-            pendingJoiner = try await enrollmentManager.lookupPendingJoin(code: rawCode)
+            let found = try await enrollmentManager.lookupPendingJoin(code: rawCode)
+            pendingJoiner = found
+            rememberPendingJoiner(found)
         } catch { surface(error) }
+    }
+
+    /// Remembers one looked-up pending enrollment so Bluetooth
+    /// sightings can be matched to it by service-data.
+    public func rememberPendingJoiner(_ pending: PendingJoiner) {
+        knownPendingJoiners.removeAll { $0.code == pending.code }
+        knownPendingJoiners.append(pending)
     }
 
     /// Handles the QR code on a joining phone: reads who they are
@@ -573,8 +636,130 @@ public final class AppModel: ObservableObject {
         } catch { surface(error) }
     }
 
+    // MARK: Bluetooth presence-proof joining
+
+    /// People nearby whose Bluetooth sighting matches a pending
+    /// enrollment this parent can see, strongest signal first.
+    public var nearbyJoiners: [NearbyJoiner] {
+        let matched = presenceScanner.discoveries.compactMap { discovery in
+            guard let pending = knownPendingJoiners.first(where: {
+                Presence.serviceData(forPairingCode: $0.code) == discovery.serviceData
+            }) else { return nil }
+            return NearbyJoiner(
+                pending: pending,
+                peripheralId: discovery.id,
+                displayName: discovery.name ?? pending.displayName,
+                rssi: discovery.rssi
+            )
+        }
+        return matched.sorted { $0.rssi > $1.rssi }
+    }
+
+    /// Joiner side: advertise while the waiting screen is open.
+    public func startJoinerPresence() {
+        do {
+            let serviceData = try enrollmentManager.presenceServiceData()
+            let displayName = try enrollmentManager.presenceDisplayName()
+            let manager = enrollmentManager
+            presenceAdvertiser.start(
+                displayName: displayName, serviceData: serviceData
+            ) { nonce, parentDevicePubkey in
+                try manager.signPresenceProof(
+                    nonce: nonce, parentDevicePubkey: parentDevicePubkey)
+            }
+        } catch { surface(error) }
+    }
+
+    /// Joiner side: stop advertising (approved, or the waiting
+    /// screen went away).
+    public func stopJoinerPresence() {
+        presenceAdvertiser.stop()
+    }
+
+    /// Parent side: scan while the approve screen is open.
+    public func startNearbyPresenceScan() {
+        presenceScanner.startScanning()
+    }
+
+    public func stopNearbyPresenceScan() {
+        presenceScanner.stopScanning()
+    }
+
+    /// One presence approval attempt: fetch a fresh challenge
+    /// from the box, run the GATT exchange with the joining
+    /// phone, and approve with the proof attached.
+    private func presenceApproveAttempt(_ nearby: NearbyJoiner) async throws {
+        let challenge = try await enrollmentManager.presenceChallenge(code: nearby.pending.code)
+        let nonce = try TinyWebHex.decode(challenge.nonce)
+        guard nonce.count == Presence.nonceSize else {
+            throw TinyWebClientError.decoding(
+                "The family box sent a short presence challenge. Try again.")
+        }
+        let parentDevicePubkey = try enrollmentManager.identity().device.publicKey
+        guard let challengeValue = Presence.challengeWriteValue(
+            nonce: nonce, parentDevicePubkey: parentDevicePubkey) else {
+            throw TinyWebClientError.decoding(
+                "This phone could not start the in-person check. Try again.")
+        }
+        let exchange = try await presenceScanner.runPresenceExchange(
+            peripheralId: nearby.peripheralId, challengeValue: challengeValue)
+        _ = try await enrollmentManager.approvePendingJoin(
+            nearby.pending,
+            presenceNonceHex: challenge.nonce,
+            presenceSignatureHex: exchange.signature.twHex
+        )
+    }
+
+    private func isStaleChallengeError(_ error: Error) -> Bool {
+        guard let clientError = error as? TinyWebClientError,
+              case .node(_, let message) = clientError else { return false }
+        return PresenceFailure.isStaleChallenge(nodeMessage: message)
+    }
+
+    /// Shows a presence approval failure in plain words.
+    private func surfacePresenceError(_ error: Error) {
+        if let clientError = error as? TinyWebClientError,
+           case .node(_, let message) = clientError,
+           let plain = PresenceFailure.message(nodeMessage: message) {
+            errorMessage = plain
+        } else {
+            surface(error)
+        }
+    }
+
+    /// Parent taps a nearby person: challenge, GATT exchange,
+    /// approve with the proof. A challenge that expired on the
+    /// way gets one fresh retry; after that the failure is
+    /// shown in plain words, never silently.
+    public func approveNearbyJoin(_ nearby: NearbyJoiner) async {
+        guard !isPresenceApproving, !isApprovingJoin else { return }
+        isPresenceApproving = true; defer { isPresenceApproving = false }
+        do {
+            try await presenceApproveAttempt(nearby)
+        } catch {
+            guard isStaleChallengeError(error) else {
+                surfacePresenceError(error)
+                return
+            }
+            do {
+                try await presenceApproveAttempt(nearby)
+            } catch {
+                surfacePresenceError(error)
+                return
+            }
+        }
+        knownPendingJoiners.removeAll { $0.code == nearby.pending.code }
+        if pendingJoiner?.code == nearby.pending.code { pendingJoiner = nil }
+        joinApprovalStatus =
+            "\(nearby.pending.displayName) can now open the app on their \(nearby.pending.deviceLabel)."
+        await loadUsers()
+    }
+
     public func resetEnrollment() {
         cancelPolling()
+        stopJoinerPresence()
+        stopNearbyPresenceScan()
+        knownPendingJoiners = []
         do {
             try enrollmentManager.reset()
             try groupSessions.resetAllState()
