@@ -85,6 +85,15 @@ public struct ProtobufWriter {
         writeVarint(UInt64(bitPattern: value))
     }
 
+    /// Double: fixed64 (wire type 1), 8 little-endian bytes of
+    /// the IEEE-754 bit pattern. Elided when zero (proto3).
+    public mutating func writeDoubleField(_ fieldNumber: Int, _ value: Double) {
+        if value == 0 { return }
+        writeTag(fieldNumber: fieldNumber, wireType: 1)
+        var bits = value.bitPattern.littleEndian
+        data.append(Data(bytes: &bits, count: 8))
+    }
+
     public mutating func writeBoolField(_ fieldNumber: Int, _ value: Bool) {
         if !value { return }
         writeTag(fieldNumber: fieldNumber, wireType: 0)
@@ -165,6 +174,15 @@ public struct ProtobufReader {
         let slice = data.subdata(in: offset..<(offset + 4))
         offset += 4
         return slice
+    }
+
+    public mutating func readDouble() throws -> Double {
+        let bytes = try readFixed64()
+        var bits: UInt64 = 0
+        for (index, byte) in bytes.enumerated() {
+            bits |= UInt64(byte) << UInt64(index * 8)
+        }
+        return Double(bitPattern: bits)
     }
 
     /// Skips one field of the given wire type (decode tolerance for

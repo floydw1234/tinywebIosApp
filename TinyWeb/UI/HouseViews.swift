@@ -42,6 +42,8 @@ struct HouseView: View {
                     UtilityRoomView(model: model)
                 case .bedroom(let pubkeyHex):
                     BedroomView(model: model, partnerHex: pubkeyHex)
+                case .familyMap(let centeredOn):
+                    FamilyMapView(model: model, centeredOnHex: centeredOn)
                 case .group(let groupId):
                     if let group = model.groups.first(where: { $0.group_id == groupId }) {
                         GroupThreadView(model: model, group: group)
@@ -251,6 +253,7 @@ struct BedroomView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            BedroomLocationCard(model: model, partnerHex: partnerHex)
             DirectThreadView(model: model, partnerHex: partnerHex)
         }
         .background(AppBackground())
@@ -363,6 +366,7 @@ struct KitchenView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            KitchenFamilyMapCard(model: model)
             listsCard
             EventsView(model: model, embedded: true)
         }

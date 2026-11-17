@@ -41,6 +41,7 @@ public enum HouseDestination: Hashable {
     case utilityRoom
     case bedroom(String) // member pubkey hex
     case group(String) // group id hex (non-bulletin groups)
+    case familyMap(centeredOn: String?) // member pubkey hex, if any
 }
 
 /// Per-family last-entered bookkeeping for room badges, kept on

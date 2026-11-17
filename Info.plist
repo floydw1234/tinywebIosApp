@@ -8,6 +8,10 @@
 	<string>TinyWeb uses Bluetooth so you and a parent can prove you are together in person when someone joins your family.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>TinyWeb uses Bluetooth so you and a parent can prove you are together in person when someone joins your family.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>TinyWeb uses your location only when you choose to share it with your family, so they can see where you are on the family map.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>TinyWeb uses your location only when you choose to share it with your family, so they can see where you are on the family map.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>TinyWeb uses the camera to scan the code that joins you to your family.</string>
 	<key>TWApiKey</key>

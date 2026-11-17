@@ -22,6 +22,25 @@ public enum TinyWebContentType {
     public static let conversationMetadata: UInt32 = 35
     public static let calendarEvent: UInt32 = 162
     public static let messageReaction: UInt32 = 163
+    public static let memberLocation: UInt32 = 164
+}
+
+/// One member's current location as `GET /locations` returns it.
+/// Only members currently sharing appear in the reply.
+public struct NodeLocation: Codable, Equatable {
+    public var member_pubkey: String // hex
+    public var latitude: Double
+    public var longitude: Double
+    public var accuracy: Double // meters
+    public var updated_at: UInt64 // seconds
+
+    public init(member_pubkey: String, latitude: Double, longitude: Double, accuracy: Double, updated_at: UInt64) {
+        self.member_pubkey = member_pubkey
+        self.latitude = latitude
+        self.longitude = longitude
+        self.accuracy = accuracy
+        self.updated_at = updated_at
+    }
 }
 
 /// Errors thrown by `TinyWebClient`. Node failures carry the node's
@@ -822,6 +841,25 @@ public extension TinyWebClient {
     /// the reaction envelope path, same as shares/metadata.
     @discardableResult
     func submitReaction(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    // Locations (current location only; no history)
+
+    /// GET /locations (signed, member endpoints auth). Only
+    /// members currently sharing appear in the reply.
+    func getLocations() async throws -> [NodeLocation] {
+        struct Reply: Decodable { var locations: [NodeLocation]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/locations", signed: true
+        ))
+        return reply.locations
+    }
+
+    /// POST /content/submit (signed, protobuf Envelope body) —
+    /// the location envelope path, same as reactions.
+    @discardableResult
+    func submitLocation(_ envelopeBytes: Data) async throws -> String {
         try await submitContent(envelopeBytes)
     }
 

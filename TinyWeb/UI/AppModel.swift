@@ -154,6 +154,16 @@ public final class AppModel: ObservableObject {
     /// is new in each room since it was last entered.
     @Published public private(set) var houseRecentMessages: [Message] = []
 
+    // Location sharing (per-device opt-in; current location only)
+    /// Latest fetched locations: only members currently sharing.
+    @Published public private(set) var locations: [NodeLocation] = []
+    /// This phone's sharing choice (mode + precise/approximate).
+    @Published public private(set) var locationPreferences: LocationSharingPreferences
+    public let locationSharingStore: LocationSharingStore
+    /// Significant-change publisher while sharing is on.
+    public let locationPublisher: LocationPublisher
+    private var locationCancellables: Set<AnyCancellable> = []
+
     private var pollTask: Task<Void, Never>?
     /// Group-session file of the family that was active when
     /// this model was built; other families get siblings of it.
@@ -165,12 +175,16 @@ public final class AppModel: ObservableObject {
         groupSessions: GroupSessionManager,
         configuration: TinyWebClientConfiguration,
         familyStore: FamilyStore? = nil,
-        houseBadgeStore: HouseBadgeStore = HouseBadgeStore()
+        houseBadgeStore: HouseBadgeStore = HouseBadgeStore(),
+        locationSharingStore: LocationSharingStore = LocationSharingStore()
     ) {
         self.enrollmentManager = enrollmentManager
         self.groupSessions = groupSessions
         self.configuration = configuration
         self.houseBadgeStore = houseBadgeStore
+        self.locationSharingStore = locationSharingStore
+        self.locationPreferences = locationSharingStore.load()
+        self.locationPublisher = LocationPublisher()
         self.groupStateBaseFile = groupSessions.stateFileURL
         let resolvedStore: FamilyStore
         if let familyStore {
@@ -202,6 +216,12 @@ public final class AppModel: ObservableObject {
         presenceAdvertiser.$lastError
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &presenceCancellables)
+        locationPublisher.$authorizationStatus
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &locationCancellables)
+        locationPublisher.$isPublishing
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &locationCancellables)
     }
 
     /// App entry: Keychain family store + Info.plist config.
@@ -445,6 +465,7 @@ public final class AppModel: ObservableObject {
     private func buildSignedClient() {
         do {
             signedClient = try enrollmentManager.signedClient(configuration: configuration)
+            applyLocationSharing()
         } catch { surface(error) }
     }
 
@@ -511,6 +532,8 @@ public final class AppModel: ObservableObject {
         selectedPartnerHex = nil; selectedGroupId = nil
         chatPath = []
         housePath = []; houseBadges = [:]; houseRecentMessages = []
+        locations = []
+        locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         knownPendingJoiners = []
         isCheckingJoin = false
@@ -998,6 +1021,8 @@ public final class AppModel: ObservableObject {
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
         housePath = []; houseBadges = [:]; houseRecentMessages = []
+        locations = []
+        locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         entryRoute = nil; scanMessage = nil
         familyConfig = .unrestricted; configWarning = nil
@@ -1023,6 +1048,7 @@ public final class AppModel: ObservableObject {
         await loadConversations()
         await loadGroups()
         await loadEvents()
+        await loadLocations()
         await loadHouseRecentMessages()
         refreshHouseBadges()
     }
@@ -1151,6 +1177,84 @@ public final class AppModel: ObservableObject {
             try await client.submitReaction(bytes)
             await loadReactions(context: context)
         } catch { surface(error) }
+    }
+
+    // MARK: Location sharing
+
+    /// The fetched location for one member, if they are sharing.
+    public func location(forMemberHex memberHex: String) -> NodeLocation? {
+        Locations.location(forMemberHex: memberHex, in: locations)
+    }
+
+    /// Fetches `GET /locations`. Only sharing members come back;
+    /// a failure warns instead of blocking the House.
+    public func loadLocations() async {
+        guard let client = signedClient else { return }
+        do {
+            locations = try await client.getLocations()
+        } catch {
+            warningMessage = "Could not load locations (\(Self.describe(error)))."
+        }
+    }
+
+    /// Starts or stops the significant-change publisher to match
+    /// the saved choice. Denied permission leaves it stopped;
+    /// Settings shows that as off, with a note.
+    public func applyLocationSharing() {
+        locationPublisher.apply(mode: locationPreferences.mode) { [weak self] latitude, longitude, accuracy in
+            Task { @MainActor [weak self] in
+                await self?.publishCurrentLocation(latitude: latitude, longitude: longitude, accuracy: accuracy)
+            }
+        }
+    }
+
+    /// One significant-change fix: sign + submit a record
+    /// (approximate rounding happens before signing when the
+    /// person chose approximate).
+    public func publishCurrentLocation(latitude: Double, longitude: Double, accuracy: Double) async {
+        guard locationPreferences.mode.isOn, !locationPublisher.isDenied else { return }
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try Locations.buildLocationEnvelope(
+                latitude: latitude, longitude: longitude, accuracy: accuracy,
+                precise: locationPreferences.precise, identity: identity
+            )
+            try await client.submitLocation(bytes)
+            await loadLocations()
+        } catch {
+            warningMessage = "Could not share your location (\(Self.describe(error)))."
+        }
+    }
+
+    /// Best-effort tombstone: a failed publish is a warning,
+    /// never a blocker for turning sharing off on this phone.
+    public func publishLocationTombstone() async {
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try Locations.buildTombstoneEnvelope(identity: identity)
+            try await client.submitLocation(bytes)
+            locations.removeAll { $0.member_pubkey == identity.memberPubkeyHex }
+        } catch {
+            warningMessage = "Could not tell the family box to forget your location (\(Self.describe(error))). It will stop being shared when it goes stale."
+        }
+    }
+
+    /// Saves a new sharing choice from Settings. Switching to
+    /// Off publishes the tombstone once (best effort) and stops
+    /// updates; switching on requests the matching permission
+    /// and starts significant-change updates.
+    public func setLocationSharing(mode: LocationSharingMode, precise: Bool) async {
+        let preferences = LocationSharingPreferences(mode: mode, precise: precise)
+        locationPreferences = preferences
+        locationSharingStore.save(preferences)
+        if mode.isOn {
+            applyLocationSharing()
+        } else {
+            locationPublisher.stop()
+            await publishLocationTombstone()
+        }
     }
 
     // MARK: Groups

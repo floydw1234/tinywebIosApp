@@ -28,6 +28,7 @@ struct SettingsView: View {
                     VStack(spacing: 16) {
                         ErrorBanner(model: model)
                         yourFamiliesCard
+                        LocationSharingSection(model: model)
                         if model.isPending {
                             PendingCard(model: model)
                         }

@@ -723,6 +723,72 @@ public struct MessageReaction: Equatable {
     }
 }
 
+/// One member's current location (content type 164,
+/// `MemberLocation`): the newest record per member wins on the
+/// node; `sharingOff` is the tombstone that clears it.
+public struct MemberLocation: Equatable {
+    public var latitude: Double
+    public var longitude: Double
+    public var accuracy: Double // meters
+    public var updatedAt: UInt64 // seconds
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var signature: Data
+    public var sharingOff: Bool
+
+    public init(
+        latitude: Double = 0,
+        longitude: Double = 0,
+        accuracy: Double = 0,
+        updatedAt: UInt64 = 0,
+        actorMemberPubkey: Data = Data(),
+        actorDevicePubkey: Data = Data(),
+        signature: Data = Data(),
+        sharingOff: Bool = false
+    ) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.accuracy = accuracy
+        self.updatedAt = updatedAt
+        self.actorMemberPubkey = actorMemberPubkey
+        self.actorDevicePubkey = actorDevicePubkey
+        self.signature = signature
+        self.sharingOff = sharingOff
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeDoubleField(1, latitude)
+        w.writeDoubleField(2, longitude)
+        w.writeDoubleField(3, accuracy)
+        w.writeUInt64Field(4, updatedAt)
+        w.writeBytesField(5, actorMemberPubkey)
+        w.writeBytesField(6, actorDevicePubkey)
+        w.writeBytesField(7, signature)
+        w.writeBoolField(8, sharingOff)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 1): latitude = try r.readDouble()
+            case (2, 1): longitude = try r.readDouble()
+            case (3, 1): accuracy = try r.readDouble()
+            case (4, 0): updatedAt = try r.readVarint()
+            case (5, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (6, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (7, 2): signature = try r.readLengthDelimited()
+            case (8, 0): sharingOff = try r.readVarint() != 0
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
 public extension Message {
     /// The thread-item id reactions and replies point at. One
     /// construction for every thread: group rows already use it

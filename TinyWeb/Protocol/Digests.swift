@@ -287,6 +287,49 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWLOC (member location, content type 164)
+
+    static func f64le(_ value: Double) -> Data {
+        var bits = value.bitPattern.littleEndian
+        return Data(bytes: &bits, count: 8)
+    }
+
+    /// SHA256("TWLOC\0" || f64le(latitude) || f64le(longitude) ||
+    /// f64le(accuracy) || u64le(updated_at) || actor_member_pubkey
+    /// || actor_device_pubkey || sharing_off(1 byte)). No length
+    /// prefixes anywhere. Signature excluded; signed with the
+    /// actor DEVICE key.
+    public static func locationDigest(location: MemberLocation) -> Data {
+        locationDigest(
+            latitude: location.latitude, longitude: location.longitude,
+            accuracy: location.accuracy, updatedAt: location.updatedAt,
+            actorMemberPubkey: location.actorMemberPubkey,
+            actorDevicePubkey: location.actorDevicePubkey,
+            sharingOff: location.sharingOff
+        )
+    }
+
+    public static func locationDigest(
+        latitude: Double,
+        longitude: Double,
+        accuracy: Double,
+        updatedAt: UInt64,
+        actorMemberPubkey: Data,
+        actorDevicePubkey: Data,
+        sharingOff: Bool
+    ) -> Data {
+        sha256(concat([
+            Data("TWLOC\0".utf8),
+            f64le(latitude),
+            f64le(longitude),
+            f64le(accuracy),
+            u64le(updatedAt),
+            actorMemberPubkey,
+            actorDevicePubkey,
+            Data([sharingOff ? 1 : 0]),
+        ]))
+    }
+
     // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
 
     /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||
