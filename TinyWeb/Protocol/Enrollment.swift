@@ -18,10 +18,11 @@ public enum EnrollmentError: Error, Equatable {
 
 // MARK: - Join payload (joiner -> parent, out of band)
 
-/// What the joining phone hands to a parent phone so the parent
-/// can approve it. The node never returns these details, so the
-/// joiner carries them: the node is still checked before signing
-/// (see `EnrollmentManager.approveJoin`).
+/// What the joining phone shows a parent phone so the parent
+/// can find this join request on the family box (the signed
+/// `GET /enroll/pending` lookup). It only identifies the
+/// request: approving always needs the in-person Bluetooth
+/// presence proof (see `EnrollmentManager.approvePendingJoin`).
 public struct JoinPayload: Codable, Equatable {
     public var code: String
     public var displayName: String
@@ -132,15 +133,13 @@ public enum JoinPayloadError: Error, Equatable {
 
 // MARK: - Join approval (parent side)
 
-/// Plain failures of `EnrollmentManager.approveJoin`, in the
-/// order they can occur: the pasted text, then who we are,
-/// then what the node says about the code, then asking the node.
+/// Plain failures of the parent-side join flow, in the order
+/// they can occur: who we are, then what the node says about
+/// the code, then asking the node.
 public enum ApproveJoinError: Error, Equatable {
-    case malformedPayload(String)
     case notEnrolled
     case codeUnknownOrExpired(String)
     case codeAlreadyUsed
-    case pubkeyMismatch
 }
 
 /// Who is asking to join, as the signed `GET /enroll/pending`
@@ -383,7 +382,7 @@ public final class EnrollmentManager {
     /// with the pairing code to show an approver. Re-beginning is
     /// also the retry path after an expiry.
     @discardableResult
-    public func begin(inviteCode: String? = nil) async throws -> EnrollBeginResult {
+    public func begin() async throws -> EnrollBeginResult {
         guard let meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
         _ = try identity() // fail loudly if the seeds are gone
         let cert = try buildDeviceCertificate()
@@ -392,8 +391,7 @@ public final class EnrollmentManager {
             memberPubkeyHex: meta.memberPubkey,
             devicePubkeyHex: meta.devicePubkey,
             displayName: meta.displayName,
-            deviceCertHex: certHex,
-            inviteCode: inviteCode
+            deviceCertHex: certHex
         )
         var updated = meta
         updated.phase = .pending
@@ -428,31 +426,6 @@ public final class EnrollmentManager {
             devicePubkey: meta.devicePubkey,
             deviceCertHex: certHex
         )
-    }
-
-    /// Checks a pasted payload against the node WITHOUT signing
-    /// or approving: the code must be pending and the node's keys
-    /// must match the payload's. Used by the "Look up" step.
-    @discardableResult
-    public func checkJoinPayload(_ payload: JoinPayload) async throws -> EnrollStatusResult {
-        let status = try await client.enrollStatus(code: payload.code)
-        switch status.status {
-        case "pending":
-            guard let member = status.member_pubkey, let device = status.device_pubkey,
-                  member.lowercased() == payload.memberPubkey.lowercased(),
-                  device.lowercased() == payload.devicePubkey.lowercased() else {
-                throw ApproveJoinError.pubkeyMismatch
-            }
-            return status
-        case "approved":
-            throw ApproveJoinError.codeAlreadyUsed
-        case "expired":
-            throw ApproveJoinError.codeUnknownOrExpired("This join request has expired. Ask them to try again.")
-        case "unknown":
-            throw ApproveJoinError.codeUnknownOrExpired("This join request is no longer open. Check you pasted the whole thing, and ask them to try again if it looks right.")
-        default:
-            throw ApproveJoinError.codeUnknownOrExpired("This join request is no longer open. Ask them to try again.")
-        }
     }
 
     /// Looks up who is asking to join by pairing code, WITHOUT
@@ -509,18 +482,6 @@ public final class EnrollmentManager {
         }
     }
 
-    /// Mints a single-use join code for someone else, signed as
-    /// this enrolled parent. The code comes back exactly once.
-    public func createInvite() async throws -> EnrollInviteResult {
-        let approver: TinyWebIdentity
-        do {
-            approver = try identity()
-        } catch is EnrollmentError {
-            throw ApproveJoinError.notEnrolled
-        }
-        return try await client.withIdentity(approver).enrollInvite()
-    }
-
     /// Mints the Bluetooth presence challenge for a pending
     /// enrollment, signed as this enrolled parent. The nonce
     /// comes back exactly once and lives 2 minutes; minting
@@ -570,16 +531,18 @@ public final class EnrollmentManager {
         return try SodiumKit.signDetached(message: digest, secretKey: joiner.device.secretKey)
     }
 
-    /// Approves a looked-up join: signs the approval digest over
-    /// the joiner's keys and certificate hash with OUR device key
-    /// and posts it. With a presence nonce + the joiner's
-    /// Bluetooth signature the node also checks the two phones
-    /// were together. Node errors surface unchanged.
+    /// Approves a looked-up join in person: signs the approval
+    /// digest over the joiner's keys and certificate hash with
+    /// OUR device key and posts it together with the Bluetooth
+    /// presence proof (the challenge nonce + the joiner's
+    /// signature over it), so the node can check the two phones
+    /// were together. The proof is required — there is no
+    /// approval without it. Node errors surface unchanged.
     @discardableResult
     public func approvePendingJoin(
         _ pending: PendingJoiner,
-        presenceNonceHex: String? = nil,
-        presenceSignatureHex: String? = nil
+        presenceNonceHex: String,
+        presenceSignatureHex: String
     ) async throws -> EnrollApproveResult {
         let approver: TinyWebIdentity
         do {
@@ -607,66 +570,6 @@ public final class EnrollmentManager {
             presenceNonceHex: presenceNonceHex,
             presenceSignatureHex: presenceSignatureHex
         )
-    }
-
-    /// Approves by code in one step: look the code up, then sign.
-    @discardableResult
-    public func approveJoin(code: String) async throws -> EnrollApproveResult {
-        let pending = try await lookupPendingJoin(code: code)
-        return try await approvePendingJoin(pending)
-    }
-
-    /// Approves someone else's join (parent path): parses the
-    /// payload, cross-checks its keys against the node so a
-    /// tampered payload is never signed, signs the approval with
-    /// OUR device key, and posts it. Node errors (for example a
-    /// 403 for a parent the node does not recognise) surface as
-    /// `TinyWebClientError.node`, unchanged.
-    @discardableResult
-    public func approveJoin(payload: String) async throws -> EnrollApproveResult {
-        let parsed: JoinPayload
-        do {
-            parsed = try JoinPayload.decoded(from: payload)
-        } catch let error as JoinPayloadError {
-            throw ApproveJoinError.malformedPayload(Self.joinPayloadMessage(error))
-        } catch {
-            throw ApproveJoinError.malformedPayload("That join info could not be read. Check you pasted the whole thing and try again.")
-        }
-        // We must be a joined parent ourselves before signing.
-        let approver: TinyWebIdentity
-        do {
-            approver = try identity()
-        } catch is EnrollmentError {
-            throw ApproveJoinError.notEnrolled
-        }
-        _ = try await checkJoinPayload(parsed)
-        let certHash = Digests.sha256(try parsed.certData())
-        let joinerMember = try TinyWebHex.decode(parsed.memberPubkey)
-        let joinerDevice = try TinyWebHex.decode(parsed.devicePubkey)
-        let timestamp = nowProvider()
-        let digest = try Digests.enrollmentApprovalDigest(
-            memberPubkey: joinerMember, devicePubkey: joinerDevice,
-            certHash: certHash, timestamp: timestamp
-        )
-        let signature = try SodiumKit.signDetached(
-            message: digest, secretKey: approver.device.secretKey
-        )
-        return try await client.enrollApprove(
-            code: parsed.code,
-            timestamp: timestamp,
-            signatureHex: signature.twHex,
-            approverMemberPubkeyHex: approver.memberPubkeyHex,
-            approverDevicePubkeyHex: approver.devicePubkeyHex
-        )
-    }
-
-    private static func joinPayloadMessage(_ error: JoinPayloadError) -> String {
-        switch error {
-        case .empty, .invalidJSON, .encodingFailed:
-            return "That join info could not be read. Check you pasted the whole thing and try again."
-        case .emptyField, .invalidHex:
-            return "That join info is incomplete. Check you pasted the whole thing and try again."
-        }
     }
 
     /// One GET /enroll/status poll (`checkEnrollment`). On

@@ -60,7 +60,7 @@ struct EntryCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Scan a code to get started").font(.title3).bold()
-                Text("The person who gave you this app can show you a code, or scan the code inside your family box.")
+                Text("Scan the code inside your family box to set up your family. To join a family that is already set up, a parent lets you in when you are together.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let scanMessage = model.scanMessage {
                     Text(scanMessage)
@@ -89,10 +89,6 @@ struct NameCard: View {
                     Text("Set up your family").font(.title3).bold()
                     Text("This phone will look after your family. You can add everyone else next.")
                         .font(.subheadline).foregroundStyle(.secondary)
-                case .join:
-                    Text("Join your family").font(.title3).bold()
-                    Text("Nearly there — we just need your name.")
-                        .font(.subheadline).foregroundStyle(.secondary)
                 case nil:
                     EmptyView()
                 }
@@ -120,7 +116,6 @@ struct NameCard: View {
     private var nameButtonTitle: String {
         switch model.entryRoute {
         case .setup: return "Set up my family"
-        case .join: return "Join my family"
         case nil: return "Continue"
         }
     }
@@ -176,7 +171,7 @@ struct PendingCard: View {
                     Text("Show this to a parent")
                         .font(.headline)
                         .frame(maxWidth: .infinity, alignment: .center)
-                    Text("A parent scans this with their app to let you in. Keep this open — we will check now and then for you.")
+                    Text("A parent scans this with their app to find you, then lets you in while you are together. Keep this open — we will check now and then for you.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     Text("Ask to join again to refresh your code, then show the new code to a parent.")
@@ -196,34 +191,6 @@ struct PendingCard: View {
         }
         .onAppear { model.startJoinerPresence() }
         .onDisappear { model.stopJoinerPresence() }
-    }
-}
-
-struct InviteCard: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Invite someone").font(.title3).bold()
-                Text("Make a code here, then show it to the person joining. It works once, so make a fresh one for each person.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Button {
-                    Task { await model.createInvite() }
-                } label: {
-                    Text(model.isCreatingInvite ? "Making your code…" : "Make a code to show")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(model.isCreatingInvite)
-                if let inviteText = model.inviteQRString {
-                    JoinQRCodeView(text: inviteText, size: 260)
-                        .frame(maxWidth: .infinity)
-                    Text("Show this to the person joining. They scan it with their app.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-        }
     }
 }
 
@@ -271,10 +238,10 @@ struct ApproveJoinCard: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.glass)
-                        .disabled(model.isPresenceApproving || model.isApprovingJoin)
+                        .disabled(model.isPresenceApproving)
                     }
                 }
-                Text("or scan their code")
+                Text("or scan their code to find them")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button {
                     onScan()
@@ -286,24 +253,16 @@ struct ApproveJoinCard: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                .disabled(model.isCheckingJoin || model.isApprovingJoin)
+                .disabled(model.isCheckingJoin)
                 if let joiner = model.pendingJoiner {
                     Text("\(joiner.displayName) — \(joiner.deviceLabel)")
                         .font(.headline)
-                    Text("is asking to join. Check this is who you expect, then let them in.")
+                    Text("is asking to join. When they are next to you, they will appear above — tap their name there to let them in.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     if let expires = joiner.expiresAt {
                         Text("Ask them to hurry — this request expires \(AppModel.formatTime(expires)).")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    Button {
-                        Task { await model.approvePendingJoin() }
-                    } label: {
-                        Text(model.isApprovingJoin ? "Letting them in…" : "Let them in")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(model.isApprovingJoin)
                 }
                 if let joinApprovalStatus = model.joinApprovalStatus {
                     Label(joinApprovalStatus, systemImage: "checkmark.circle.fill")
@@ -418,7 +377,6 @@ struct PeopleView: View {
                                 RecoveryBackupCard(model: model)
                             }
                             EnrollmentStatusCard(model: model)
-                            InviteCard(model: model)
                             ApproveJoinCard(model: model, onScan: { showJoinerScanner = true })
                             peopleCard
                         }
@@ -444,7 +402,7 @@ struct PeopleView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Your family").font(.title3).bold()
                 if model.users.isEmpty {
-                    Text("No one here yet. Pull to refresh, or invite someone above.")
+                    Text("No one here yet. Pull to refresh, or let someone in above.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     ForEach(model.users, id: \.pubkey) { user in

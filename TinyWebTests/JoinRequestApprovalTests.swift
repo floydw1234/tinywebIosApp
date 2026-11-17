@@ -1,8 +1,10 @@
 import XCTest
 @testable import TinyWeb
 
-/// Parent approval by pairing code: signed `GET /enroll/pending`
-/// lookup plus the AppModel (view-model) flow around it.
+/// Parent-side join flow: signed `GET /enroll/pending` lookup
+/// plus the AppModel (view-model) flow around it. The lookup
+/// only identifies a joiner; approving needs the Bluetooth
+/// presence proof and is covered in `PresenceBluetoothTests`.
 /// No network, no Keychain — same style as `SetupTests`.
 final class JoinRequestApprovalTests: XCTestCase {
 
@@ -193,7 +195,7 @@ final class JoinRequestApprovalTests: XCTestCase {
         }
     }
 
-    func testApprovePendingJoinSignsWithDeviceKeyAndPostsCode() async throws {
+    func testApprovePendingJoinWithPresenceSignsWithDeviceKeyAndPostsProof() async throws {
         let store = InMemoryEnrollmentStore()
         let parent = try makeParent(store: store)
         let joiner = try makeJoiner()
@@ -209,8 +211,14 @@ final class JoinRequestApprovalTests: XCTestCase {
             return (200, self.pendingBody(joiner: joiner, code: "abc123"))
         }
         let manager = EnrollmentManager(store: store, client: client, now: { self.fixedNow })
+        let pending = try await manager.lookupPendingJoin(code: "abc123")
+        let nonceHex = String(repeating: "ab", count: 32)
+        let presenceSignatureHex = String(repeating: "cd", count: 64)
 
-        let result = try await manager.approveJoin(code: "abc123")
+        let result = try await manager.approvePendingJoin(
+            pending,
+            presenceNonceHex: nonceHex,
+            presenceSignatureHex: presenceSignatureHex)
 
         XCTAssertEqual(result.status, "approved")
         let request = try XCTUnwrap(approveRequest)
@@ -219,6 +227,8 @@ final class JoinRequestApprovalTests: XCTestCase {
         XCTAssertEqual(fields["code"] as? String, "abc123")
         XCTAssertEqual(fields["approver_member_pubkey"] as? String, parent.member.publicKey.twHex)
         XCTAssertEqual(fields["approver_device_pubkey"] as? String, parent.device.publicKey.twHex)
+        XCTAssertEqual(fields["presence_nonce"] as? String, nonceHex)
+        XCTAssertEqual(fields["presence_signature"] as? String, presenceSignatureHex)
         let signature = try TinyWebHex.decode(XCTUnwrap(fields["signature"] as? String))
         let digest = try Digests.enrollmentApprovalDigest(
             memberPubkey: joiner.member.publicKey,
@@ -234,76 +244,35 @@ final class JoinRequestApprovalTests: XCTestCase {
     // MARK: AppModel (view model)
 
     @MainActor
-    func testModelLookupShowsJoinerAndCodeEditClearsThem() async throws {
+    func testModelLookupShowsJoinerAndRemembersThemForPresence() async throws {
         let store = InMemoryEnrollmentStore()
         _ = try makeParent(store: store)
         let joiner = try makeJoiner()
         let client = stubClient { _ in (200, self.pendingBody(joiner: joiner, code: "abc123")) }
         let model = makeModel(store: store, client: client)
-        model.joinCodeDraft = "abc123"
 
-        await model.lookupJoinRequest()
+        await model.lookupJoinRequest(code: "abc123")
 
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.pendingJoiner?.displayName, "Alex")
         XCTAssertEqual(model.pendingJoiner?.deviceLabel, "Kid iPhone")
-        model.joinCodeDidChange()
-        XCTAssertNil(model.pendingJoiner)
+        // The lookup only identifies: remembered for the
+        // Bluetooth match, with no approval sent.
+        XCTAssertEqual(model.knownPendingJoiners.map(\.code), ["abc123"])
+        XCTAssertNil(model.joinApprovalStatus)
     }
 
     @MainActor
-    func testModelApproveSuccessClearsCodeAndReportsPlainly() async throws {
+    func testModelWrongCodeNeverFailsSilently() async throws {
         let store = InMemoryEnrollmentStore()
         _ = try makeParent(store: store)
-        let joiner = try makeJoiner()
-        let client = stubClient { request in
-            if (request.url?.path ?? "").hasSuffix("/enroll/approve") {
-                return (200, Data("""
-                    {"status":"approved","member_pubkey":"\(joiner.member.publicKey.twHex)",\
-                    "device_pubkey":"\(joiner.device.publicKey.twHex)","approver":"parent"}
-                    """.utf8))
-            }
-            return (200, self.pendingBody(joiner: joiner, code: "abc123"))
-        }
-        let model = makeModel(store: store, client: client)
-        model.joinCodeDraft = "abc123"
-        await model.lookupJoinRequest()
-        await model.approvePendingJoin()
-
-        XCTAssertNil(model.errorMessage)
-        XCTAssertNil(model.pendingJoiner)
-        XCTAssertEqual(model.joinCodeDraft, "")
-        XCTAssertEqual(model.joinApprovalStatus,
-                       "Alex can now open the app on their Kid iPhone.")
-    }
-
-    @MainActor
-    func testModelWrongCodeAndApproveFailureNeverFailSilently() async throws {
-        let store = InMemoryEnrollmentStore()
-        _ = try makeParent(store: store)
-        let joiner = try makeJoiner()
         // Wrong code: lookup surfaces a plain reason, nobody shown.
         let unknown = stubClient { _ in (200, Data(#"{"status":"unknown"}"#.utf8)) }
         let model = makeModel(store: store, client: unknown)
-        model.joinCodeDraft = "wrong"
-        await model.lookupJoinRequest()
+        await model.lookupJoinRequest(code: "wrong")
         XCTAssertNil(model.pendingJoiner)
+        XCTAssertTrue(model.knownPendingJoiners.isEmpty)
         XCTAssertEqual(model.errorMessage,
                        "We could not find that join request. Check the code and try again — it may have expired.")
-
-        // Approve refused by the node: error shown, joiner kept.
-        let refusing = stubClient { request in
-            if (request.url?.path ?? "").hasSuffix("/enroll/approve") {
-                return (403, Data(#"{"error":"Approver is not an enrolled member"}"#.utf8))
-            }
-            return (200, self.pendingBody(joiner: joiner, code: "abc123"))
-        }
-        let model2 = makeModel(store: store, client: refusing)
-        model2.joinCodeDraft = "abc123"
-        await model2.lookupJoinRequest()
-        await model2.approvePendingJoin()
-        XCTAssertEqual(model2.errorMessage, "Approver is not an enrolled member")
-        XCTAssertNotNil(model2.pendingJoiner)
-        XCTAssertNil(model2.joinApprovalStatus)
     }
 }

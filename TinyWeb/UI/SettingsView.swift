@@ -1,11 +1,11 @@
 import SwiftUI
 
 /// Settings feature (id `settings`): this phone and its
-/// families, plus joining or setting up another family by
-/// scanning a code. Same glass cards and plain words as the
-/// rest of the app. Nobody types a code: every code moves by
-/// camera. Tap a family to switch to it — People, Messages
-/// and Events always show the active family only.
+/// families, plus setting up another family by scanning its
+/// box code. Same glass cards and plain words as the rest of
+/// the app. Nobody types a code: every code moves by camera.
+/// Tap a family to switch to it — People, Messages and Events
+/// always show the active family only.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     /// True when hosted inside another navigation stack (the
@@ -92,13 +92,13 @@ struct SettingsView: View {
     private var joinOrSetUpCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Join or set up").font(.title3).bold()
-                Text("Scan the code inside a family box to set up a new family, or a code a parent shows you to join theirs.")
+                Text("Set up a family").font(.title3).bold()
+                Text("Scan the code inside a family box to set up a new family.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button {
                     showEntryScanner = true
                 } label: {
-                    Label("Scan a code to join or set up", systemImage: "qrcode.viewfinder")
+                    Label("Scan a code to set up", systemImage: "qrcode.viewfinder")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)

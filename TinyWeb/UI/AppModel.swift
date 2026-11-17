@@ -103,17 +103,10 @@ public final class AppModel: ObservableObject {
     /// on Settings.
     @Published public private(set) var settingsScanMessage: String?
 
-    // Inviting someone (enrolled parent)
-    /// Full join string to show as a QR code, once made.
-    @Published public private(set) var inviteQRString: String?
-    @Published public private(set) var isCreatingInvite: Bool = false
-
-    // Parent-side join approval
-    @Published public var joinCodeDraft: String = ""
+    // Parent-side join approval (in person, with presence proof)
     @Published public private(set) var pendingJoiner: PendingJoiner?
     @Published public private(set) var joinApprovalStatus: String?
     @Published public private(set) var isCheckingJoin: Bool = false
-    @Published public private(set) var isApprovingJoin: Bool = false
 
     // Bluetooth presence-proof joining
     /// Joiner side: advertises this phone while it waits.
@@ -414,11 +407,9 @@ public final class AppModel: ObservableObject {
 
     private static func joinApprovalMessage(_ error: ApproveJoinError) -> String {
         switch error {
-        case .malformedPayload(let message): return message
         case .notEnrolled: return "You need to finish joining before you can approve someone else."
         case .codeUnknownOrExpired(let message): return message
         case .codeAlreadyUsed: return "They have already joined — nothing left to approve."
-        case .pubkeyMismatch: return "That join info does not match this request. Do not approve it — ask them to show you a fresh copy."
         }
     }
 
@@ -532,12 +523,9 @@ public final class AppModel: ObservableObject {
         selectedPartnerHex = nil; selectedGroupId = nil
         chatPath = []
         housePath = []; houseBadges = [:]; houseRecentMessages = []
-        pendingJoiner = nil; joinCodeDraft = ""; joinApprovalStatus = nil
+        pendingJoiner = nil; joinApprovalStatus = nil
         knownPendingJoiners = []
-        inviteQRString = nil
-        isCreatingInvite = false
         isCheckingJoin = false
-        isApprovingJoin = false
         isPresenceApproving = false
         familyConfig = .unrestricted; configWarning = nil
         setupStatus = nil
@@ -726,10 +714,9 @@ public final class AppModel: ObservableObject {
     }
 
     /// The Settings scan entry: the same live-scanner routing
-    /// as the front-door gate (`handleScannedEntryCode`), so a
-    /// setup code and a join code are read exactly the same way.
-    /// A good code now leads to the name step in Settings and
-    /// ADDS a family — existing families are never overwritten.
+    /// as the front-door gate (`handleScannedEntryCode`). A good
+    /// setup code leads to the name step in Settings and ADDS a
+    /// family — existing families are never overwritten.
     public func handleSettingsScannedCode(_ raw: String) {
         settingsScanMessage = nil
         handleScannedEntryCode(raw)
@@ -756,16 +743,16 @@ public final class AppModel: ObservableObject {
         )
     }
 
-    /// The one action on the name step: sets up a new family or
-    /// joins one, following the scanned code. Only a name is
-    /// asked; this phone's label comes from the phone itself.
-    /// The flow runs on a throwaway store with the new family's
-    /// own fresh keys, so a failure (a 409, a bad invite) stores
-    /// nothing and leaves every existing family untouched. On
-    /// success the new record is added and switched to: setup
-    /// lands on its recovery card, join waits for approval as
-    /// the gate's pending state does — in Settings when the
-    /// phone already holds a family, never leaving that context.
+    /// The one action on the name step: sets up a new family,
+    /// following the scanned setup code. Only a name is asked;
+    /// this phone's label comes from the phone itself. The flow
+    /// runs on a throwaway store with the new family's own fresh
+    /// keys, so a failure (a 409) stores nothing and leaves
+    /// every existing family untouched. On success the new
+    /// record is added and switched to, landing on its recovery
+    /// card — in Settings when the phone already holds a family,
+    /// never leaving that context. Joining an existing family is
+    /// not a scanned-entry flow: it happens in person.
     public func submitScannedEntry() async {
         guard let route = entryRoute else { return }
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -795,31 +782,6 @@ public final class AppModel: ObservableObject {
                 recoverySaveConfirmed = false
                 surface(error)
             }
-        case .join(let nodeURL, let inviteCode):
-            let tempStore = InMemoryEnrollmentStore()
-            let tempManager = enrollmentManager.managerForFamily(
-                store: tempStore, nodeURL: nodeURL)
-            do {
-                _ = try tempManager.createIdentity(
-                    displayName: name, deviceLabel: label
-                )
-                _ = try await tempManager.begin(inviteCode: inviteCode)
-                let record = try newFamilyRecord(
-                    nodeURL: nodeURL, tempStore: tempStore,
-                    recoverySecretHex: nil)
-                try familyStore.addFamily(record, makeActive: false)
-                entryRoute = nil
-                await switchFamily(id: record.id)
-                let result = try await enrollmentManager.check()
-                await handleEnrollmentCheck(result)
-                switch result {
-                case .pending:
-                    statusText = "Waiting for a parent to let you in…"
-                    startPolling()
-                default:
-                    break
-                }
-            } catch { surface(error) }
         }
     }
 
@@ -895,12 +857,6 @@ public final class AppModel: ObservableObject {
         (try? enrollmentManager.joinPayload().encodedString()) ?? nil
     }
 
-    /// "Look up" step: checks a pairing code with the family box
-    /// and shows who is asking. Nothing is approved yet.
-    public func lookupJoinRequest() async {
-        await lookupJoinRequest(code: joinCodeDraft)
-    }
-
     /// Looks up one pairing code — the code read from the QR code
     /// on the joining phone, never typed by hand.
     public func lookupJoinRequest(code rawCode: String) async {
@@ -922,9 +878,11 @@ public final class AppModel: ObservableObject {
     }
 
     /// Handles the QR code on a joining phone: reads who they are
-    /// from it, looks them up with the family box, and shows them
-    /// for approval. A code that cannot be read is a short
-    /// message, never a crash.
+    /// from it and looks them up with the family box, so their
+    /// Bluetooth sighting can be matched for an in-person
+    /// approval. Scanning only identifies them — nothing is
+    /// approved until the presence proof completes. A code that
+    /// cannot be read is a short message, never a crash.
     public func handleScannedJoinerCode(_ raw: String) async {
         let scanned: JoinPayload
         do {
@@ -934,39 +892,6 @@ public final class AppModel: ObservableObject {
             return
         }
         await lookupJoinRequest(code: scanned.code)
-    }
-
-    /// Makes a fresh join code for someone else and the QR string
-    /// that carries it to their phone.
-    public func createInvite() async {
-        isCreatingInvite = true; defer { isCreatingInvite = false }
-        do {
-            let invite = try await enrollmentManager.createInvite()
-            inviteQRString = EntryCode.joinString(
-                nodeBase: configuration.baseURL.absoluteString,
-                inviteCode: invite.code
-            )
-        } catch { surface(error) }
-    }
-
-    /// Clears the looked-up person when the code changes
-    /// (the success note stays until the next look-up).
-    public func joinCodeDidChange() {
-        pendingJoiner = nil
-    }
-
-    public func approvePendingJoin() async {
-        guard let joiner = pendingJoiner else { return }
-        isApprovingJoin = true; defer { isApprovingJoin = false }
-        do {
-            let result = try await enrollmentManager.approvePendingJoin(joiner)
-            pendingJoiner = nil
-            joinCodeDraft = ""
-            joinApprovalStatus = result.status == "approved"
-                ? "\(joiner.displayName) can now open the app on their \(joiner.deviceLabel)."
-                : "\(joiner.displayName)'s request is sorted."
-            await loadUsers()
-        } catch { surface(error) }
     }
 
     // MARK: Bluetooth presence-proof joining
@@ -1065,7 +990,7 @@ public final class AppModel: ObservableObject {
     /// way gets one fresh retry; after that the failure is
     /// shown in plain words, never silently.
     public func approveNearbyJoin(_ nearby: NearbyJoiner) async {
-        guard !isPresenceApproving, !isApprovingJoin else { return }
+        guard !isPresenceApproving else { return }
         isPresenceApproving = true; defer { isPresenceApproving = false }
         do {
             try await presenceApproveAttempt(nearby)
@@ -1127,8 +1052,8 @@ public final class AppModel: ObservableObject {
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
         housePath = []; houseBadges = [:]; houseRecentMessages = []
-        joinCodeDraft = ""; pendingJoiner = nil; joinApprovalStatus = nil
-        entryRoute = nil; scanMessage = nil; inviteQRString = nil
+        pendingJoiner = nil; joinApprovalStatus = nil
+        entryRoute = nil; scanMessage = nil
         familyConfig = .unrestricted; configWarning = nil
         selectedFeatureId = FeatureRegistry.peopleId
         statusText = "Not enrolled yet."

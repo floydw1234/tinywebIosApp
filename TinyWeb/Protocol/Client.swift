@@ -199,18 +199,6 @@ public struct EnrollPresenceChallengeResult: Codable, Equatable {
     }
 }
 
-/// Success reply from `POST /enroll/invite`: a single-use join
-/// code a parent shows as a QR code, plus its expiry.
-public struct EnrollInviteResult: Codable, Equatable {
-    public var code: String
-    public var expires_at: UInt64
-
-    public init(code: String, expires_at: UInt64) {
-        self.code = code
-        self.expires_at = expires_at
-    }
-}
-
 /// First-run state from `GET /setup/status`: `fresh` is true while
 /// no household exists on the node yet.
 public struct SetupStatus: Codable, Equatable {
@@ -566,37 +554,24 @@ public extension TinyWebClient {
 
     // Enrollment (unsigned; the pairing code is the capability)
 
-    /// POST /enroll/begin (unsigned). With a valid `inviteCode`
-    /// the reply status is `approved` straight away; a bad invite
-    /// fails the whole call, it never falls back quietly.
+    /// POST /enroll/begin (unsigned). Always lands `pending`:
+    /// a parent nearby must approve it with a Bluetooth
+    /// presence proof before it can be used.
     func enrollBegin(
         memberPubkeyHex: String,
         devicePubkeyHex: String,
         displayName: String,
-        deviceCertHex: String,
-        inviteCode: String? = nil
+        deviceCertHex: String
     ) async throws -> EnrollBeginResult {
-        var fields: [String: Any] = [
+        let body = try jsonBody([
             "member_pubkey": memberPubkeyHex,
             "device_pubkey": devicePubkeyHex,
             "display_name": displayName,
             "device_cert": deviceCertHex,
-        ]
-        if let inviteCode {
-            fields["invite_code"] = inviteCode
-        }
-        let body = try jsonBody(fields)
+        ])
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/begin",
             body: body, contentType: "application/json", signed: false
-        ))
-    }
-
-    /// POST /enroll/invite (signed; parents only). Mints a
-    /// single-use join code to show as a QR code.
-    func enrollInvite() async throws -> EnrollInviteResult {
-        try await performJSON(makeRequest(
-            method: "POST", nodePath: "/enroll/invite", signed: true
         ))
     }
 
@@ -649,27 +624,28 @@ public extension TinyWebClient {
     /// POST /enroll/approve (unsigned; authorization is the
     /// approval signature in the body). Parent path: the
     /// approver device key signed the enrollment approval digest.
-    /// With `presenceNonceHex` + `presenceSignatureHex` the node
-    /// also verifies the joiner device's Bluetooth presence proof
-    /// before approving; without them approval is unchanged.
+    /// The Bluetooth presence proof (`presenceNonceHex` + the
+    /// joiner's `presenceSignatureHex`) is required: the node
+    /// verifies the two phones were together before approving.
+    /// There is no approval without it.
     func enrollApprove(
         code: String,
         timestamp: UInt64,
         signatureHex: String,
         approverMemberPubkeyHex: String,
         approverDevicePubkeyHex: String,
-        presenceNonceHex: String? = nil,
-        presenceSignatureHex: String? = nil
+        presenceNonceHex: String,
+        presenceSignatureHex: String
     ) async throws -> EnrollApproveResult {
-        var fields: [String: Any] = [
+        let fields: [String: Any] = [
             "code": code,
             "timestamp": NSNumber(value: timestamp),
             "signature": signatureHex,
             "approver_member_pubkey": approverMemberPubkeyHex,
             "approver_device_pubkey": approverDevicePubkeyHex,
+            "presence_nonce": presenceNonceHex,
+            "presence_signature": presenceSignatureHex,
         ]
-        if let presenceNonceHex { fields["presence_nonce"] = presenceNonceHex }
-        if let presenceSignatureHex { fields["presence_signature"] = presenceSignatureHex }
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/approve",
             body: jsonBody(fields),

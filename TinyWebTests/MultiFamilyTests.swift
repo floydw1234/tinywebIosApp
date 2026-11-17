@@ -2,10 +2,11 @@ import XCTest
 @testable import TinyWeb
 
 /// Multi-family: migration of the single enrollment, adding a
-/// second family through the Settings scan path (join route),
-/// switching A -> B -> A with no state leaking, and the gate
-/// appearing only at zero families. All node calls go through
-/// one stub transport that routes by box host, like SetupTests.
+/// second family through the Settings scan path (setup route —
+/// scanned join codes are refused), switching A -> B -> A with
+/// no state leaking, and the gate appearing only at zero
+/// families. All node calls go through one stub transport that
+/// routes by box host, like SetupTests.
 final class MultiFamilyTests: XCTestCase {
 
     override func setUp() {
@@ -180,10 +181,10 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertNil(families.activeFamilyId)
     }
 
-    // MARK: Add a second family via the Settings scan (join)
+    // MARK: Scanned join codes add nothing
 
     @MainActor
-    func testSettingsScanJoinAddsPendingFamilyAndStaysInHouse() async throws {
+    func testSettingsScanJoinCodeIsRefusedAndAddsNoFamily() async throws {
         let legacyStore = InMemoryEnrollmentStore()
         _ = try seedLegacyEnrollment(store: legacyStore)
         let families = FamilyStore.inMemory(legacyStore: legacyStore)
@@ -197,61 +198,16 @@ final class MultiFamilyTests: XCTestCase {
         let model = makeModel(familyStore: families, manager: manager, client: client)
         await model.bootstrap()
         XCTAssertEqual(model.shellRoute, .house)
-        model.selectedFeatureId = FeatureRegistry.settingsId
 
-        model.displayNameDraft = "William"
-        let joinText = EntryCode.joinString(
-            nodeBase: "https://node-b.test/api", inviteCode: "invite-b")
+        let joinText = "tinyweb://v1/join?node=https%3A%2F%2Fnode-b.test%2Fapi&code=abc123"
         model.handleSettingsScannedCode(joinText)
-        XCTAssertNotNil(model.entryRoute)
+
+        XCTAssertNil(model.entryRoute)
+        XCTAssertNotNil(model.settingsScanMessage)
         await model.submitScannedEntry()
-
-        // Added and switched to: pending, with fresh keys, and
-        // the tabs (Settings context) never went away.
-        XCTAssertEqual(model.families.count, 2)
-        XCTAssertNotEqual(model.activeFamilyId, firstRecord.id)
-        XCTAssertTrue(model.isPending)
-        XCTAssertFalse(model.isEnrolled)
-        XCTAssertEqual(model.shellRoute, .house)
-        XCTAssertEqual(model.selectedFeatureId, FeatureRegistry.settingsId)
-        XCTAssertEqual(
-            model.configuration.baseURL, URL(string: "https://node-b.test/api")!)
-        XCTAssertNotEqual(model.meta?.memberPubkey, firstRecord.meta.memberPubkey)
-        // The first family is still held, exactly as it was.
-        let firstAfter = model.families.first { $0.id == firstRecord.id }
-        XCTAssertEqual(firstAfter, firstRecord)
-        model.cancelPolling()
-    }
-
-    @MainActor
-    func testSettingsScanJoinApprovedAtOnceEnrollsWithoutLeavingSettings() async throws {
-        let legacyStore = InMemoryEnrollmentStore()
-        _ = try seedLegacyEnrollment(store: legacyStore)
-        let families = FamilyStore.inMemory(legacyStore: legacyStore)
-        let defaultNode = URL(string: "https://node-a.test/api")!
-        _ = try families.migrateIfNeeded(defaultNodeURL: defaultNode)
-        let client = multiBoxClient(statusByHost: ["node-b.test": "approved"])
-        let firstRecord = try XCTUnwrap(families.activeRecord)
-        let manager = EnrollmentManager(
-            store: families.store(for: firstRecord.id), client: client,
-            now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: manager, client: client)
-        await model.bootstrap()
-        model.selectedFeatureId = FeatureRegistry.settingsId
-
-        model.displayNameDraft = "William"
-        let joinText = EntryCode.joinString(
-            nodeBase: "https://node-b.test/api", inviteCode: "invite-b")
-        model.handleSettingsScannedCode(joinText)
-        await model.submitScannedEntry()
-
-        XCTAssertEqual(model.families.count, 2)
+        XCTAssertEqual(model.families.count, 1)
+        XCTAssertEqual(model.activeFamilyId, firstRecord.id)
         XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.shellRoute, .house)
-        XCTAssertEqual(model.selectedFeatureId, FeatureRegistry.settingsId)
-        XCTAssertEqual(
-            model.configuration.baseURL, URL(string: "https://node-b.test/api")!)
-        XCTAssertNotNil(model.signedClient)
     }
 
     // MARK: Switch A -> B -> A
@@ -349,7 +305,7 @@ final class MultiFamilyTests: XCTestCase {
     }
 
     @MainActor
-    func testFirstFamilyJoinWaitsOnThePendingGate() async throws {
+    func testFirstFamilyJoinCodeIsRefusedAtTheGate() async throws {
         let families = FamilyStore.inMemory(
             legacyStore: InMemoryEnrollmentStore())
         let client = multiBoxClient()
@@ -360,16 +316,14 @@ final class MultiFamilyTests: XCTestCase {
         await model.bootstrap()
         XCTAssertEqual(model.shellRoute, .startGate)
 
-        model.displayNameDraft = "Joiner"
-        let joinText = EntryCode.joinString(
-            nodeBase: "https://node-b.test/api", inviteCode: "invite-b")
+        let joinText = "tinyweb://v1/join?node=https%3A%2F%2Fnode-b.test%2Fapi&code=abc123"
         model.handleScannedEntryCode(joinText)
         await model.submitScannedEntry()
 
-        XCTAssertEqual(model.families.count, 1)
-        XCTAssertTrue(model.isPending)
-        XCTAssertEqual(model.shellRoute, .pendingGate)
-        XCTAssertTrue(model.showsEnrollmentGate)
+        XCTAssertNil(model.entryRoute)
+        XCTAssertNotNil(model.scanMessage)
+        XCTAssertTrue(model.families.isEmpty)
+        XCTAssertEqual(model.shellRoute, .startGate)
         model.cancelPolling()
     }
 }

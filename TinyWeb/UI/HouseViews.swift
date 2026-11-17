@@ -60,7 +60,7 @@ struct HouseView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Bedrooms").font(.title3).bold()
             if model.houseLayout.bedrooms.isEmpty {
-                Text("No one here yet. Invite someone at the front door.")
+                Text("No one here yet. Let someone in at the front door.")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -387,9 +387,9 @@ struct KitchenView: View {
     }
 }
 
-/// Front door: joining lives here. Scan to join or set up another
-/// family, family switching, inviting, and the in-person
-/// (Bluetooth presence) approval entry point for letting someone in.
+/// Front door: joining lives here. Scan to set up another
+/// family, family switching, and the in-person (Bluetooth
+/// presence) approval entry point for letting someone in.
 struct FrontDoorView: View {
     @ObservedObject var model: AppModel
     @State private var showEntryScanner = false
@@ -406,7 +406,6 @@ struct FrontDoorView: View {
                     if model.entryRoute != nil {
                         NameCard(model: model)
                     }
-                    InviteCard(model: model)
                     ApproveJoinCard(model: model, onScan: { showJoinerScanner = true })
                     if model.isPending {
                         PendingCard(model: model)
@@ -468,13 +467,13 @@ struct FrontDoorView: View {
     private var joinOrSetUpCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Join or set up").font(.title3).bold()
-                Text("Scan the code inside a family box to set up a new family, or a code a parent shows you to join theirs.")
+                Text("Set up a family").font(.title3).bold()
+                Text("Scan the code inside a family box to set up a new family.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button {
                     showEntryScanner = true
                 } label: {
-                    Label("Scan a code to join or set up", systemImage: "qrcode.viewfinder")
+                    Label("Scan a code to set up", systemImage: "qrcode.viewfinder")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)

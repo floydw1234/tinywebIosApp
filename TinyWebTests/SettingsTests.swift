@@ -138,25 +138,21 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testSettingsScanRoutesJoinPayloadLikeTheGate() {
+    func testSettingsScanRefusesJoinCodeLikeTheGate() {
         let gateModel = makeModel(
             store: InMemoryEnrollmentStore(), client: stubNode(fresh: false))
         let settingsModel = makeModel(
             store: InMemoryEnrollmentStore(), client: stubNode(fresh: false))
-        let joinText = EntryCode.joinString(
-            nodeBase: "https://box.example/api", inviteCode: "abc123code")
+        let joinText = "tinyweb://v1/join?node=https%3A%2F%2Fbox.example%2Fapi&code=abc123code"
 
         gateModel.handleScannedEntryCode(joinText)
         settingsModel.handleSettingsScannedCode(joinText)
 
-        let gateRoute = gateModel.entryRoute
-        let settingsRoute = settingsModel.entryRoute
-        let expectedRoute = EntryRoute.join(
-            nodeURL: URL(string: "https://box.example/api")!,
-            inviteCode: "abc123code")
-        XCTAssertEqual(gateRoute, expectedRoute)
-        XCTAssertEqual(settingsRoute, expectedRoute)
-        XCTAssertNil(settingsModel.settingsScanMessage)
+        XCTAssertNil(gateModel.entryRoute)
+        XCTAssertNil(settingsModel.entryRoute)
+        XCTAssertNotNil(gateModel.scanMessage)
+        XCTAssertEqual(settingsModel.settingsScanMessage, gateModel.scanMessage)
+        XCTAssertEqual(settingsModel.scanMessage, gateModel.scanMessage)
     }
 
     @MainActor
@@ -203,22 +199,18 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testEnrolledSettingsScanJoinRoutesToNameStepAndKeepsEnrollment() async throws {
+    func testEnrolledSettingsScanJoinCodeIsRefusedAndKeepsEnrollment() async throws {
         let store = InMemoryEnrollmentStore()
         let model = await enrolledModel(store: store)
         let metaBefore = model.meta
         let storedMetaBefore = try store.loadMeta()
         let nodeBefore = model.configuration.baseURL
 
-        let otherJoin = EntryCode.joinString(
-            nodeBase: "https://other.example/api", inviteCode: "abc123code")
+        let otherJoin = "tinyweb://v1/join?node=https%3A%2F%2Fother.example%2Fapi&code=abc123code"
         model.handleSettingsScannedCode(otherJoin)
 
-        let expectedRoute = EntryRoute.join(
-            nodeURL: URL(string: "https://other.example/api")!,
-            inviteCode: "abc123code")
-        XCTAssertEqual(model.entryRoute, expectedRoute)
-        XCTAssertNil(model.settingsScanMessage)
+        XCTAssertNil(model.entryRoute)
+        XCTAssertNotNil(model.settingsScanMessage)
         XCTAssertTrue(model.isEnrolled)
         XCTAssertEqual(model.meta, metaBefore)
         let storedMetaAfter = try store.loadMeta()

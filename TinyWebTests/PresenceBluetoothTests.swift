@@ -304,7 +304,9 @@ final class PresenceBluetoothTests: XCTestCase {
             signature: signature, message: digest, publicKey: parent.device.publicKey))
     }
 
-    func testApproveWithoutPresenceKeepsOldFieldShape() async throws {
+    /// A node refusal of a presence approval surfaces unchanged,
+    /// and the refused request still carried the proof.
+    func testApproveWithPresenceSurfacesNodeRefusal() async throws {
         let store = InMemoryEnrollmentStore()
         _ = try makeParent(store: store)
         let joinerMember = try SodiumKit.generateSignKeyPair()
@@ -316,22 +318,27 @@ final class PresenceBluetoothTests: XCTestCase {
         var captured: URLRequest?
         let client = stubClient { request in
             captured = request
-            return (200, Data("""
-                {"status":"approved","member_pubkey":"\(joinerMember.publicKey.twHex)",\
-                "device_pubkey":"\(joinerDevice.publicKey.twHex)","approver":"parent"}
-                """.utf8))
+            return (403, Data(#"{"error":"Approver is not an enrolled member"}"#.utf8))
         }
         let manager = EnrollmentManager(
             store: store, client: client, now: { self.fixedNow })
 
-        _ = try await manager.approvePendingJoin(pending)
-
+        do {
+            _ = try await manager.approvePendingJoin(
+                pending,
+                presenceNonceHex: String(repeating: "ab", count: 32),
+                presenceSignatureHex: String(repeating: "cd", count: 64))
+            XCTFail("expected the 403 to surface")
+        } catch let error as TinyWebClientError {
+            XCTAssertEqual(error, .node(
+                status: 403, message: "Approver is not an enrolled member"))
+        }
         let request = try XCTUnwrap(captured)
         let fields = try jsonBody(of: request)
-        XCTAssertEqual(Set(fields.keys), [
-            "code", "timestamp", "signature",
-            "approver_member_pubkey", "approver_device_pubkey",
-        ])
+        XCTAssertEqual(fields["presence_nonce"] as? String,
+                       String(repeating: "ab", count: 32))
+        XCTAssertEqual(fields["presence_signature"] as? String,
+                       String(repeating: "cd", count: 64))
     }
 
     // MARK: Joiner signing
