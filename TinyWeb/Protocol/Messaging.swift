@@ -85,20 +85,27 @@ public struct ConversationList: Equatable {
 /// A 1:1 message plus its decrypted text, mirroring the page's
 /// `DecodedMessage` (Messages.tsx `decodeAll`). `text` is nil when
 /// the payload does not decrypt for us — never an error string.
-public struct DecodedDirectMessage: Equatable {
+public struct DecodedDirectMessage: Equatable, Identifiable {
     public var message: Message
+    /// Display text (payload v2 already decoded); nil when the
+    /// payload does not decrypt for us.
     public var text: String?
+    /// Thread-item id of the message this one replies to, if any.
+    public var replyTo: String?
     public var senderHex: String
     public var isMine: Bool
     public var partnerHex: String
 
-    public init(message: Message, text: String?, senderHex: String, isMine: Bool, partnerHex: String) {
+    public init(message: Message, text: String?, senderHex: String, isMine: Bool, partnerHex: String, replyTo: String? = nil) {
         self.message = message
         self.text = text
         self.senderHex = senderHex
         self.isMine = isMine
         self.partnerHex = partnerHex
+        self.replyTo = replyTo
     }
+
+    public var id: String { message.threadItemId }
 }
 
 /// 1:1 messaging + calendar-event client logic, mirroring
@@ -132,12 +139,14 @@ public enum Messaging {
         return Message(header: header, encryptedPayload: payload, signature: signature)
     }
 
-    /// `createDirectMessage`: one recipient, raw UTF-8 text.
+    /// `createDirectMessage`: one recipient. Plain sends stay
+    /// v1 plain text; a reply sends the payload v2 JSON.
     public static func makeDirectMessage(
         recipientPubkey: Data,
         text: String,
         identity: TinyWebIdentity,
-        timestamp: UInt64 = UInt64(Date().timeIntervalSince1970)
+        timestamp: UInt64 = UInt64(Date().timeIntervalSince1970),
+        replyTo: String? = nil
     ) throws -> Message {
         let header = MessageHeader(
             version: 1,
@@ -148,7 +157,7 @@ public enum Messaging {
         )
         return try makeSignedMessage(
             header: header,
-            plaintext: Data(text.utf8),
+            plaintext: Data(MessagePayload.encode(text: text, replyTo: replyTo).utf8),
             memberKeyPair: identity.member
         )
     }
@@ -198,12 +207,15 @@ public enum Messaging {
                     .map { $0.twHex }
                     .first { $0 != myHex } ?? senderHex
             }
+            let raw = decryptText(of: message, ourKeyPair: ourKeyPair)
+            let payload = raw.map { MessagePayload.decode($0) }
             return DecodedDirectMessage(
                 message: message,
-                text: decryptText(of: message, ourKeyPair: ourKeyPair),
+                text: payload?.text,
                 senderHex: senderHex,
                 isMine: senderHex == myHex,
-                partnerHex: partnerHex
+                partnerHex: partnerHex,
+                replyTo: payload?.replyTo
             )
         }
     }

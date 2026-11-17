@@ -26,14 +26,16 @@ public struct GroupThreadItem: Identifiable, Equatable {
     public var isMine: Bool
     public var senderHex: String
     public var timestamp: UInt64
+    public var replyTo: String?
 
-    public init(id: String, text: String?, error: String?, isMine: Bool, senderHex: String, timestamp: UInt64) {
+    public init(id: String, text: String?, error: String?, isMine: Bool, senderHex: String, timestamp: UInt64, replyTo: String? = nil) {
         self.id = id
         self.text = text
         self.error = error
         self.isMine = isMine
         self.senderHex = senderHex
         self.timestamp = timestamp
+        self.replyTo = replyTo
     }
 }
 
@@ -136,6 +138,10 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var events: [NodeEvent] = []
     @Published public private(set) var directThread: [DecodedDirectMessage] = []
     @Published public private(set) var groupThread: [GroupThreadItem] = []
+    /// Resolved reactions for the open thread, by target id.
+    @Published public private(set) var reactionsByTarget: [String: [ReactionBadge]] = [:]
+    @Published public private(set) var resolvedReactions: [NodeReaction] = []
+    private var lastReactionUpdatedAt: [String: UInt64] = [:]
     @Published public private(set) var isLoading: Bool = false
 
     // Presentation
@@ -1214,20 +1220,65 @@ public final class AppModel: ObservableObject {
                 userPubkeyHex: me, withPubkeyHex: partnerHex
             )
             directThread = Messaging.decodeDirect(messages: messages, ourKeyPair: identity.member)
+            await loadReactions(context: partnerHex)
         } catch { surface(error) }
     }
 
-    public func sendDirectMessage(to partnerHex: String, text: String) async {
+    public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let client = signedClient else { return }
         do {
             let identity = try enrollmentManager.identity()
             let message = try Messaging.makeDirectMessage(
                 recipientPubkey: TinyWebHex.decode(partnerHex),
-                text: trimmed, identity: identity
+                text: trimmed, identity: identity, replyTo: replyTo
             )
             try await client.submitMessage(message.encoded())
             await loadDirectThread(partnerHex: partnerHex)
+        } catch { surface(error) }
+    }
+
+    // MARK: Reactions
+
+    public func loadReactions(context: String) async {
+        guard let client = signedClient else { return }
+        do {
+            let fetched = try await client.getReactions(context: context)
+            resolvedReactions = Reactions.resolve(fetched)
+            var byTarget: [String: [ReactionBadge]] = [:]
+            for targetId in Set(resolvedReactions.map(\.target_id)) {
+                byTarget[targetId] = Reactions.badges(for: targetId, in: resolvedReactions, myMemberHex: myPubkeyHex)
+            }
+            reactionsByTarget = byTarget
+            for reaction in resolvedReactions where reaction.actor_member_pubkey == myPubkeyHex {
+                lastReactionUpdatedAt[reaction.target_id] = max(lastReactionUpdatedAt[reaction.target_id] ?? 0, reaction.updated_at)
+            }
+        } catch { surface(error) }
+    }
+
+    public func badges(for targetId: String) -> [ReactionBadge] { reactionsByTarget[targetId] ?? [] }
+
+    public func myReactionEmoji(for targetId: String) -> String? {
+        Reactions.myEmoji(for: targetId, in: resolvedReactions, myMemberHex: myPubkeyHex)
+    }
+
+    /// Tapping your own existing reaction removes it; any other
+    /// pick sets (or replaces) yours on that message.
+    public func toggleReaction(targetId: String, context: String, emoji: String) async {
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let removing = myReactionEmoji(for: targetId) == emoji
+            let now = UInt64(Date().timeIntervalSince1970)
+            let updatedAt = max(now, (lastReactionUpdatedAt[targetId] ?? 0) + 1)
+            lastReactionUpdatedAt[targetId] = updatedAt
+            let bytes = try Reactions.buildReactionEnvelope(
+                targetId: targetId, context: context,
+                emoji: removing ? "" : emoji, removed: removing,
+                identity: identity, now: updatedAt
+            )
+            try await client.submitReaction(bytes)
+            await loadReactions(context: context)
         } catch { surface(error) }
     }
 
@@ -1264,25 +1315,28 @@ public final class AppModel: ObservableObject {
                 .sorted { $0.header.timestamp < $1.header.timestamp }
             groupThread = mine.map { message in
                 let result = groupSessions.decryptGroupMessage(message)
+                let payload = result.text.map { MessagePayload.decode($0) }
                 return GroupThreadItem(
-                    id: "\(message.sessionId.twHex):\(message.header.senderPubkey.twHex):\(message.messageIndex):\(message.header.timestamp)",
-                    text: result.text,
+                    id: message.threadItemId,
+                    text: payload?.text ?? result.text,
                     error: result.error,
                     isMine: message.header.senderPubkey.twHex == me,
                     senderHex: message.header.senderPubkey.twHex,
-                    timestamp: message.header.timestamp
+                    timestamp: message.header.timestamp,
+                    replyTo: payload?.replyTo
                 )
             }
+            await loadReactions(context: group.group_id)
         } catch { surface(error) }
     }
 
     /// On sessionRetired the draft is kept by the view and the
     /// user presses Send again — never silently resent.
-    public func sendGroupMessage(group: NodeGroup, text: String) async {
+    public func sendGroupMessage(group: NodeGroup, text: String, replyTo: String? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let client = signedClient else { return }
         do {
-            let sent = try await groupSessions.sendGroupText(using: client, group: group, text: trimmed)
+            let sent = try await groupSessions.sendGroupText(using: client, group: group, text: trimmed, replyTo: replyTo)
             let warnings = sent.shareWarnings + sent.metadataWarnings
             if !warnings.isEmpty { warningMessage = warnings.joined(separator: "\n") }
             await loadGroupThread(group: group)

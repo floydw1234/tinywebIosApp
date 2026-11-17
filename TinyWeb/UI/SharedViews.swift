@@ -57,17 +57,37 @@ struct GlassCard<Content: View>: View {
     }
 }
 
-/// One chat bubble (mine right, theirs left).
+/// One chat bubble (mine right, theirs left), with an optional
+/// quoted reply preview above it and reaction badges below it.
 struct MessageBubble: View {
     let text: String?
     let errorText: String?
     let isMine: Bool
     let timeLabel: String
+    var quotedText: String? = nil
+    var badges: [ReactionBadge] = []
+    var showsTime: Bool = true
+    var onTapQuoted: (() -> Void)? = nil
+    var onBadgeTap: ((String) -> Void)? = nil
 
     var body: some View {
         HStack {
             if isMine { Spacer(minLength: 48) }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
+                if let quotedText {
+                    Button {
+                        onTapQuoted?()
+                    } label: {
+                        Text(quotedText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
                 if let text {
                     Text(text)
                 } else {
@@ -75,7 +95,29 @@ struct MessageBubble: View {
                         .italic()
                         .foregroundStyle(.secondary)
                 }
-                Text(timeLabel).font(.caption2).foregroundStyle(.secondary)
+                if showsTime {
+                    Text(timeLabel).font(.caption2).foregroundStyle(.secondary)
+                }
+                if !badges.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(badges, id: \.emoji) { badge in
+                            Button {
+                                onBadgeTap?(badge.emoji)
+                            } label: {
+                                Text(badge.count > 1 ? "\(badge.emoji) \(badge.count)" : badge.emoji)
+                                    .font(.caption)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        badge.includesMine ? Color.blue.opacity(0.3) : Color.secondary.opacity(0.2),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(badge.emoji) reaction, \(badge.count)")
+                        }
+                    }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -88,13 +130,34 @@ struct MessageBubble: View {
     }
 }
 
-/// Pinned glass compose bar (used via safeAreaInset).
+/// Pinned glass compose bar (used via safeAreaInset). In reply
+/// mode it shows the quoted preview with a cancel option.
 struct ComposeBar: View {
     @Binding var draft: String
+    var replyPreview: String? = nil
+    var onCancelReply: (() -> Void)? = nil
     var onSend: () -> Void
 
     var body: some View {
-        GlassEffectContainer(spacing: 8) {
+        VStack(spacing: 6) {
+            if let replyPreview {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrowshape.turn.up.left")
+                    Text(replyPreview).font(.caption).lineLimit(2)
+                    Spacer()
+                    Button {
+                        onCancelReply?()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel reply")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+            }
+            GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 TextField("Message", text: $draft, axis: .vertical)
                     .lineLimit(1...4)
@@ -106,6 +169,7 @@ struct ComposeBar: View {
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
             }
         }
         .padding(.horizontal)

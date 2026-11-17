@@ -465,7 +465,8 @@ public final class GroupSessionManager {
         groupIdHex: String,
         membersHex: [String],
         text: String,
-        now: UInt64 = UInt64(Date().timeIntervalSince1970)
+        now: UInt64 = UInt64(Date().timeIntervalSince1970),
+        replyTo: String? = nil
     ) throws -> (send: EncryptedGroupSend, metadataEnvelopes: [Data]) {
         let identity = try identity()
         guard let sessionIdHex = currentOwnSessionId(groupIdHex: groupIdHex) else {
@@ -498,7 +499,7 @@ public final class GroupSessionManager {
               let sessionId = try? TinyWebHex.decode(sessionIdHex) else {
             throw GroupSessionError.malformed("group/session id is not hex")
         }
-        let plaintext = GroupMessage(text: text, groupId: groupId, mediaRef: Data(), replyToTimestamp: 0).encoded()
+        let plaintext = GroupMessage(text: MessagePayload.encode(text: text, replyTo: replyTo), groupId: groupId, mediaRef: Data(), replyToTimestamp: 0).encoded()
         let nonce = Ratchet.messageNonce(messageKey: messageKey)
         let aad = Ratchet.groupMessageAAD(
             groupId: groupId, sessionId: sessionId, index: index,
@@ -725,11 +726,12 @@ public final class GroupSessionManager {
         using client: TinyWebClient,
         group: NodeGroup,
         text: String,
-        now: UInt64 = UInt64(Date().timeIntervalSince1970)
+        now: UInt64 = UInt64(Date().timeIntervalSince1970),
+        replyTo: String? = nil
     ) async throws -> EncryptedGroupSend {
         let ensured = try await ensureSession(using: client, groupIdHex: group.group_id)
         var encrypted = try encryptGroupMessage(
-            groupIdHex: group.group_id, membersHex: group.members, text: text, now: now
+            groupIdHex: group.group_id, membersHex: group.members, text: text, now: now, replyTo: replyTo
         )
         encrypted.send.shareWarnings = ensured.warnings
         for envelopeBytes in encrypted.metadataEnvelopes {

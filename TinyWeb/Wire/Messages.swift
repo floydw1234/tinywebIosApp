@@ -657,6 +657,83 @@ public struct CalendarEvent: Equatable {
     }
 }
 
+/// A tapback-style reaction to one thread item (content type
+/// 163, `MessageReaction`): the newest record per
+/// (target_id, actor_member_pubkey) wins on the node.
+public struct MessageReaction: Equatable {
+    public var targetId: String
+    public var context: String
+    public var emoji: String // "" when removed
+    public var removed: Bool
+    public var updatedAt: UInt64
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var signature: Data
+
+    public init(
+        targetId: String = "",
+        context: String = "",
+        emoji: String = "",
+        removed: Bool = false,
+        updatedAt: UInt64 = 0,
+        actorMemberPubkey: Data = Data(),
+        actorDevicePubkey: Data = Data(),
+        signature: Data = Data()
+    ) {
+        self.targetId = targetId
+        self.context = context
+        self.emoji = emoji
+        self.removed = removed
+        self.updatedAt = updatedAt
+        self.actorMemberPubkey = actorMemberPubkey
+        self.actorDevicePubkey = actorDevicePubkey
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeStringField(1, targetId)
+        w.writeStringField(2, context)
+        w.writeStringField(3, emoji)
+        w.writeBoolField(4, removed)
+        w.writeUInt64Field(5, updatedAt)
+        w.writeBytesField(6, actorMemberPubkey)
+        w.writeBytesField(7, actorDevicePubkey)
+        w.writeBytesField(8, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): targetId = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (2, 2): context = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (3, 2): emoji = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (4, 0): removed = try r.readVarint() != 0
+            case (5, 0): updatedAt = try r.readVarint()
+            case (6, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (7, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (8, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+public extension Message {
+    /// The thread-item id reactions and replies point at. One
+    /// construction for every thread: group rows already use it
+    /// (`GroupThreadItem.id` in AppModel.loadGroupThread), and a
+    /// direct message uses the same fields (its sessionId is
+    /// empty and its messageIndex is 0 on the wire).
+    var threadItemId: String {
+        "\(sessionId.twHex):\(header.senderPubkey.twHex):\(messageIndex):\(header.timestamp)"
+    }
+}
+
 public struct ConversationMetadata: Equatable {
     public var groupId: Data
     public var senderMemberPubkey: Data

@@ -245,6 +245,48 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWREACT (message reactions, content type 163)
+
+    /// SHA256("TWREACT\0" || lp(target_id) || lp(context) ||
+    /// lp(emoji) || removed(1 byte) || u64le(updated_at) ||
+    /// actor_member_pubkey || actor_device_pubkey), where lp is a
+    /// u32le length prefix + UTF-8 bytes. Signature excluded;
+    /// signed with the actor DEVICE key.
+    public static func reactionDigest(reaction: MessageReaction) -> Data {
+        reactionDigest(
+            targetId: reaction.targetId, context: reaction.context,
+            emoji: reaction.emoji, removed: reaction.removed,
+            updatedAt: reaction.updatedAt,
+            actorMemberPubkey: reaction.actorMemberPubkey,
+            actorDevicePubkey: reaction.actorDevicePubkey
+        )
+    }
+
+    public static func reactionDigest(
+        targetId: String,
+        context: String,
+        emoji: String,
+        removed: Bool,
+        updatedAt: UInt64,
+        actorMemberPubkey: Data,
+        actorDevicePubkey: Data
+    ) -> Data {
+        var parts: [Data] = [Data("TWREACT\0".utf8)]
+        func lp(_ string: String) {
+            let bytes = Data(string.utf8)
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        lp(targetId)
+        lp(context)
+        lp(emoji)
+        parts.append(Data([removed ? 1 : 0]))
+        parts.append(u64le(updatedAt))
+        parts.append(actorMemberPubkey)
+        parts.append(actorDevicePubkey)
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
 
     /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||

@@ -82,6 +82,12 @@ struct DirectThreadView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
     @State private var draft = ""
+    @State private var replyState = ComposerReplyState()
+    @State private var revealTimestamps = false
+
+    private var textById: [String: String] {
+        Dictionary(model.directThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -92,30 +98,62 @@ struct DirectThreadView: View {
                     description: Text("Send the first encrypted message.")
                 )
             } else {
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(Array(model.directThread.enumerated()), id: \.offset) { _, item in
-                            MessageBubble(
-                                text: item.text,
-                                errorText: item.text == nil ? "message could not be decrypted" : nil,
-                                isMine: item.isMine,
-                                timeLabel: AppModel.formatTime(item.message.header.timestamp)
-                            )
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            ForEach(model.directThread) { item in
+                                ThreadMessageRow(
+                                    text: item.text,
+                                    errorText: item.text == nil ? "message could not be decrypted" : nil,
+                                    isMine: item.isMine,
+                                    timeLabel: AppModel.formatTime(item.message.header.timestamp),
+                                    quotedText: item.replyTo.flatMap { textById[$0] },
+                                    badges: model.badges(for: item.id),
+                                    revealTimestamp: revealTimestamps,
+                                    onTapQuoted: {
+                                        if let target = item.replyTo {
+                                            withAnimation { proxy.scrollTo(target, anchor: .center) }
+                                        }
+                                    },
+                                    onReact: { emoji in
+                                        Task { await model.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
+                                    },
+                                    onBadgeTap: { emoji in
+                                        Task { await model.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
+                                    },
+                                    onReply: {
+                                        replyState.beginReply(to: item.id, preview: item.text)
+                                    }
+                                )
+                                .id(item.id)
+                            }
                         }
+                        .padding()
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 20)
+                                .onChanged { value in
+                                    if value.translation.width < -30 { revealTimestamps = true }
+                                }
+                                .onEnded { _ in revealTimestamps = false }
+                        )
                     }
-                    .padding()
+                    .defaultScrollAnchor(.bottom)
                 }
-                .defaultScrollAnchor(.bottom)
             }
         }
         .background(AppBackground())
         .navigationTitle(model.userName(forPubkeyHex: partnerHex))
         .safeAreaInset(edge: .bottom) {
-            ComposeBar(draft: $draft) {
+            ComposeBar(
+                draft: $draft,
+                replyPreview: replyState.replyPreview,
+                onCancelReply: { replyState.cancelReply() }
+            ) {
                 let text = draft
+                let replyTo = replyState.replyToId
                 Task {
-                    await model.sendDirectMessage(to: partnerHex, text: text)
-                    if model.errorMessage == nil { draft = "" }
+                    await model.sendDirectMessage(to: partnerHex, text: text, replyTo: replyTo)
+                    if model.errorMessage == nil { draft = ""; replyState.clearAfterSend() }
                 }
             }
         }
@@ -124,10 +162,71 @@ struct DirectThreadView: View {
     }
 }
 
+/// One thread row: bubble plus the drag-revealed side timestamp.
+/// Long-press picks a tapback; dragging right starts a reply.
+struct ThreadMessageRow: View {
+    let text: String?
+    let errorText: String?
+    let isMine: Bool
+    let timeLabel: String
+    var quotedText: String? = nil
+    var badges: [ReactionBadge] = []
+    var revealTimestamp: Bool = false
+    var onTapQuoted: (() -> Void)? = nil
+    var onReact: ((String) -> Void)? = nil
+    var onBadgeTap: ((String) -> Void)? = nil
+    var onReply: (() -> Void)? = nil
+    @GestureState private var dragX: CGFloat = 0
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            MessageBubble(
+                text: text, errorText: errorText, isMine: isMine, timeLabel: timeLabel,
+                quotedText: quotedText, badges: badges, showsTime: false,
+                onTapQuoted: onTapQuoted, onBadgeTap: onBadgeTap
+            )
+            if revealTimestamp {
+                Text(timeLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity)
+            }
+        }
+        .offset(x: min(max(dragX, 0), 64))
+        .animation(.easeOut(duration: 0.15), value: revealTimestamp)
+        .contextMenu {
+            ForEach(Reactions.pickerEmojis, id: \.self) { emoji in
+                Button(emoji) { onReact?(emoji) }
+            }
+            Divider()
+            Button {
+                onReply?()
+            } label: {
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .updating($dragX) { value, state, _ in
+                    state = value.translation.width
+                }
+                .onEnded { value in
+                    if value.translation.width > 60 { onReply?() }
+                }
+        )
+    }
+}
+
 struct GroupThreadView: View {
     @ObservedObject var model: AppModel
     let group: NodeGroup
     @State private var draft = ""
+    @State private var replyState = ComposerReplyState()
+    @State private var revealTimestamps = false
+
+    private var textById: [String: String] {
+        Dictionary(model.groupThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -138,37 +237,69 @@ struct GroupThreadView: View {
                     description: Text("Send the first group message.")
                 )
             } else {
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(model.groupThread) { item in
-                            VStack(alignment: item.isMine ? .trailing : .leading, spacing: 2) {
-                                if !item.isMine {
-                                    Text(model.userName(forPubkeyHex: item.senderHex))
-                                        .font(.caption2).foregroundStyle(.secondary)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            ForEach(model.groupThread) { item in
+                                VStack(alignment: item.isMine ? .trailing : .leading, spacing: 2) {
+                                    if !item.isMine {
+                                        Text(model.userName(forPubkeyHex: item.senderHex))
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    ThreadMessageRow(
+                                        text: item.text, errorText: item.error,
+                                        isMine: item.isMine,
+                                        timeLabel: AppModel.formatTime(item.timestamp),
+                                        quotedText: item.replyTo.flatMap { textById[$0] },
+                                        badges: model.badges(for: item.id),
+                                        revealTimestamp: revealTimestamps,
+                                        onTapQuoted: {
+                                            if let target = item.replyTo {
+                                                withAnimation { proxy.scrollTo(target, anchor: .center) }
+                                            }
+                                        },
+                                        onReact: { emoji in
+                                            Task { await model.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
+                                        },
+                                        onBadgeTap: { emoji in
+                                            Task { await model.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
+                                        },
+                                        onReply: {
+                                            replyState.beginReply(to: item.id, preview: item.text)
+                                        }
+                                    )
                                 }
-                                MessageBubble(
-                                    text: item.text, errorText: item.error,
-                                    isMine: item.isMine,
-                                    timeLabel: AppModel.formatTime(item.timestamp)
-                                )
+                                .id(item.id)
                             }
                         }
+                        .padding()
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 20)
+                                .onChanged { value in
+                                    if value.translation.width < -30 { revealTimestamps = true }
+                                }
+                                .onEnded { _ in revealTimestamps = false }
+                        )
                     }
-                    .padding()
+                    .defaultScrollAnchor(.bottom)
                 }
-                .defaultScrollAnchor(.bottom)
             }
         }
         .background(AppBackground())
         .navigationTitle(group.name)
         .safeAreaInset(edge: .bottom) {
-            ComposeBar(draft: $draft) {
+            ComposeBar(
+                draft: $draft,
+                replyPreview: replyState.replyPreview,
+                onCancelReply: { replyState.cancelReply() }
+            ) {
                 let text = draft
+                let replyTo = replyState.replyToId
                 Task {
                     // On "group keys rotated" errorMessage is set and
                     // the draft is kept so the user presses Send again.
-                    await model.sendGroupMessage(group: group, text: text)
-                    if model.errorMessage == nil { draft = "" }
+                    await model.sendGroupMessage(group: group, text: text, replyTo: replyTo)
+                    if model.errorMessage == nil { draft = ""; replyState.clearAfterSend() }
                 }
             }
         }

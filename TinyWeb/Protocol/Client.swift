@@ -21,6 +21,7 @@ public enum TinyWebContentType {
     public static let groupKeyShare: UInt32 = 25
     public static let conversationMetadata: UInt32 = 35
     public static let calendarEvent: UInt32 = 162
+    public static let messageReaction: UInt32 = 163
 }
 
 /// Errors thrown by `TinyWebClient`. Node failures carry the node's
@@ -819,6 +820,33 @@ public extension TinyWebClient {
             query: "for=\(forHex)&content_type=\(contentType)&limit=\(limit)", signed: true
         ))
         return reply.envelopes
+    }
+
+    // Reactions (tapbacks)
+
+    /// GET /reactions?context=[&target_id=][&include_removed=1]
+    /// (signed, member endpoints auth). The node resolves to the
+    /// newest per (target, member); removed stay hidden unless
+    /// `includeRemoved` is set.
+    func getReactions(context: String, targetId: String? = nil, includeRemoved: Bool = false) async throws -> [NodeReaction] {
+        struct Reply: Decodable { var context: String; var count: Int; var reactions: [NodeReaction] }
+        func encode(_ value: String) -> String {
+            value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? value
+        }
+        var query = "context=\(encode(context))"
+        if let targetId { query += "&target_id=\(encode(targetId))" }
+        if includeRemoved { query += "&include_removed=1" }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/reactions", query: query, signed: true
+        ))
+        return reply.reactions
+    }
+
+    /// POST /content/submit (signed, protobuf Envelope body) —
+    /// the reaction envelope path, same as shares/metadata.
+    @discardableResult
+    func submitReaction(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
     }
 
     // Events
