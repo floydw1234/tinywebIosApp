@@ -57,6 +57,56 @@ public struct ComposerReplyState: Equatable {
     public mutating func clearAfterSend() { cancelReply() }
 }
 
+/// Pure placement math for the iMessage-style reaction picker:
+/// one horizontal pill above the pressed bubble (dropped below
+/// it when there is no room above) and a compact menu below.
+/// Frames are in the thread container's coordinate space, whose
+/// origin is the top of the visible conversation area.
+public enum ReactionPickerLayout {
+    /// Six 40pt emoji buttons + spacing + pill padding.
+    public static let pillSize = CGSize(width: 264, height: 48)
+    /// Two 44pt rows plus the divider between them.
+    public static let menuSize = CGSize(width: 224, height: 89)
+    public static let spacing: CGFloat = 8
+    public static let horizontalMargin: CGFloat = 12
+
+    /// True when the pill cannot fit above the bubble without
+    /// clipping off the top of the container.
+    public static func pillIsBelow(bubbleFrame: CGRect) -> Bool {
+        bubbleFrame.minY < pillSize.height + spacing + horizontalMargin
+    }
+
+    public static func pillFrame(bubbleFrame: CGRect, containerSize: CGSize, isMine: Bool) -> CGRect {
+        let y = pillIsBelow(bubbleFrame: bubbleFrame)
+            ? bubbleFrame.maxY + spacing
+            : bubbleFrame.minY - spacing - pillSize.height
+        return CGRect(
+            x: alignedX(width: pillSize.width, bubbleFrame: bubbleFrame, containerSize: containerSize, isMine: isMine),
+            y: y, width: pillSize.width, height: pillSize.height)
+    }
+
+    public static func menuFrame(bubbleFrame: CGRect, containerSize: CGSize, isMine: Bool) -> CGRect {
+        var y = bubbleFrame.maxY + spacing
+        if pillIsBelow(bubbleFrame: bubbleFrame) {
+            y = pillFrame(bubbleFrame: bubbleFrame, containerSize: containerSize, isMine: isMine).maxY + spacing
+        }
+        // Keep the menu on screen at the bottom edge too.
+        y = min(y, max(horizontalMargin, containerSize.height - horizontalMargin - menuSize.height))
+        return CGRect(
+            x: alignedX(width: menuSize.width, bubbleFrame: bubbleFrame, containerSize: containerSize, isMine: isMine),
+            y: y, width: menuSize.width, height: menuSize.height)
+    }
+
+    /// Right-aligned to the bubble for my messages, left-aligned
+    /// for theirs, clamped inside the screen margins so long
+    /// bubbles never push the pill/menu off-screen.
+    private static func alignedX(width: CGFloat, bubbleFrame: CGRect, containerSize: CGSize, isMine: Bool) -> CGFloat {
+        let desired = isMine ? bubbleFrame.maxX - width : bubbleFrame.minX
+        let maxX = max(horizontalMargin, containerSize.width - horizontalMargin - width)
+        return min(max(desired, horizontalMargin), maxX)
+    }
+}
+
 /// One reaction as `GET /reactions` returns it (already resolved
 /// by the node to the newest per (target, member)).
 public struct NodeReaction: Codable, Equatable {

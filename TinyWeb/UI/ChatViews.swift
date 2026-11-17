@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Messages feature (id `chat`): Direct + Groups conversation list.
 struct ChatView: View {
@@ -84,6 +85,8 @@ struct DirectThreadView: View {
     @State private var draft = ""
     @State private var replyState = ComposerReplyState()
     @State private var revealTimestamps = false
+    @State private var focusedMessageId: String?
+    @State private var bubbleFrames: [String: CGRect] = [:]
 
     private var textById: [String: String] {
         Dictionary(model.directThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -98,46 +101,87 @@ struct DirectThreadView: View {
                     description: Text("Send the first encrypted message.")
                 )
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 8) {
-                            ForEach(model.directThread) { item in
-                                ThreadMessageRow(
-                                    text: item.text,
-                                    errorText: item.text == nil ? "message could not be decrypted" : nil,
-                                    isMine: item.isMine,
-                                    timeLabel: AppModel.formatTime(item.message.header.timestamp),
-                                    quotedText: item.replyTo.flatMap { textById[$0] },
-                                    badges: model.badges(for: item.id),
-                                    revealTimestamp: revealTimestamps,
-                                    onTapQuoted: {
-                                        if let target = item.replyTo {
-                                            withAnimation { proxy.scrollTo(target, anchor: .center) }
-                                        }
-                                    },
-                                    onReact: { emoji in
-                                        Task { await model.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
-                                    },
-                                    onBadgeTap: { emoji in
-                                        Task { await model.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
-                                    },
-                                    onReply: {
-                                        replyState.beginReply(to: item.id, preview: item.text)
-                                    }
-                                )
-                                .id(item.id)
-                            }
+                GeometryReader { container in
+                    ZStack(alignment: .topLeading) {
+                        if focusedMessageId != nil {
+                            Color.black.opacity(0.12)
                         }
-                        .padding()
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 20)
-                                .onChanged { value in
-                                    if value.translation.width < -30 { revealTimestamps = true }
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                VStack(spacing: 8) {
+                                    ForEach(model.directThread) { item in
+                                        ThreadMessageRow(
+                                            messageId: item.id,
+                                            text: item.text,
+                                            errorText: item.text == nil ? "message could not be decrypted" : nil,
+                                            isMine: item.isMine,
+                                            timeLabel: AppModel.formatTime(item.message.header.timestamp),
+                                            quotedText: item.replyTo.flatMap { textById[$0] },
+                                            badges: model.badges(for: item.id),
+                                            revealTimestamp: revealTimestamps,
+                                            isFocused: focusedMessageId == item.id,
+                                            isDimmed: focusedMessageId != nil && focusedMessageId != item.id,
+                                            onTapQuoted: {
+                                                if let target = item.replyTo {
+                                                    withAnimation { proxy.scrollTo(target, anchor: .center) }
+                                                }
+                                            },
+                                            onBadgeTap: { emoji in
+                                                Task { await model.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
+                                            },
+                                            onReply: {
+                                                replyState.beginReply(to: item.id, preview: item.text)
+                                            },
+                                            onLongPress: {
+                                                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                                                    focusedMessageId = item.id
+                                                }
+                                            }
+                                        )
+                                        .id(item.id)
+                                    }
                                 }
-                                .onEnded { _ in revealTimestamps = false }
-                        )
+                                .padding()
+                                .simultaneousGesture(
+                                    DragGesture(minimumDistance: 20)
+                                        .onChanged { value in
+                                            if value.translation.width < -30 { revealTimestamps = true }
+                                        }
+                                        .onEnded { _ in revealTimestamps = false }
+                                )
+                            }
+                            .scrollDisabled(focusedMessageId != nil)
+                            .defaultScrollAnchor(.bottom)
+                        }
+                        if let focusedId = focusedMessageId,
+                           let item = model.directThread.first(where: { $0.id == focusedId }),
+                           let frame = bubbleFrames[focusedId] {
+                            ReactionPickerOverlay(
+                                bubbleFrame: frame,
+                                containerSize: container.size,
+                                isMine: item.isMine,
+                                myEmoji: model.myReactionEmoji(for: item.id),
+                                canCopy: item.text != nil,
+                                onPick: { emoji in
+                                    focusedMessageId = nil
+                                    Task { await model.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
+                                },
+                                onReply: {
+                                    focusedMessageId = nil
+                                    replyState.beginReply(to: item.id, preview: item.text)
+                                },
+                                onCopy: {
+                                    focusedMessageId = nil
+                                    if let text = item.text { UIPasteboard.general.string = text }
+                                },
+                                onDismiss: { focusedMessageId = nil }
+                            )
+                            .transition(.opacity)
+                            .zIndex(1)
+                        }
                     }
-                    .defaultScrollAnchor(.bottom)
+                    .coordinateSpace(name: "thread")
+                    .onPreferenceChange(BubbleFramePreferenceKey.self) { bubbleFrames = $0 }
                 }
             }
         }
@@ -162,9 +206,131 @@ struct DirectThreadView: View {
     }
 }
 
+/// Bubble frames in the thread container's coordinate space,
+/// keyed by thread-item id, so the picker can anchor to the
+/// pressed bubble where it already sits (no copy is rendered).
+struct BubbleFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+/// iMessage-style picker for one pressed bubble: a dim tap-catcher
+/// (tap dismisses), one horizontal glass pill, and a compact
+/// glass Reply/Copy menu below. Placement comes from
+/// `ReactionPickerLayout` (pill drops below at the top edge).
+struct ReactionPickerOverlay: View {
+    let bubbleFrame: CGRect
+    let containerSize: CGSize
+    let isMine: Bool
+    var myEmoji: String? = nil
+    var canCopy: Bool = true
+    var onPick: (String) -> Void
+    var onReply: () -> Void
+    var onCopy: () -> Void
+    var onDismiss: () -> Void
+
+    var body: some View {
+        let pill = ReactionPickerLayout.pillFrame(
+            bubbleFrame: bubbleFrame, containerSize: containerSize, isMine: isMine)
+        let menu = ReactionPickerLayout.menuFrame(
+            bubbleFrame: bubbleFrame, containerSize: containerSize, isMine: isMine)
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+            ReactionPill(myEmoji: myEmoji, onPick: onPick)
+                .offset(x: pill.minX, y: pill.minY)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+            ReactionActionMenu(canCopy: canCopy, onReply: onReply, onCopy: onCopy)
+                .offset(x: menu.minX, y: menu.minY)
+                .transition(.scale(scale: 0.9).combined(with: .opacity))
+        }
+        .frame(width: containerSize.width, height: containerSize.height)
+    }
+}
+
+/// The six tapbacks in one horizontal glass pill, in picker order.
+struct ReactionPill: View {
+    var myEmoji: String? = nil
+    var onPick: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Reactions.pickerEmojis, id: \.self) { emoji in
+                Button {
+                    onPick(emoji)
+                } label: {
+                    Text(emoji)
+                        .font(.title3)
+                        .frame(width: 38, height: 38)
+                        .background(
+                            myEmoji == emoji ? Color.secondary.opacity(0.4) : Color.clear,
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("React \(emoji)")
+                .accessibilityAddTraits(myEmoji == emoji ? [.isSelected] : [])
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .frame(
+            width: ReactionPickerLayout.pillSize.width,
+            height: ReactionPickerLayout.pillSize.height)
+        .glassEffect(.regular, in: Capsule())
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Reactions")
+    }
+}
+
+/// Compact glass menu below the pressed bubble: Reply, Copy only.
+struct ReactionActionMenu: View {
+    var canCopy: Bool = true
+    var onReply: () -> Void
+    var onCopy: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            menuRow("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
+            Divider().padding(.leading, 16)
+            menuRow("Copy", systemImage: "doc.on.doc", action: onCopy)
+                .disabled(!canCopy)
+                .opacity(canCopy ? 1 : 0.4)
+        }
+        .frame(
+            width: ReactionPickerLayout.menuSize.width,
+            height: ReactionPickerLayout.menuSize.height)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
+    }
+
+    private func menuRow(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(title)
+                Spacer()
+                Image(systemName: systemImage)
+            }
+            .font(.body)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// One thread row: bubble plus the drag-revealed side timestamp.
-/// Long-press picks a tapback; dragging right starts a reply.
+/// Long-press focuses the bubble in place (the thread overlay
+/// shows the reaction pill); dragging right starts a reply.
 struct ThreadMessageRow: View {
+    let messageId: String
     let text: String?
     let errorText: String?
     let isMine: Bool
@@ -172,10 +338,12 @@ struct ThreadMessageRow: View {
     var quotedText: String? = nil
     var badges: [ReactionBadge] = []
     var revealTimestamp: Bool = false
+    var isFocused: Bool = false
+    var isDimmed: Bool = false
     var onTapQuoted: (() -> Void)? = nil
-    var onReact: ((String) -> Void)? = nil
     var onBadgeTap: ((String) -> Void)? = nil
     var onReply: (() -> Void)? = nil
+    var onLongPress: (() -> Void)? = nil
     @GestureState private var dragX: CGFloat = 0
 
     var body: some View {
@@ -185,6 +353,17 @@ struct ThreadMessageRow: View {
                 quotedText: quotedText, badges: badges, showsTime: false,
                 onTapQuoted: onTapQuoted, onBadgeTap: onBadgeTap
             )
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: BubbleFramePreferenceKey.self,
+                        value: [messageId: geometry.frame(in: .named("thread"))])
+                }
+            }
+            .scaleEffect(isFocused ? 1.04 : 1)
+            .shadow(
+                color: .black.opacity(isFocused ? 0.25 : 0),
+                radius: isFocused ? 12 : 0, y: isFocused ? 4 : 0)
             if revealTimestamp {
                 Text(timeLabel)
                     .font(.caption2)
@@ -193,17 +372,14 @@ struct ThreadMessageRow: View {
             }
         }
         .offset(x: min(max(dragX, 0), 64))
+        .opacity(isDimmed ? 0.35 : 1)
+        .blur(radius: isDimmed ? 1.5 : 0)
         .animation(.easeOut(duration: 0.15), value: revealTimestamp)
-        .contextMenu {
-            ForEach(Reactions.pickerEmojis, id: \.self) { emoji in
-                Button(emoji) { onReact?(emoji) }
-            }
-            Divider()
-            Button {
-                onReply?()
-            } label: {
-                Label("Reply", systemImage: "arrowshape.turn.up.left")
-            }
+        .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isFocused)
+        .animation(.easeOut(duration: 0.2), value: isDimmed)
+        .zIndex(isFocused ? 1 : 0)
+        .onLongPressGesture(minimumDuration: 0.4) {
+            onLongPress?()
         }
         .gesture(
             DragGesture(minimumDistance: 24)
@@ -223,6 +399,8 @@ struct GroupThreadView: View {
     @State private var draft = ""
     @State private var replyState = ComposerReplyState()
     @State private var revealTimestamps = false
+    @State private var focusedMessageId: String?
+    @State private var bubbleFrames: [String: CGRect] = [:]
 
     private var textById: [String: String] {
         Dictionary(model.groupThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -237,51 +415,92 @@ struct GroupThreadView: View {
                     description: Text("Send the first group message.")
                 )
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 8) {
-                            ForEach(model.groupThread) { item in
-                                VStack(alignment: item.isMine ? .trailing : .leading, spacing: 2) {
-                                    if !item.isMine {
-                                        Text(model.userName(forPubkeyHex: item.senderHex))
-                                            .font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    ThreadMessageRow(
-                                        text: item.text, errorText: item.error,
-                                        isMine: item.isMine,
-                                        timeLabel: AppModel.formatTime(item.timestamp),
-                                        quotedText: item.replyTo.flatMap { textById[$0] },
-                                        badges: model.badges(for: item.id),
-                                        revealTimestamp: revealTimestamps,
-                                        onTapQuoted: {
-                                            if let target = item.replyTo {
-                                                withAnimation { proxy.scrollTo(target, anchor: .center) }
-                                            }
-                                        },
-                                        onReact: { emoji in
-                                            Task { await model.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
-                                        },
-                                        onBadgeTap: { emoji in
-                                            Task { await model.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
-                                        },
-                                        onReply: {
-                                            replyState.beginReply(to: item.id, preview: item.text)
-                                        }
-                                    )
-                                }
-                                .id(item.id)
-                            }
+                GeometryReader { container in
+                    ZStack(alignment: .topLeading) {
+                        if focusedMessageId != nil {
+                            Color.black.opacity(0.12)
                         }
-                        .padding()
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 20)
-                                .onChanged { value in
-                                    if value.translation.width < -30 { revealTimestamps = true }
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                VStack(spacing: 8) {
+                                    ForEach(model.groupThread) { item in
+                                        VStack(alignment: item.isMine ? .trailing : .leading, spacing: 2) {
+                                            if !item.isMine {
+                                                Text(model.userName(forPubkeyHex: item.senderHex))
+                                                    .font(.caption2).foregroundStyle(.secondary)
+                                            }
+                                            ThreadMessageRow(
+                                                messageId: item.id,
+                                                text: item.text, errorText: item.error,
+                                                isMine: item.isMine,
+                                                timeLabel: AppModel.formatTime(item.timestamp),
+                                                quotedText: item.replyTo.flatMap { textById[$0] },
+                                                badges: model.badges(for: item.id),
+                                                revealTimestamp: revealTimestamps,
+                                                isFocused: focusedMessageId == item.id,
+                                                isDimmed: focusedMessageId != nil && focusedMessageId != item.id,
+                                                onTapQuoted: {
+                                                    if let target = item.replyTo {
+                                                        withAnimation { proxy.scrollTo(target, anchor: .center) }
+                                                    }
+                                                },
+                                                onBadgeTap: { emoji in
+                                                    Task { await model.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
+                                                },
+                                                onReply: {
+                                                    replyState.beginReply(to: item.id, preview: item.text)
+                                                },
+                                                onLongPress: {
+                                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                                                        focusedMessageId = item.id
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        .id(item.id)
+                                    }
                                 }
-                                .onEnded { _ in revealTimestamps = false }
-                        )
+                                .padding()
+                                .simultaneousGesture(
+                                    DragGesture(minimumDistance: 20)
+                                        .onChanged { value in
+                                            if value.translation.width < -30 { revealTimestamps = true }
+                                        }
+                                        .onEnded { _ in revealTimestamps = false }
+                                )
+                            }
+                            .scrollDisabled(focusedMessageId != nil)
+                            .defaultScrollAnchor(.bottom)
+                        }
+                        if let focusedId = focusedMessageId,
+                           let item = model.groupThread.first(where: { $0.id == focusedId }),
+                           let frame = bubbleFrames[focusedId] {
+                            ReactionPickerOverlay(
+                                bubbleFrame: frame,
+                                containerSize: container.size,
+                                isMine: item.isMine,
+                                myEmoji: model.myReactionEmoji(for: item.id),
+                                canCopy: item.text != nil,
+                                onPick: { emoji in
+                                    focusedMessageId = nil
+                                    Task { await model.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
+                                },
+                                onReply: {
+                                    focusedMessageId = nil
+                                    replyState.beginReply(to: item.id, preview: item.text)
+                                },
+                                onCopy: {
+                                    focusedMessageId = nil
+                                    if let text = item.text { UIPasteboard.general.string = text }
+                                },
+                                onDismiss: { focusedMessageId = nil }
+                            )
+                            .transition(.opacity)
+                            .zIndex(1)
+                        }
                     }
-                    .defaultScrollAnchor(.bottom)
+                    .coordinateSpace(name: "thread")
+                    .onPreferenceChange(BubbleFramePreferenceKey.self) { bubbleFrames = $0 }
                 }
             }
         }

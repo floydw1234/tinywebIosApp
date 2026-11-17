@@ -210,6 +210,59 @@ final class ChatIMessageTests: XCTestCase {
         XCTAssertEqual(Reactions.pickerEmojis, ["❤️", "👍", "👎", "😂", "‼️", "❓"])
     }
 
+    // MARK: Reaction picker layout (iMessage pill placement)
+
+    func testPickerPillSitsAboveBubbleWithRoom() {
+        let container = CGSize(width: 390, height: 700)
+        let bubble = CGRect(x: 200, y: 300, width: 150, height: 50)
+        let pill = ReactionPickerLayout.pillFrame(bubbleFrame: bubble, containerSize: container, isMine: true)
+        XCTAssertEqual(pill.maxY, bubble.minY - ReactionPickerLayout.spacing)
+        XCTAssertEqual(pill.maxX, bubble.maxX) // right-aligned for mine
+        XCTAssertEqual(pill.width, ReactionPickerLayout.pillSize.width)
+        XCTAssertFalse(ReactionPickerLayout.pillIsBelow(bubbleFrame: bubble))
+    }
+
+    func testPickerPillDropsBelowTopmostBubble() {
+        let container = CGSize(width: 390, height: 700)
+        let bubble = CGRect(x: 16, y: 20, width: 150, height: 50)
+        XCTAssertTrue(ReactionPickerLayout.pillIsBelow(bubbleFrame: bubble))
+        let pill = ReactionPickerLayout.pillFrame(bubbleFrame: bubble, containerSize: container, isMine: false)
+        XCTAssertEqual(pill.minY, bubble.maxY + ReactionPickerLayout.spacing)
+        XCTAssertEqual(pill.minX, bubble.minX) // left-aligned for theirs
+        // Menu then sits below the (dropped) pill, not on top of it.
+        let menu = ReactionPickerLayout.menuFrame(bubbleFrame: bubble, containerSize: container, isMine: false)
+        XCTAssertEqual(menu.minY, pill.maxY + ReactionPickerLayout.spacing)
+    }
+
+    func testPickerMenuSitsBelowBubbleWhenPillAbove() {
+        let container = CGSize(width: 390, height: 700)
+        let bubble = CGRect(x: 200, y: 300, width: 150, height: 50)
+        let menu = ReactionPickerLayout.menuFrame(bubbleFrame: bubble, containerSize: container, isMine: true)
+        XCTAssertEqual(menu.minY, bubble.maxY + ReactionPickerLayout.spacing)
+        XCTAssertEqual(menu.maxX, bubble.maxX)
+    }
+
+    func testPickerKeepsPillAndMenuWithinScreenMargins() {
+        let container = CGSize(width: 390, height: 700)
+        // Long bubble spanning almost the full width.
+        let bubble = CGRect(x: 8, y: 300, width: 374, height: 80)
+        for isMine in [true, false] {
+            let pill = ReactionPickerLayout.pillFrame(bubbleFrame: bubble, containerSize: container, isMine: isMine)
+            XCTAssertGreaterThanOrEqual(pill.minX, ReactionPickerLayout.horizontalMargin)
+            XCTAssertLessThanOrEqual(pill.maxX, container.width - ReactionPickerLayout.horizontalMargin)
+            let menu = ReactionPickerLayout.menuFrame(bubbleFrame: bubble, containerSize: container, isMine: isMine)
+            XCTAssertGreaterThanOrEqual(menu.minX, ReactionPickerLayout.horizontalMargin)
+            XCTAssertLessThanOrEqual(menu.maxX, container.width - ReactionPickerLayout.horizontalMargin)
+        }
+        // Mine bubble flush right / theirs flush left also clamp.
+        let right = ReactionPickerLayout.pillFrame(
+            bubbleFrame: CGRect(x: 240, y: 300, width: 150, height: 50), containerSize: container, isMine: true)
+        XCTAssertLessThanOrEqual(right.maxX, container.width - ReactionPickerLayout.horizontalMargin)
+        let left = ReactionPickerLayout.pillFrame(
+            bubbleFrame: CGRect(x: 0, y: 300, width: 120, height: 50), containerSize: container, isMine: false)
+        XCTAssertGreaterThanOrEqual(left.minX, ReactionPickerLayout.horizontalMargin)
+    }
+
     // MARK: Composer reply state
 
     func testComposerReplyState() {
