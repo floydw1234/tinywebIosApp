@@ -730,7 +730,13 @@ public final class EnrollmentManager {
     /// A signed client bound to the enrolled identity, for the
     /// app's normal (post-enrollment) calls.
     public func signedClient(configuration: TinyWebClientConfiguration) throws -> TinyWebClient {
-        TinyWebClient(configuration: configuration, identity: try identity())
+        // Derive from this manager own client so the copy keeps
+        // its transport and clock. A fresh client here silently
+        // falls back to the live network - every signed call then
+        // fails, and the app loads nobody (the multi-family
+        // switch bug: people lists came back empty).
+        client.withBaseURL(configuration.baseURL)
+            .withIdentity(try identity())
     }
 
     /// Forgets the enrollment identity (`resetEnrollment`):
