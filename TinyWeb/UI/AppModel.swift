@@ -869,9 +869,9 @@ public final class AppModel: ObservableObject {
     /// People nearby whose Bluetooth sighting matches a pending
     /// enrollment this parent can see, strongest signal first.
     public var nearbyJoiners: [NearbyJoiner] {
-        let matched = presenceScanner.discoveries.compactMap { discovery in
-            guard let pending = knownPendingJoiners.first(where: {
-                Presence.serviceData(forPairingCode: $0.code) == discovery.serviceData
+        let matched: [NearbyJoiner] = presenceScanner.discoveries.compactMap { discovery -> NearbyJoiner? in
+            guard let pending = knownPendingJoiners.first(where: { candidate in
+                Presence.serviceData(forPairingCode: candidate.code) == discovery.serviceData
             }) else { return nil }
             return NearbyJoiner(
                 pending: pending,
