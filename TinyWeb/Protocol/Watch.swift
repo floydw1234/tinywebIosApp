@@ -105,6 +105,14 @@ public enum Watch {
         progress.first { $0.item_id == itemId }
     }
 
+    /// Where playback should start for one progress row:
+    /// the saved position when one exists and the item is
+    /// not marked watched, else 0 (the beginning).
+    public static func resumePositionSeconds(progress: NodeWatchProgress?) -> UInt64 {
+        guard let progress, !progress.watched, progress.position_seconds > 0 else { return 0 }
+        return progress.position_seconds
+    }
+
     /// Progress-bar fraction in [0, 1]; 0 when the runtime is
     /// unknown or the position is not positive.
     public static func progressFraction(item: NodeWatchItem, progress: NodeWatchProgress?) -> Double {

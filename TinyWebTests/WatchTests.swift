@@ -205,6 +205,13 @@ final class WatchTests: XCTestCase {
         XCTAssertFalse(Watch.isWatched(positionSeconds: 100, runtimeSeconds: 0, playerDurationSeconds: 0))
     }
 
+    func testResumePositionSeconds() {
+        XCTAssertEqual(Watch.resumePositionSeconds(progress: nil), 0)
+        XCTAssertEqual(Watch.resumePositionSeconds(progress: progress("a", pos: 0, watched: false)), 0)
+        XCTAssertEqual(Watch.resumePositionSeconds(progress: progress("a", pos: 300, watched: false)), 300)
+        XCTAssertEqual(Watch.resumePositionSeconds(progress: progress("a", pos: 300, watched: true)), 0)
+    }
+
     // MARK: Client contract (stub transport)
 
     private func stubClient(

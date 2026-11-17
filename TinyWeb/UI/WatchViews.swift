@@ -178,12 +178,14 @@ struct WatchPlayerView: View {
     @State private var player: AVPlayer?
     @State private var errorText: String?
     @State private var didSeek = false
+    @State private var resumePosition: UInt64 = 0
     @State private var lastSavedAt: Date = .distantPast
     @State private var timeObserver: Any?
     @State private var pauseObserver: AnyCancellable?
+    @State private var statusObserver: AnyCancellable?
 
     private var savedPosition: UInt64 {
-        model.watchProgress(for: item)?.position_seconds ?? 0
+        Watch.resumePositionSeconds(progress: model.watchProgress(for: item))
     }
 
     var body: some View {
@@ -229,8 +231,12 @@ struct WatchPlayerView: View {
 
     private func setUp() async {
         do {
+            // Snapshot the resume position before any progress
+            // save can overwrite the model's saved row.
+            resumePosition = savedPosition
             let url = try await model.playbackURL(for: item)
-            let newPlayer = AVPlayer(url: url)
+            let playerItem = AVPlayerItem(url: url)
+            let newPlayer = AVPlayer(playerItem: playerItem)
             player = newPlayer
             pauseObserver = newPlayer.publisher(for: \.timeControlStatus)
                 .sink { status in
@@ -238,17 +244,29 @@ struct WatchPlayerView: View {
                         Task { @MainActor in saveNow() }
                     }
                 }
-            // Periodic save (~every 15 s of playback) + seek.
+            // Seek as soon as the item is ready, before playing,
+            // so playback starts at the saved position.
+            statusObserver = playerItem.publisher(for: \.status)
+                .sink { status in
+                    if status == .readyToPlay {
+                        Task { @MainActor in seekIfNeeded() }
+                    } else if status == .failed {
+                        Task { @MainActor in errorText = "Could not start playback." }
+                    }
+                }
+            // Periodic save (~every 15 s of playback).
             let interval = CMTime(seconds: 1, preferredTimescale: 600)
             timeObserver = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { _ in
                 Task { @MainActor in
-                    seekIfNeeded()
                     if Date().timeIntervalSince(lastSavedAt) >= 15 {
                         saveNow()
                     }
                 }
             }
-            newPlayer.play()
+            if resumePosition == 0 {
+                didSeek = true
+                newPlayer.play()
+            }
         } catch {
             errorText = "Could not start playback (\(AppModel.describe(error)))."
         }
@@ -258,9 +276,16 @@ struct WatchPlayerView: View {
         guard !didSeek, let player, let currentItem = player.currentItem else { return }
         guard currentItem.status == .readyToPlay else { return }
         didSeek = true
-        let target = savedPosition
+        let target = resumePosition
         if target > 0 {
-            player.seek(to: CMTime(seconds: Double(target), preferredTimescale: 600))
+            player.seek(
+                to: CMTime(seconds: Double(target), preferredTimescale: 600),
+                toleranceBefore: .zero, toleranceAfter: .zero
+            ) { _ in
+                Task { @MainActor in player.play() }
+            }
+        } else {
+            player.play()
         }
     }
 
@@ -278,7 +303,9 @@ struct WatchPlayerView: View {
     }
 
     private func saveNow() {
-        guard player != nil else { return }
+        // Never save before the resume seek: the position is
+        // still ~0 and would overwrite the saved row.
+        guard player != nil, didSeek else { return }
         lastSavedAt = Date()
         let position = currentPositionSeconds()
         let duration = playerDurationSeconds()
@@ -290,6 +317,8 @@ struct WatchPlayerView: View {
     private func tearDown() {
         pauseObserver?.cancel()
         pauseObserver = nil
+        statusObserver?.cancel()
+        statusObserver = nil
         if let player, let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
