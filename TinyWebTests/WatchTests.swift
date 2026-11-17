@@ -212,6 +212,126 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(Watch.resumePositionSeconds(progress: progress("a", pos: 300, watched: true)), 0)
     }
 
+    // MARK: Monotonic progress stamps
+
+    func testWatchProgressStamperIncreasesWithinSameSecond() {
+        var stamper = WatchProgressStamper()
+        XCTAssertEqual(stamper.next(now: 100), 100)
+        XCTAssertEqual(stamper.next(now: 100), 101)
+        XCTAssertEqual(stamper.next(now: 100), 102)
+    }
+
+    func testWatchProgressStamperIncreasesWhenClockGoesBackwards() {
+        var stamper = WatchProgressStamper()
+        XCTAssertEqual(stamper.next(now: 100), 100)
+        XCTAssertEqual(stamper.next(now: 50), 101)
+        XCTAssertEqual(stamper.next(now: 50), 102)
+    }
+
+    func testWatchProgressStamperFollowsClockForward() {
+        var stamper = WatchProgressStamper()
+        XCTAssertEqual(stamper.next(now: 100), 100)
+        XCTAssertEqual(stamper.next(now: 200), 200)
+        XCTAssertEqual(stamper.next(now: 200), 201)
+    }
+
+    // MARK: AppModel progress saving (stub transport)
+
+    private final class WatchSubmitCapture {
+        var submitBodies: [Data] = []
+        var submitStatus = 200
+        var submitError = "Watch progress rejected: stale watch version"
+    }
+
+    private func watchStubClient(capture: WatchSubmitCapture) -> TinyWebClient {
+        stubClient { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/setup/status") {
+                return (200, Data(#"{"fresh":true,"member_count":0}"#.utf8))
+            }
+            if path.hasSuffix("/setup/founder") {
+                guard let body = request.httpBody,
+                      let object = try? JSONSerialization.jsonObject(with: body),
+                      let fields = object as? [String: Any],
+                      let member = fields["member_pubkey"] as? String,
+                      let device = fields["device_pubkey"] as? String else {
+                    return (400, Data(#"{"error":"bad founder body"}"#.utf8))
+                }
+                return (200, Data("{\"member_pubkey\":\"\(member)\",\"device_pubkey\":\"\(device)\"}".utf8))
+            }
+            if path.hasSuffix("/content/submit") {
+                capture.submitBodies.append(request.httpBody ?? Data())
+                if capture.submitStatus != 200 {
+                    return (capture.submitStatus, Data("{\"error\":\"\(capture.submitError)\"}".utf8))
+                }
+                return (200, Data("ok".utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+    }
+
+    @MainActor
+    private func enrolledWatchModel(capture: WatchSubmitCapture) async -> AppModel {
+        let store = InMemoryEnrollmentStore()
+        let client = watchStubClient(capture: capture)
+        let manager = EnrollmentManager(store: store, client: client, now: { 1_700_000_000 })
+        let sessions = GroupSessionManager(
+            identityProvider: { try manager.identity() },
+            stateFileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("tw-watch-\(UUID().uuidString).json")
+        )
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: sessions,
+            configuration: client.configuration
+        )
+        model.displayNameDraft = "Founder Parent"
+        model.deviceLabelDraft = "Parent iPhone"
+        await model.submitFounderSetup()
+        return model
+    }
+
+    private var watchMovie: NodeWatchItem {
+        item(id: "00112233445566778899aabbccddeeff", title: "Film", kind: "movie")
+    }
+
+    @MainActor
+    func testSaveWatchProgressStampsStrictlyIncrease() async throws {
+        let capture = WatchSubmitCapture()
+        let model = await enrolledWatchModel(capture: capture)
+        await model.saveWatchProgress(item: watchMovie, positionSeconds: 100)
+        await model.saveWatchProgress(item: watchMovie, positionSeconds: 200)
+        let records = try capture.submitBodies.map { try Watch.progress(inEnvelopeBytes: $0) }
+        XCTAssertEqual(records.map(\.positionSeconds), [100, 200])
+        XCTAssertEqual(records.count, 2)
+        XCTAssertGreaterThan(records[1].updatedAt, records[0].updatedAt)
+        XCTAssertEqual(model.watchProgress.first?.updated_at, records[1].updatedAt)
+        XCTAssertNil(model.warningMessage)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testSaveWatchProgressFailureIsQuiet() async {
+        let capture = WatchSubmitCapture()
+        capture.submitStatus = 409
+        capture.submitError = "Watch progress rejected: stale watch version: progress already has a different version at 1794935287"
+        let model = await enrolledWatchModel(capture: capture)
+        await model.saveWatchProgress(item: watchMovie, positionSeconds: 100)
+        XCTAssertEqual(capture.submitBodies.count, 1)
+        XCTAssertNil(model.warningMessage)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(model.watchProgress.isEmpty)
+    }
+
+    @MainActor
+    func testLoadWatchFailureStillWarns() async {
+        let capture = WatchSubmitCapture()
+        let model = await enrolledWatchModel(capture: capture)
+        await model.loadWatch()
+        XCTAssertNotNil(model.warningMessage)
+        XCTAssertTrue(model.warningMessage?.contains("Could not load Watch") == true)
+    }
+
     // MARK: Client contract (stub transport)
 
     private func stubClient(

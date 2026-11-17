@@ -26,6 +26,33 @@ public struct WatchShowGroup: Equatable, Identifiable {
     public var episodes: [NodeWatchItem] { seasons.flatMap(\.episodes) }
 }
 
+/// Monotonic `updated_at` stamps for WatchProgress submissions.
+///
+/// The node versions a progress record by `updated_at` (unix
+/// seconds) and rejects a submission whose stamp is not strictly
+/// newer than the stored row — including a different position
+/// stamped with the same second. Saves happen every ~15s, on
+/// pause, and on close, so two saves routinely land in the same
+/// second. Every stamp from one stamper is strictly greater than
+/// the previous one: `next = max(now, lastUsed + 1)`, even when
+/// the wall clock stands still or goes backwards.
+public struct WatchProgressStamper {
+    private var lastUsed: UInt64
+
+    public init(lastUsed: UInt64 = 0) {
+        self.lastUsed = lastUsed
+    }
+
+    /// The next stamp: `now` when it is ahead of every stamp
+    /// already handed out, else one past the last stamp.
+    public mutating func next(now: UInt64) -> UInt64 {
+        let afterLast = lastUsed == UInt64.max ? UInt64.max : lastUsed + 1
+        let stamp = max(now, afterLast)
+        lastUsed = stamp
+        return stamp
+    }
+}
+
 /// Watch shelf derivation + progress-record construction.
 /// Mirrors `Locations`: the WatchProgress record is signed by
 /// the DEVICE key over TWPROG and carried in the clear

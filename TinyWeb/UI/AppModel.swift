@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 import UIKit
 
 /// Which top-level shell the app shows. Joining is a gate,
@@ -169,6 +170,13 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var watchProgress: [NodeWatchProgress] = []
     /// Poster bytes fetched whole from /blobs, cached in memory.
     private var posterCache: [String: Data] = [:]
+    /// Stamps every progress submission from this device with a
+    /// strictly increasing `updated_at` (see WatchProgressStamper).
+    private var watchProgressStamper = WatchProgressStamper()
+    /// Progress saves are best-effort: failures are logged here,
+    /// never shown in the user-facing banner.
+    private static let watchProgressLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "WatchProgress")
 
     private var pollTask: Task<Void, Never>?
     /// Group-session file of the family that was active when
@@ -1327,13 +1335,13 @@ public final class AppModel: ObservableObject {
         )
         do {
             let identity = try enrollmentManager.identity()
-            let now = UInt64(Date().timeIntervalSince1970)
+            let stamp = watchProgressStamper.next(now: UInt64(Date().timeIntervalSince1970))
             let bytes = try Watch.buildProgressEnvelope(
                 itemIdHex: item.item_id,
                 positionSeconds: positionSeconds,
                 watched: watched,
                 identity: identity,
-                now: now
+                now: stamp
             )
             try await client.submitWatchProgress(bytes)
             let row = NodeWatchProgress(
@@ -1341,12 +1349,16 @@ public final class AppModel: ObservableObject {
                 member_pubkey: identity.memberPubkeyHex,
                 position_seconds: positionSeconds,
                 watched: watched,
-                updated_at: now
+                updated_at: stamp
             )
             watchProgress.removeAll { $0.item_id == item.item_id }
             watchProgress.append(row)
         } catch {
-            warningMessage = "Could not save watching progress (\(Self.describe(error)))."
+            // Best-effort: a stale rejection, a lost connection, or
+            // any other save failure is logged, never bannered. The
+            // next periodic/pause/close save retries with a newer stamp.
+            Self.watchProgressLog.error(
+                "Could not save watching progress: \(Self.describe(error), privacy: .public)")
         }
     }
 
