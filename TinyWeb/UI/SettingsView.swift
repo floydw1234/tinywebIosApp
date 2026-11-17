@@ -8,10 +8,20 @@ import SwiftUI
 /// and Events always show the active family only.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    /// True when hosted inside another navigation stack (the
+    /// Utility Room); the content itself is unchanged.
+    var embedded: Bool = false
     @State private var showEntryScanner = false
 
     var body: some View {
-        NavigationStack {
+        if embedded {
+            content
+        } else {
+            NavigationStack { content }
+        }
+    }
+
+    private var content: some View {
             ZStack {
                 AppBackground()
                 ScrollView {
@@ -42,7 +52,6 @@ struct SettingsView: View {
                     onUnavailable: { model.showError($0) }
                 )
             }
-        }
     }
 
     private var yourFamiliesCard: some View {

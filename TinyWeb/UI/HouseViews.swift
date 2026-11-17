@@ -1,0 +1,501 @@
+import SwiftUI
+
+/// The House: the enrolled home. Bedrooms across the top, the
+/// living room in the middle, the kitchen below, plus the front
+/// door and the utility room. Tapping a room pushes into it, like
+/// moving through the house. Each door shows a badge of what is
+/// new since the user last entered that room.
+struct HouseView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        NavigationStack(path: $model.housePath) {
+            ZStack {
+                AppBackground()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        ErrorBanner(model: model)
+                        bedroomsSection
+                        livingRoomCard
+                        kitchenCard
+                        bottomRow
+                    }
+                    .padding()
+                }
+                .refreshable { await model.refreshAll() }
+            }
+            .navigationTitle("House")
+            .task {
+                if model.users.isEmpty { await model.refreshAll() }
+                model.refreshHouseBadges()
+            }
+            .onAppear { model.refreshHouseBadges() }
+            .navigationDestination(for: HouseDestination.self) { destination in
+                switch destination {
+                case .livingRoom:
+                    LivingRoomView(model: model)
+                case .kitchen:
+                    KitchenView(model: model)
+                case .frontDoor:
+                    FrontDoorView(model: model)
+                case .utilityRoom:
+                    UtilityRoomView(model: model)
+                case .bedroom(let pubkeyHex):
+                    BedroomView(model: model, partnerHex: pubkeyHex)
+                case .group(let groupId):
+                    if let group = model.groups.first(where: { $0.group_id == groupId }) {
+                        GroupThreadView(model: model, group: group)
+                    } else {
+                        ContentUnavailableView(
+                            "Group Unavailable", systemImage: "person.3.slash",
+                            description: Text("Pull to refresh the group list.")
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private var bedroomsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Bedrooms").font(.title3).bold()
+            if model.houseLayout.bedrooms.isEmpty {
+                Text("No one here yet. Invite someone at the front door.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(model.houseLayout.bedrooms) { door in
+                            NavigationLink(value: HouseDestination.bedroom(door.pubkeyHex)) {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "door.left.hand.open")
+                                        .font(.title2)
+                                    Text(door.name)
+                                        .font(.subheadline).bold()
+                                        .lineLimit(1)
+                                    if door.isYou {
+                                        Text("You").font(.caption).foregroundStyle(.secondary)
+                                    } else if let presence = door.presenceLabel {
+                                        Text(presence).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .frame(width: 104, height: 92)
+                                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+                            }
+                            .buttonStyle(.plain)
+                            .overlay(alignment: .topTrailing) {
+                                RoomBadge(count: model.badge(for: door.room))
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    private var livingRoomCard: some View {
+        roomCard(
+            destination: .livingRoom, room: .livingRoom,
+            title: "Living Room", systemImage: "sofa",
+            subtitle: "Family bulletin"
+        )
+    }
+
+    private var kitchenCard: some View {
+        roomCard(
+            destination: .kitchen, room: .kitchen,
+            title: "Kitchen", systemImage: "refrigerator",
+            subtitle: "Calendar on the fridge"
+        )
+    }
+
+    private var bottomRow: some View {
+        HStack(spacing: 12) {
+            roomCard(
+                destination: .frontDoor, room: .frontDoor,
+                title: "Front Door", systemImage: "door.left.hand.open",
+                subtitle: "Let someone in"
+            )
+            roomCard(
+                destination: .utilityRoom, room: .utilityRoom,
+                title: "Utility Room", systemImage: "wrench.and.screwdriver",
+                subtitle: "Settings"
+            )
+        }
+    }
+
+    private func roomCard(
+        destination: HouseDestination, room: HouseRoomID,
+        title: String, systemImage: String, subtitle: String
+    ) -> some View {
+        NavigationLink(value: destination) {
+            HStack(spacing: 12) {
+                Image(systemName: systemImage).font(.title2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            RoomBadge(count: model.badge(for: room))
+        }
+    }
+}
+
+/// Red count pill on a door/room; hidden when there is nothing new.
+struct RoomBadge: View {
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            Text("\(count)")
+                .font(.caption2).bold()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.red, in: Capsule())
+                .padding(6)
+                .accessibilityLabel("\(count) new")
+        }
+    }
+}
+
+/// Living room: the family bulletin (all-family group chat), a
+/// photo wall strip (photos are not built yet — honest empty
+/// state), and the other groups as a simple list. No TV: watching
+/// is not built yet, so none is shown.
+struct LivingRoomView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            photoWallStrip
+            if !model.houseLayout.otherGroups.isEmpty {
+                otherGroupsBar
+            }
+            if let bulletin = model.houseLayout.bulletin {
+                GroupThreadView(model: model, group: bulletin)
+            } else {
+                ContentUnavailableView(
+                    "No Family Chat Yet", systemImage: "bubble.left.and.bubble.right.slash",
+                    description: Text("Your family bulletin will appear here once a group exists.")
+                )
+                Spacer()
+            }
+        }
+        .background(AppBackground())
+        .navigationTitle("Living Room")
+        .onAppear { model.enterHouseRoom(.livingRoom) }
+    }
+
+    private var photoWallStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Photo Wall", systemImage: "photo.on.rectangle.angled")
+                .font(.subheadline).bold()
+            Text("Photos will hang here soon")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal)
+        .padding(.top, 10)
+    }
+
+    private var otherGroupsBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Other groups").font(.subheadline).bold()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(model.houseLayout.otherGroups, id: \.group_id) { group in
+                        NavigationLink(value: HouseDestination.group(group.group_id)) {
+                            Label(group.name, systemImage: "person.3")
+                                .font(.subheadline)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .glassEffect(.regular, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal)
+        .padding(.top, 10)
+    }
+}
+
+/// One person's bedroom: honest presence header, the 1:1 chat as
+/// a normal chat, call buttons (not built yet — a plain message,
+/// never a dead button), and a Give action that opens the send
+/// flow for that person.
+struct BedroomView: View {
+    @ObservedObject var model: AppModel
+    let partnerHex: String
+    @State private var showCallsComingSoon = false
+    @State private var showGive = false
+
+    private var door: BedroomDoor? {
+        model.houseLayout.bedrooms.first { $0.pubkeyHex == partnerHex }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            DirectThreadView(model: model, partnerHex: partnerHex)
+        }
+        .background(AppBackground())
+        .navigationTitle(door?.name ?? model.userName(forPubkeyHex: partnerHex))
+        .onAppear { model.enterHouseRoom(.bedroom(partnerHex)) }
+        .alert("Calls are coming soon", isPresented: $showCallsComingSoon) {
+            Button("OK", role: .cancel) {}
+        }
+        .sheet(isPresented: $showGive) {
+            GiveSheet(model: model, partnerHex: partnerHex)
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(door?.name ?? model.userName(forPubkeyHex: partnerHex))
+                    .font(.title3).bold()
+                if door?.isYou == true {
+                    Text("You").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            // Honest presence only: what our known activity shows,
+            // nothing about where this person physically is.
+            if let presence = door?.presenceLabel {
+                Label(presence, systemImage: "clock")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if let last = door?.lastMessageTimestamp {
+                Text("Last message \(AppModel.formatTime(last))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                Button {
+                    showCallsComingSoon = true
+                } label: {
+                    Label("Voice", systemImage: "phone")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    showCallsComingSoon = true
+                } label: {
+                    Label("Video", systemImage: "video")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    showGive = true
+                } label: {
+                    Label("Give", systemImage: "paperplane")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+            }
+        }
+        .padding(14)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+}
+
+/// The Give composer for one person: reuses the existing direct
+/// send flow (`AppModel.sendDirectMessage`).
+struct GiveSheet: View {
+    @ObservedObject var model: AppModel
+    let partnerHex: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Message for \(model.userName(forPubkeyHex: partnerHex))") {
+                    TextField("Message", text: $draft, axis: .vertical)
+                        .lineLimit(2...6)
+                }
+                if let error = model.errorMessage {
+                    Text(error).font(.footnote).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Give")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send") {
+                        let text = draft
+                        Task {
+                            await model.sendDirectMessage(to: partnerHex, text: text)
+                            if model.errorMessage == nil { dismiss() }
+                        }
+                    }
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+/// Kitchen: the fridge is the family calendar (the existing
+/// Events list + create flow); lists are not built yet, so an
+/// honest placeholder card and no fake data.
+struct KitchenView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            listsCard
+            EventsView(model: model, embedded: true)
+        }
+        .background(AppBackground())
+        .navigationTitle("Kitchen")
+        .onAppear { model.enterHouseRoom(.kitchen) }
+    }
+
+    private var listsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Lists", systemImage: "list.bullet")
+                .font(.subheadline).bold()
+            Text("Lists are coming — meal plans and grocery lists will live here.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+}
+
+/// Front door: joining lives here. Scan to join or set up another
+/// family, family switching, inviting, and the in-person
+/// (Bluetooth presence) approval entry point for letting someone in.
+struct FrontDoorView: View {
+    @ObservedObject var model: AppModel
+    @State private var showEntryScanner = false
+    @State private var showJoinerScanner = false
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(spacing: 16) {
+                    ErrorBanner(model: model)
+                    familiesCard
+                    joinOrSetUpCard
+                    if model.entryRoute != nil {
+                        NameCard(model: model)
+                    }
+                    InviteCard(model: model)
+                    ApproveJoinCard(model: model, onScan: { showJoinerScanner = true })
+                    if model.isPending {
+                        PendingCard(model: model)
+                    }
+                    if model.showsRecoveryBackup {
+                        RecoveryBackupCard(model: model)
+                    }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle("Front Door")
+        .onAppear { model.enterHouseRoom(.frontDoor) }
+        .sheet(isPresented: $showEntryScanner) {
+            CodeScannerSheet(
+                title: "Scan a code",
+                onCode: { model.handleSettingsScannedCode($0) },
+                onUnavailable: { model.showError($0) }
+            )
+        }
+        .sheet(isPresented: $showJoinerScanner) {
+            CodeScannerSheet(
+                title: "Scan their code",
+                onCode: { value in Task { await model.handleScannedJoinerCode(value) } },
+                onUnavailable: { model.showError($0) }
+            )
+        }
+    }
+
+    private var familiesCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Your families").font(.title3).bold()
+                ForEach(model.families) { family in
+                    Button {
+                        Task { await model.switchFamily(id: family.id) }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(family.meta.displayName)
+                                Text(family.nodeURLString)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if family.id == model.activeFamilyId {
+                                Label("Active", systemImage: "checkmark.circle.fill")
+                                    .font(.subheadline)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(family.id == model.activeFamilyId)
+                }
+            }
+        }
+    }
+
+    private var joinOrSetUpCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Join or set up").font(.title3).bold()
+                Text("Scan the code inside a family box to set up a new family, or a code a parent shows you to join theirs.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Button {
+                    showEntryScanner = true
+                } label: {
+                    Label("Scan a code to join or set up", systemImage: "qrcode.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                if let settingsScanMessage = model.settingsScanMessage {
+                    Text(settingsScanMessage)
+                        .font(.subheadline).foregroundStyle(.red)
+                }
+            }
+        }
+    }
+}
+
+/// Utility room: the existing Settings content (your family info,
+/// box address, member count, join or set up, recovery backup,
+/// family switching).
+struct UtilityRoomView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        SettingsView(model: model, embedded: true)
+            .navigationTitle("Utility Room")
+            .onAppear { model.enterHouseRoom(.utilityRoom) }
+    }
+}

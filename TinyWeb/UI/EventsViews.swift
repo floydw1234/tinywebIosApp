@@ -4,6 +4,9 @@ import SwiftUI
 /// in each event's own timezone.
 struct EventsView: View {
     @ObservedObject var model: AppModel
+    /// True when hosted inside another navigation stack (the
+    /// Kitchen); the list itself is unchanged.
+    var embedded: Bool = false
     @State private var showNewEvent = false
 
     private var sortedEvents: [NodeEvent] {
@@ -36,7 +39,14 @@ struct EventsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        if embedded {
+            content
+        } else {
+            NavigationStack { content }
+        }
+    }
+
+    private var content: some View {
         ZStack {
             AppBackground()
             VStack(spacing: 0) {
@@ -82,7 +92,6 @@ struct EventsView: View {
         .sheet(isPresented: $showNewEvent) { NewEventSheet(model: model) }
         .refreshable { await model.loadEvents() }
         .task { if model.events.isEmpty { await model.loadEvents() } }
-        }
     }
 }
 

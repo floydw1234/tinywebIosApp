@@ -1,0 +1,277 @@
+import Foundation
+
+/// One room in the House. Bedrooms are per person (member pubkey
+/// hex); the other four rooms are fixed. The house maps attention,
+/// never bodies: a room is a place in the app, not a claim about
+/// where a person physically is.
+public enum HouseRoomID: Hashable, Equatable {
+    case livingRoom
+    case kitchen
+    case frontDoor
+    case utilityRoom
+    case bedroom(String) // member pubkey hex
+
+    /// Stable fragment used in the last-entered storage key.
+    public var storageKey: String {
+        switch self {
+        case .livingRoom: return "livingRoom"
+        case .kitchen: return "kitchen"
+        case .frontDoor: return "frontDoor"
+        case .utilityRoom: return "utilityRoom"
+        case .bedroom(let pubkeyHex): return "bedroom-\(pubkeyHex)"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .livingRoom: return "Living Room"
+        case .kitchen: return "Kitchen"
+        case .frontDoor: return "Front Door"
+        case .utilityRoom: return "Utility Room"
+        case .bedroom: return "Bedroom"
+        }
+    }
+}
+
+/// Programmatic navigation destinations inside the House.
+public enum HouseDestination: Hashable {
+    case livingRoom
+    case kitchen
+    case frontDoor
+    case utilityRoom
+    case bedroom(String) // member pubkey hex
+    case group(String) // group id hex (non-bulletin groups)
+}
+
+/// Per-family last-entered bookkeeping for room badges, kept on
+/// this phone in `UserDefaults`, keyed by family id + room. A room
+/// the user has never entered has no stored time until
+/// `ensureInitialized` (or `lastEnteredOrInitialize`) stamps it
+/// with `now` — that is the first-run rule, so an upgrade never
+/// produces a badge avalanche from old history.
+public final class HouseBadgeStore {
+    public let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func key(familyId: String, room: HouseRoomID) -> String {
+        "house.lastEntered.v1.\(familyId).\(room.storageKey)"
+    }
+
+    /// The stored last-entered time, or nil when this room has
+    /// never been entered (or initialized) for this family.
+    public func lastEntered(familyId: String, room: HouseRoomID) -> Date? {
+        let value = defaults.double(forKey: key(familyId: familyId, room: room))
+        guard value > 0 else { return nil }
+        return Date(timeIntervalSince1970: value)
+    }
+
+    /// Stamps every listed room that has no stored time with
+    /// `now`. Returns true when anything was initialized.
+    @discardableResult
+    public func ensureInitialized(
+        familyId: String, rooms: [HouseRoomID], now: Date = Date()
+    ) -> Bool {
+        var changed = false
+        for room in rooms where lastEntered(familyId: familyId, room: room) == nil {
+            defaults.set(now.timeIntervalSince1970, forKey: key(familyId: familyId, room: room))
+            changed = true
+        }
+        return changed
+    }
+
+    /// The last-entered time, initializing it to `now` on first
+    /// sight so the caller always gets a usable cutoff.
+    public func lastEnteredOrInitialize(
+        familyId: String, room: HouseRoomID, now: Date = Date()
+    ) -> Date {
+        if let stored = lastEntered(familyId: familyId, room: room) {
+            return stored
+        }
+        defaults.set(now.timeIntervalSince1970, forKey: key(familyId: familyId, room: room))
+        return now
+    }
+
+    /// Entering a room records the entry; its badge clears
+    /// because nothing is newer than the entry time.
+    public func markEntered(familyId: String, room: HouseRoomID, at date: Date = Date()) {
+        defaults.set(date.timeIntervalSince1970, forKey: key(familyId: familyId, room: room))
+    }
+
+    /// Forgets every stored time for one family (used in tests).
+    public func removeAll(familyId: String, rooms: [HouseRoomID]) {
+        for room in rooms {
+            defaults.removeObject(forKey: key(familyId: familyId, room: room))
+        }
+    }
+}
+
+/// Pure badge counting: how many things are newer than the last
+/// time the user entered the room.
+public enum HouseBadges {
+    /// Messages (or any unix-second timestamps) strictly newer
+    /// than `lastEntered`. A nil cutoff means the room was never
+    /// initialized; the count is zero rather than everything.
+    public static func countNew(timestamps: [UInt64], since lastEntered: Date?) -> Int {
+        guard let lastEntered else { return 0 }
+        let cutoff = lastEntered.timeIntervalSince1970
+        return timestamps.filter { TimeInterval($0) > cutoff }.count
+    }
+
+    /// Kitchen badge: events created or changed (the later of
+    /// `created_at` / `updated_at`) since the kitchen was entered.
+    public static func countNew(events: [NodeEvent], since lastEntered: Date?) -> Int {
+        countNew(timestamps: events.map { max($0.created_at, $0.updated_at) }, since: lastEntered)
+    }
+
+    /// Incoming direct-message timestamps for one bedroom: only
+    /// messages sent by that person count as new for the user.
+    public static func directTimestamps(
+        messages: [Message], partnerPubkeyHex: String, myPubkeyHex: String?
+    ) -> [UInt64] {
+        messages.filter { message in
+            guard message.header.groupId == nil else { return false }
+            let sender = message.header.senderPubkey.twHex
+            guard sender == partnerPubkeyHex else { return false }
+            guard sender != myPubkeyHex else { return false }
+            return true
+        }.map(\.header.timestamp)
+    }
+
+    /// Incoming group-message timestamps for one group.
+    public static func groupTimestamps(
+        messages: [Message], groupId: String, myPubkeyHex: String?
+    ) -> [UInt64] {
+        messages.filter { message in
+            guard message.header.groupId?.twHex == groupId else { return false }
+            guard message.header.senderPubkey.twHex != myPubkeyHex else { return false }
+            return true
+        }.map(\.header.timestamp)
+    }
+}
+
+/// Honest presence: derived only from known activity (the last
+/// message time we actually hold). Recent activity reads "Active
+/// recently"; anything older or unknown shows nothing. Never a
+/// physical location and never a fake live "online" state.
+public enum HousePresence {
+    /// Activity within this window counts as recent.
+    public static let recentWindow: TimeInterval = 24 * 60 * 60
+
+    public static func label(lastMessageTimestamp: UInt64?, now: Date = Date()) -> String? {
+        guard let lastMessageTimestamp, lastMessageTimestamp > 0 else { return nil }
+        let age = now.timeIntervalSince1970 - TimeInterval(lastMessageTimestamp)
+        guard age <= recentWindow else { return nil }
+        return "Active recently"
+    }
+}
+
+/// One bedroom door on the house view.
+public struct BedroomDoor: Identifiable, Equatable {
+    public var pubkeyHex: String
+    public var name: String
+    public var isYou: Bool
+    public var presenceLabel: String?
+    public var lastMessageTimestamp: UInt64?
+
+    public var id: String { pubkeyHex }
+    public var room: HouseRoomID { .bedroom(pubkeyHex) }
+
+    public init(
+        pubkeyHex: String, name: String, isYou: Bool,
+        presenceLabel: String?, lastMessageTimestamp: UInt64?
+    ) {
+        self.pubkeyHex = pubkeyHex
+        self.name = name
+        self.isYou = isYou
+        self.presenceLabel = presenceLabel
+        self.lastMessageTimestamp = lastMessageTimestamp
+    }
+}
+
+/// Everything the house view needs, derived from loaded data.
+public struct HouseLayout: Equatable {
+    public var bedrooms: [BedroomDoor]
+    public var bulletin: NodeGroup?
+    public var otherGroups: [NodeGroup]
+
+    public init(bedrooms: [BedroomDoor], bulletin: NodeGroup?, otherGroups: [NodeGroup]) {
+        self.bedrooms = bedrooms
+        self.bulletin = bulletin
+        self.otherGroups = otherGroups
+    }
+}
+
+/// Pure mapping from loaded family data to the house layout.
+/// Kept free of views and storage so it is unit-testable.
+public enum HouseViewModel {
+    /// One door per family member, in name order (pubkey breaks
+    /// ties). Presence comes only from that person's conversation
+    /// summary — the last direct-message activity we know of.
+    public static func bedrooms(
+        users: [NodeUser],
+        conversations: [ConversationSummary],
+        myPubkeyHex: String?,
+        now: Date = Date()
+    ) -> [BedroomDoor] {
+        let byPartner = Dictionary(
+            uniqueKeysWithValues: conversations.map { ($0.partnerPubkeyHex, $0) }
+        )
+        return users
+            .map { user in
+                let summary = byPartner[user.pubkey]
+                let last = summary?.lastMessageTimestamp
+                return BedroomDoor(
+                    pubkeyHex: user.pubkey,
+                    name: user.username,
+                    isYou: user.pubkey == myPubkeyHex,
+                    presenceLabel: HousePresence.label(lastMessageTimestamp: last, now: now),
+                    lastMessageTimestamp: (last ?? 0) > 0 ? last : nil
+                )
+            }
+            .sorted {
+                let byName = $0.name.localizedCaseInsensitiveCompare($1.name)
+                if byName != .orderedSame { return byName == .orderedAscending }
+                return $0.pubkeyHex < $1.pubkeyHex
+            }
+    }
+
+    /// The family bulletin: the group containing all members.
+    /// When no group contains everyone, the first group; when
+    /// there are no groups, nil. With no known members, the
+    /// first group is the bulletin.
+    public static func bulletinGroup(groups: [NodeGroup], users: [NodeUser]) -> NodeGroup? {
+        guard !groups.isEmpty else { return nil }
+        let memberKeys = Set(users.map(\.pubkey))
+        if !memberKeys.isEmpty,
+           let allFamily = groups.first(where: { memberKeys.isSubset(of: Set($0.members)) }) {
+            return allFamily
+        }
+        return groups.first
+    }
+
+    /// Every group that is not the bulletin, in loaded order.
+    public static func otherGroups(groups: [NodeGroup], bulletin: NodeGroup?) -> [NodeGroup] {
+        guard let bulletin else { return groups }
+        return groups.filter { $0.group_id != bulletin.group_id }
+    }
+
+    public static func layout(
+        users: [NodeUser],
+        groups: [NodeGroup],
+        conversations: [ConversationSummary],
+        myPubkeyHex: String?,
+        now: Date = Date()
+    ) -> HouseLayout {
+        let bulletin = bulletinGroup(groups: groups, users: users)
+        return HouseLayout(
+            bedrooms: bedrooms(
+                users: users, conversations: conversations,
+                myPubkeyHex: myPubkeyHex, now: now),
+            bulletin: bulletin,
+            otherGroups: otherGroups(groups: groups, bulletin: bulletin)
+        )
+    }
+}
