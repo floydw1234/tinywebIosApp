@@ -11,6 +11,7 @@
 		C00000000000000000000002 /* Clibsodium in Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000002 /* Clibsodium */; };
 		C00000000000000000000003 /* Sodium in Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000003 /* Sodium */; };
 		C00000000000000000000004 /* Sodium in Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000004 /* Sodium */; };
+		C00000000000000000000005 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 900000000000000000000005 /* WebRTC */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -62,6 +63,7 @@
 			files = (
 				C00000000000000000000001 /* Sodium in Frameworks */,
 				C00000000000000000000002 /* Clibsodium in Frameworks */,
+				C00000000000000000000005 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -127,6 +129,7 @@
 			packageProductDependencies = (
 				900000000000000000000001 /* Sodium */,
 				900000000000000000000002 /* Clibsodium */,
+				900000000000000000000005 /* WebRTC */,
 			);
 			productName = TinyWeb;
 			productReference = 300000000000000000000001 /* TinyWeb.app */;
@@ -211,6 +214,7 @@
 			mainGroup = 100000000000000000000002;
 			packageReferences = (
 				800000000000000000000001 /* XCRemoteSwiftPackageReference "swift-sodium" */,
+				800000000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */,
 			);
 			productRefGroup = 100000000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -565,6 +569,14 @@
 				minimumVersion = 0.11.0;
 			};
 		};
+		800000000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			requirement = {
+				kind = exactVersion;
+				version = 157.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -587,6 +599,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 800000000000000000000001 /* XCRemoteSwiftPackageReference "swift-sodium" */;
 			productName = Sodium;
+		};
+		900000000000000000000005 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 800000000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -268,7 +268,6 @@ struct LivingRoomView: View {
 struct BedroomView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
-    @State private var showCallsComingSoon = false
     @State private var showGive = false
 
     private var door: BedroomDoor? {
@@ -278,15 +277,13 @@ struct BedroomView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            MissedCallBanner(model: model, partnerHex: partnerHex)
             BedroomLocationCard(model: model, partnerHex: partnerHex)
             DirectThreadView(model: model, partnerHex: partnerHex)
         }
         .background(AppBackground())
         .navigationTitle(door?.name ?? model.userName(forPubkeyHex: partnerHex))
         .onAppear { model.enterHouseRoom(.bedroom(partnerHex)) }
-        .alert("Calls are coming soon", isPresented: $showCallsComingSoon) {
-            Button("OK", role: .cancel) {}
-        }
         .sheet(isPresented: $showGive) {
             GiveSheet(model: model, partnerHex: partnerHex)
         }
@@ -314,19 +311,21 @@ struct BedroomView: View {
             }
             HStack(spacing: 10) {
                 Button {
-                    showCallsComingSoon = true
+                    Task { await model.startCall(partnerHex: partnerHex, media: .voice) }
                 } label: {
                     Label("Voice", systemImage: "phone")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
+                .disabled(door?.isYou == true || model.callPhase.isActive)
                 Button {
-                    showCallsComingSoon = true
+                    Task { await model.startCall(partnerHex: partnerHex, media: .video) }
                 } label: {
                     Label("Video", systemImage: "video")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
+                .disabled(door?.isYou == true || model.callPhase.isActive)
                 Button {
                     showGive = true
                 } label: {

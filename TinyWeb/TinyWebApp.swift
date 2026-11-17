@@ -25,7 +25,10 @@ struct AppShell: View {
         case .startGate, .pendingGate:
             EnrollmentGateView(model: model)
         case .house:
-            HouseView(model: model)
+            ZStack {
+                HouseView(model: model)
+                CallOverlayView(model: model)
+            }
         }
     }
 }

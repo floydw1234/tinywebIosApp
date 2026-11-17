@@ -862,6 +862,97 @@ public extension Message {
     }
 }
 
+/// One call signal (content type 168, `CallSignal`): fields
+/// call_id=1 (16 bytes), kind=2, from_member_pubkey=3,
+/// from_device_pubkey=4, to_member_pubkey=5, to_device_pubkey=6,
+/// media_fingerprint=7, payload=8, created_at=9, then the clear
+/// record tail used by the other signed types:
+/// actor_member_pubkey=10, actor_device_pubkey=11, signature=12.
+/// The actor is the caller/sender (== from_*); the record is
+/// signed by the FROM device key over TWCALL.
+public struct CallSignal: Equatable {
+    public var callId: Data
+    public var kind: String // invite | accept | decline | end | candidate
+    public var fromMemberPubkey: Data
+    public var fromDevicePubkey: Data
+    public var toMemberPubkey: Data
+    public var toDevicePubkey: Data
+    public var mediaFingerprint: String
+    public var payload: String // SDP, ICE candidate JSON, or ""
+    public var createdAt: UInt64
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var signature: Data
+
+    public init(
+        callId: Data = Data(),
+        kind: String = "",
+        fromMemberPubkey: Data = Data(),
+        fromDevicePubkey: Data = Data(),
+        toMemberPubkey: Data = Data(),
+        toDevicePubkey: Data = Data(),
+        mediaFingerprint: String = "",
+        payload: String = "",
+        createdAt: UInt64 = 0,
+        actorMemberPubkey: Data = Data(),
+        actorDevicePubkey: Data = Data(),
+        signature: Data = Data()
+    ) {
+        self.callId = callId
+        self.kind = kind
+        self.fromMemberPubkey = fromMemberPubkey
+        self.fromDevicePubkey = fromDevicePubkey
+        self.toMemberPubkey = toMemberPubkey
+        self.toDevicePubkey = toDevicePubkey
+        self.mediaFingerprint = mediaFingerprint
+        self.payload = payload
+        self.createdAt = createdAt
+        self.actorMemberPubkey = actorMemberPubkey
+        self.actorDevicePubkey = actorDevicePubkey
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, callId)
+        w.writeStringField(2, kind)
+        w.writeBytesField(3, fromMemberPubkey)
+        w.writeBytesField(4, fromDevicePubkey)
+        w.writeBytesField(5, toMemberPubkey)
+        w.writeBytesField(6, toDevicePubkey)
+        w.writeStringField(7, mediaFingerprint)
+        w.writeStringField(8, payload)
+        w.writeUInt64Field(9, createdAt)
+        w.writeBytesField(10, actorMemberPubkey)
+        w.writeBytesField(11, actorDevicePubkey)
+        w.writeBytesField(12, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): callId = try r.readLengthDelimited()
+            case (2, 2): kind = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (3, 2): fromMemberPubkey = try r.readLengthDelimited()
+            case (4, 2): fromDevicePubkey = try r.readLengthDelimited()
+            case (5, 2): toMemberPubkey = try r.readLengthDelimited()
+            case (6, 2): toDevicePubkey = try r.readLengthDelimited()
+            case (7, 2): mediaFingerprint = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (8, 2): payload = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (9, 0): createdAt = try r.readVarint()
+            case (10, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (11, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (12, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
 public struct ConversationMetadata: Equatable {
     public var groupId: Data
     public var senderMemberPubkey: Data

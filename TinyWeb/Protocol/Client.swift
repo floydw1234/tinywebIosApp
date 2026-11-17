@@ -24,6 +24,7 @@ public enum TinyWebContentType {
     public static let messageReaction: UInt32 = 163
     public static let memberLocation: UInt32 = 164
     public static let watchProgress: UInt32 = 167
+    public static let callSignal: UInt32 = 168
 }
 
 /// One item on the family Watch shelf as `GET /watch/items`
@@ -87,6 +88,32 @@ public struct NodeWatchProgress: Codable, Equatable {
         self.position_seconds = position_seconds
         self.watched = watched
         self.updated_at = updated_at
+    }
+}
+
+/// One call signal addressed to my devices as
+/// `GET /calls/signals` returns it (hex fields).
+public struct NodeCallSignal: Codable, Equatable {
+    public var call_id: String // hex, 16 bytes
+    public var kind: String // invite | accept | decline | end | candidate
+    public var from_member_pubkey: String // hex
+    public var from_device_pubkey: String // hex
+    public var media_fingerprint: String
+    public var payload: String
+    public var created_at: UInt64
+
+    public init(
+        call_id: String, kind: String, from_member_pubkey: String,
+        from_device_pubkey: String, media_fingerprint: String = "",
+        payload: String = "", created_at: UInt64 = 0
+    ) {
+        self.call_id = call_id
+        self.kind = kind
+        self.from_member_pubkey = from_member_pubkey
+        self.from_device_pubkey = from_device_pubkey
+        self.media_fingerprint = media_fingerprint
+        self.payload = payload
+        self.created_at = created_at
     }
 }
 
@@ -991,6 +1018,25 @@ public extension TinyWebClient {
     @discardableResult
     func submitWatchProgress(_ envelopeBytes: Data) async throws -> String {
         try await submitContent(envelopeBytes)
+    }
+
+    // Calls (1:1 voice/video signaling, content type 168)
+
+    /// POST /content/submit — the call-signal envelope path.
+    @discardableResult
+    func submitCallSignal(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    /// GET /calls/signals?since=<unix> (signed). Signals
+    /// addressed to MY devices, oldest first.
+    func getCallSignals(since: UInt64) async throws -> [NodeCallSignal] {
+        struct Reply: Decodable { var signals: [NodeCallSignal]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/calls/signals",
+            query: "since=\(since)", signed: true
+        ))
+        return reply.signals
     }
 
     // Events

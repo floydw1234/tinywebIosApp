@@ -187,6 +187,22 @@ struct DirectThreadView: View {
         }
         .background(AppBackground())
         .navigationTitle(model.userName(forPubkeyHex: partnerHex))
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    Task { await model.startCall(partnerHex: partnerHex, media: .voice) }
+                } label: {
+                    Label("Voice call", systemImage: "phone")
+                }
+                .disabled(model.callPhase.isActive)
+                Button {
+                    Task { await model.startCall(partnerHex: partnerHex, media: .video) }
+                } label: {
+                    Label("Video call", systemImage: "video")
+                }
+                .disabled(model.callPhase.isActive)
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             ComposeBar(
                 draft: $draft,

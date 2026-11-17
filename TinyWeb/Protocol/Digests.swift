@@ -367,6 +367,53 @@ public enum Digests {
         ]))
     }
 
+    // MARK: - TWCALL (call signal, content type 168)
+
+    /// SHA256("TWCALL\0" || call_id raw || kind lp ||
+    /// from_member raw || from_device raw || to_member raw ||
+    /// to_device raw || media_fingerprint lp || payload lp ||
+    /// created_at u64LE), lp = u32LE length + bytes. Signature
+    /// excluded; signed with the FROM device key.
+    public static func callSignalDigest(signal: CallSignal) -> Data {
+        callSignalDigest(
+            callId: signal.callId, kind: signal.kind,
+            fromMemberPubkey: signal.fromMemberPubkey,
+            fromDevicePubkey: signal.fromDevicePubkey,
+            toMemberPubkey: signal.toMemberPubkey,
+            toDevicePubkey: signal.toDevicePubkey,
+            mediaFingerprint: signal.mediaFingerprint,
+            payload: signal.payload, createdAt: signal.createdAt
+        )
+    }
+
+    public static func callSignalDigest(
+        callId: Data,
+        kind: String,
+        fromMemberPubkey: Data,
+        fromDevicePubkey: Data,
+        toMemberPubkey: Data,
+        toDevicePubkey: Data,
+        mediaFingerprint: String,
+        payload: String,
+        createdAt: UInt64
+    ) -> Data {
+        var parts: [Data] = [Data("TWCALL\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(callId)
+        lp(Data(kind.utf8))
+        parts.append(fromMemberPubkey)
+        parts.append(fromDevicePubkey)
+        parts.append(toMemberPubkey)
+        parts.append(toDevicePubkey)
+        lp(Data(mediaFingerprint.utf8))
+        lp(Data(payload.utf8))
+        parts.append(u64le(createdAt))
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
 
     /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||

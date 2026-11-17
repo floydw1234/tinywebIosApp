@@ -1,0 +1,384 @@
+import XCTest
+import CryptoKit
+@testable import TinyWeb
+
+/// Calls (content type 168): TWCALL digest byte-for-byte, record
+/// bytes, envelope contract, fingerprint/ICE helpers, missed-note
+/// store, client contract, and AppModel signal handling with stub
+/// transport only — no live node, no second device.
+final class CallTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        SodiumKit.initialize()
+    }
+
+    private func identity() throws -> (identity: TinyWebIdentity, member: TWSignKeyPair, device: TWSignKeyPair) {
+        let member = try SodiumKit.signKeyPair(seed: twFill(0x71, 32))
+        let device = try SodiumKit.signKeyPair(seed: twFill(0x72, 32))
+        return (TinyWebIdentity(member: member, device: device), member, device)
+    }
+
+    private static let fingerprint = "SHA-256 D2:FA:0E:C3:22:59:5E:14:95:69:92:3D:13:B4:84:24:2C:C2:19:C4:8F:36:E6:2F:28:FE:DB:BB:7E:32:81:25"
+
+    private var audioSDP: String {
+        "v=0\r\no=- 461 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+            + "a=fingerprint:\(Self.fingerprint.lowercased())\r\n"
+            + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n"
+    }
+
+    private var videoSDP: String {
+        audioSDP + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n"
+    }
+
+    // MARK: Digest (byte-for-byte against the spec)
+
+    func testCallSignalDigestHandComputed() {
+        let callId = twFill(0x11, 16)
+        let fromMember = twFill(0x21, 32)
+        let fromDevice = twFill(0x22, 32)
+        let toMember = twFill(0x31, 32)
+        let toDevice = twFill(0x32, 32)
+        func lp(_ bytes: Data, into data: inout Data) {
+            var len = UInt32(bytes.count).littleEndian
+            data.append(Data(bytes: &len, count: 4))
+            data.append(bytes)
+        }
+        var input = Data("TWCALL".utf8)
+        input.append(0)
+        input.append(callId)
+        lp(Data("invite".utf8), into: &input)
+        input.append(fromMember)
+        input.append(fromDevice)
+        input.append(toMember)
+        input.append(toDevice)
+        lp(Data(Self.fingerprint.utf8), into: &input)
+        lp(Data("SDP".utf8), into: &input)
+        var ts = UInt64(1_700_000_000).littleEndian
+        input.append(Data(bytes: &ts, count: 8))
+        let expected = Data(SHA256.hash(data: input))
+        XCTAssertEqual(
+            Digests.callSignalDigest(
+                callId: callId, kind: "invite",
+                fromMemberPubkey: fromMember, fromDevicePubkey: fromDevice,
+                toMemberPubkey: toMember, toDevicePubkey: toDevice,
+                mediaFingerprint: Self.fingerprint, payload: "SDP",
+                createdAt: 1_700_000_000
+            ),
+            expected
+        )
+        // Empty payload/fingerprint still length-prefix as zero.
+        var emptyInput = Data("TWCALL".utf8)
+        emptyInput.append(0)
+        emptyInput.append(callId)
+        lp(Data("end".utf8), into: &emptyInput)
+        emptyInput.append(fromMember); emptyInput.append(fromDevice)
+        emptyInput.append(toMember); emptyInput.append(toDevice)
+        lp(Data(), into: &emptyInput)
+        lp(Data(), into: &emptyInput)
+        emptyInput.append(Data(bytes: &ts, count: 8))
+        XCTAssertEqual(
+            Digests.callSignalDigest(
+                callId: callId, kind: "end",
+                fromMemberPubkey: fromMember, fromDevicePubkey: fromDevice,
+                toMemberPubkey: toMember, toDevicePubkey: toDevice,
+                mediaFingerprint: "", payload: "", createdAt: 1_700_000_000
+            ),
+            Data(SHA256.hash(data: emptyInput))
+        )
+    }
+
+    // MARK: Record bytes + round-trip
+
+    func testCallSignalRecordBytesAndRoundTrip() throws {
+        let record = CallSignal(
+            callId: twFill(0x11, 16), kind: "invite",
+            fromMemberPubkey: twFill(0x21, 32), fromDevicePubkey: twFill(0x22, 32),
+            toMemberPubkey: twFill(0x31, 32), toDevicePubkey: twFill(0x32, 32),
+            mediaFingerprint: Self.fingerprint, payload: "SDP",
+            createdAt: 1_700_000_000,
+            actorMemberPubkey: twFill(0x21, 32), actorDevicePubkey: twFill(0x22, 32),
+            signature: twFill(0x23, 64)
+        )
+        XCTAssertEqual(try CallSignal(decoding: record.encoded()), record)
+        let bytes = record.encoded()
+        XCTAssertEqual(bytes[0], 0x0A) // field 1, wire type 2
+        XCTAssertEqual(bytes[1], 16)
+        // Empty strings/zero time elide; ids and keys remain.
+        let minimal = CallSignal(
+            callId: twFill(0x11, 16), kind: "end",
+            fromMemberPubkey: twFill(0x21, 32), fromDevicePubkey: twFill(0x22, 32),
+            toMemberPubkey: twFill(0x31, 32), toDevicePubkey: twFill(0x32, 32)
+        )
+        XCTAssertEqual(try CallSignal(decoding: minimal.encoded()), minimal)
+    }
+
+    // MARK: Envelope contract
+
+    func testCallSignalEnvelopeContract() throws {
+        let (identity, member, device) = try identity()
+        let bytes = try Calls.buildSignalEnvelope(
+            callId: twFill(0x33, 16), kind: "invite",
+            toMemberPubkey: twFill(0x41, 32), toDevicePubkey: twFill(0x42, 32),
+            mediaFingerprint: Self.fingerprint, payload: "SDP",
+            identity: identity, now: 1_700_000_500
+        )
+        let envelope = try Envelope(decoding: bytes)
+        XCTAssertEqual(envelope.header.contentType, 168)
+        XCTAssertEqual(envelope.header.contentType, TinyWebContentType.callSignal)
+        XCTAssertEqual(envelope.header.version, 1)
+        XCTAssertEqual(envelope.header.schemaVersion, 1)
+        XCTAssertEqual(envelope.header.timestamp, 1_700_000_500)
+        XCTAssertEqual(envelope.header.senderPubkey, device.publicKey)
+        XCTAssertTrue(envelope.header.recipientsPubkey.isEmpty)
+        XCTAssertEqual(envelope.payloadNonce, Data(repeating: 0, count: 24))
+        XCTAssertEqual(envelope.ephemeralPubkey, device.publicKey)
+        XCTAssertTrue(envelope.keywraps.isEmpty)
+        let envDigest = try Digests.envelopeDigest(header: envelope.header, ciphertext: envelope.payloadCiphertext)
+        XCTAssertTrue(SodiumKit.verifyDetached(signature: envelope.signature, message: envDigest, publicKey: device.publicKey))
+
+        let record = try Calls.signal(inEnvelopeBytes: bytes)
+        XCTAssertEqual(record.kind, "invite")
+        XCTAssertEqual(record.payload, "SDP")
+        XCTAssertEqual(record.actorMemberPubkey, member.publicKey)
+        XCTAssertEqual(record.actorDevicePubkey, device.publicKey)
+        XCTAssertEqual(record.fromMemberPubkey, member.publicKey)
+        XCTAssertTrue(Calls.verify(record))
+    }
+
+    // MARK: Fingerprint + SDP media + ICE JSON
+
+    func testFingerprintExtractionAndMatching() {
+        XCTAssertEqual(Calls.fingerprint(fromSDP: audioSDP), Self.fingerprint)
+        XCTAssertTrue(Calls.fingerprintMatchesSDP(Self.fingerprint, sdp: audioSDP))
+        XCTAssertTrue(Calls.fingerprintMatchesSDP(Self.fingerprint.lowercased(), sdp: audioSDP))
+        XCTAssertFalse(Calls.fingerprintMatchesSDP(
+            "SHA-256 00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00",
+            sdp: audioSDP
+        ))
+        XCTAssertNil(Calls.fingerprint(fromSDP: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"))
+        XCTAssertFalse(Calls.fingerprintMatchesSDP(Self.fingerprint, sdp: "v=0\r\n"))
+    }
+
+    func testMediaDetectionFromSDP() {
+        XCTAssertEqual(CallMedia.fromSDP(audioSDP), .voice)
+        XCTAssertEqual(CallMedia.fromSDP(videoSDP), .video)
+    }
+
+    func testCandidateJSONRoundTrip() {
+        let json = Calls.candidateJSON(
+            candidate: "candidate:1 1 udp 2113937151 192.168.1.2 5000 typ host",
+            sdpMid: "0", sdpMLineIndex: 0, usernameFragment: "abcd"
+        )
+        let parsed = Calls.parseCandidateJSON(json)
+        XCTAssertEqual(parsed?.candidate, "candidate:1 1 udp 2113937151 192.168.1.2 5000 typ host")
+        XCTAssertEqual(parsed?.sdpMid, "0")
+        XCTAssertEqual(parsed?.sdpMLineIndex, 0)
+        XCTAssertEqual(parsed?.usernameFragment, "abcd")
+        XCTAssertNil(Calls.parseCandidateJSON("{}"))
+        XCTAssertNil(Calls.parseCandidateJSON("not json"))
+    }
+
+    // MARK: Missed-call store + busy rule
+
+    func testMissedCallStoreLifecycle() {
+        let defaults = UserDefaults(suiteName: "tw-call-tests-\(UUID().uuidString)")!
+        let store = MissedCallStore(defaults: defaults)
+        XCTAssertFalse(store.hasMissed(familyId: "fam", memberHex: "aa"))
+        store.markMissed(familyId: "fam", memberHex: "aa")
+        XCTAssertTrue(store.hasMissed(familyId: "fam", memberHex: "aa"))
+        XCTAssertFalse(store.hasMissed(familyId: "other", memberHex: "aa"))
+        store.clear(familyId: "fam", memberHex: "aa")
+        XCTAssertFalse(store.hasMissed(familyId: "fam", memberHex: "aa"))
+    }
+
+    func testBusyAndMissedRules() {
+        XCTAssertTrue(Calls.shouldAutoDeclineInvite(hasActiveCall: true))
+        XCTAssertFalse(Calls.shouldAutoDeclineInvite(hasActiveCall: false))
+        XCTAssertTrue(Calls.owesMissedNote(connected: false, endedByRemoteDeclineOrTimeout: true))
+        XCTAssertFalse(Calls.owesMissedNote(connected: true, endedByRemoteDeclineOrTimeout: true))
+        XCTAssertFalse(Calls.owesMissedNote(connected: false, endedByRemoteDeclineOrTimeout: false))
+    }
+
+    // MARK: Client contract (stub transport)
+
+    private func stubClient(
+        handler: @escaping (URLRequest) -> (status: Int, body: Data)
+    ) -> TinyWebClient {
+        TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node.test/api")!,
+                apiKey: "unit-test-key"
+            ),
+            transport: { request in
+                let reply = handler(request)
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (reply.body, response)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) }
+        )
+    }
+
+    func testGetCallSignalsParsesContract() async throws {
+        let (identity, _, _) = try identity()
+        var seenPath: String?
+        var seenQuery: String?
+        let client = stubClient { request in
+            seenPath = request.url?.path
+            seenQuery = request.url?.query
+            return (200, Data(#"{"signals":[{"call_id":"00112233445566778899aabbccddeeff","kind":"invite","from_member_pubkey":"aa","from_device_pubkey":"bb","media_fingerprint":"SHA-256 AA","payload":"SDP","created_at":1700000000}],"count":1}"#.utf8))
+        }.withIdentity(identity)
+        let signals = try await client.getCallSignals(since: 42)
+        XCTAssertEqual(seenPath, "/api/calls/signals")
+        XCTAssertEqual(seenQuery, "since=42")
+        XCTAssertEqual(signals.count, 1)
+        XCTAssertEqual(signals.first?.kind, "invite")
+        XCTAssertEqual(signals.first?.payload, "SDP")
+        XCTAssertEqual(signals.first?.created_at, 1_700_000_000)
+    }
+
+    func testSubmitCallSignalUsesContentSubmit() async throws {
+        let (identity, _, _) = try identity()
+        var paths: [String] = []
+        let client = stubClient { request in
+            paths.append(request.url?.path ?? "")
+            return (200, Data("ok".utf8))
+        }.withIdentity(identity)
+        let bytes = try Calls.buildSignalEnvelope(
+            callId: twFill(0x11, 16), kind: "end",
+            toMemberPubkey: twFill(0x31, 32), toDevicePubkey: twFill(0x32, 32),
+            identity: identity, now: 7
+        )
+        _ = try await client.submitCallSignal(bytes)
+        XCTAssertEqual(paths, ["/api/content/submit"])
+    }
+
+    // MARK: AppModel signal handling (stub transport)
+
+    private final class CallCapture {
+        var submitBodies: [Data] = []
+    }
+
+    @MainActor
+    private func enrolledCallModel(capture: CallCapture) async -> AppModel {
+        let client = stubClient { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/setup/status") {
+                return (200, Data(#"{"fresh":true,"member_count":0}"#.utf8))
+            }
+            if path.hasSuffix("/setup/founder") {
+                guard let body = request.httpBody,
+                      let object = try? JSONSerialization.jsonObject(with: body),
+                      let fields = object as? [String: Any],
+                      let member = fields["member_pubkey"] as? String,
+                      let device = fields["device_pubkey"] as? String else {
+                    return (400, Data(#"{"error":"bad founder body"}"#.utf8))
+                }
+                return (200, Data("{\"member_pubkey\":\"\(member)\",\"device_pubkey\":\"\(device)\"}".utf8))
+            }
+            if path.hasSuffix("/content/submit") {
+                capture.submitBodies.append(request.httpBody ?? Data())
+                return (200, Data("ok".utf8))
+            }
+            if path.hasSuffix("/calls/signals") {
+                return (200, Data(#"{"signals":[],"count":0}"#.utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let store = InMemoryEnrollmentStore()
+        let manager = EnrollmentManager(store: store, client: client, now: { 1_700_000_000 })
+        let sessions = GroupSessionManager(
+            identityProvider: { try manager.identity() },
+            stateFileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("tw-call-\(UUID().uuidString).json")
+        )
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: sessions,
+            configuration: client.configuration
+        )
+        model.displayNameDraft = "Founder Parent"
+        model.deviceLabelDraft = "Parent iPhone"
+        await model.submitFounderSetup()
+        return model
+    }
+
+    private func inviteSignal(createdAt: UInt64) -> NodeCallSignal {
+        NodeCallSignal(
+            call_id: twFill(0x51, 16).twHex, kind: "invite",
+            from_member_pubkey: twFill(0x61, 32).twHex,
+            from_device_pubkey: twFill(0x62, 32).twHex,
+            media_fingerprint: Self.fingerprint, payload: audioSDP,
+            created_at: createdAt
+        )
+    }
+
+    @MainActor
+    func testIncomingInviteRingsThenRemoteEndMisses() async {
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .incoming(_, let partner, let media) = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        XCTAssertEqual(partner, twFill(0x61, 32).twHex)
+        XCTAssertEqual(media, .voice)
+        await model.handleCallSignal(NodeCallSignal(
+            call_id: twFill(0x51, 16).twHex, kind: "end",
+            from_member_pubkey: twFill(0x61, 32).twHex,
+            from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
+        ))
+        XCTAssertEqual(model.callPhase, .idle)
+        if let familyId = model.houseFamilyId {
+            XCTAssertTrue(model.missedCallStore.hasMissed(familyId: familyId, memberHex: partner))
+            model.dismissMissedCall(from: partner)
+            XCTAssertFalse(model.hasMissedCall(from: partner))
+        }
+    }
+
+    @MainActor
+    func testBusyInviteIsAutoDeclined() async throws {
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        model.callPhase = .inCall(callId: twFill(0x99, 16).twHex, partnerHex: twFill(0x61, 32).twHex, media: .voice)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .inCall = model.callPhase else {
+            return XCTFail("busy call must survive, got \(model.callPhase)")
+        }
+        let records = try capture.submitBodies.map { try Calls.signal(inEnvelopeBytes: $0) }
+        XCTAssertEqual(records.last?.kind, "decline")
+        XCTAssertEqual(records.last?.callId, twFill(0x51, 16))
+    }
+
+    @MainActor
+    func testStaleInviteBecomesMissedNotRing() async {
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let old = UInt64(Date().timeIntervalSince1970) - 3600
+        await model.handleCallSignal(inviteSignal(createdAt: old))
+        XCTAssertEqual(model.callPhase, .idle)
+        if let familyId = model.houseFamilyId {
+            XCTAssertTrue(model.missedCallStore.hasMissed(familyId: familyId, memberHex: twFill(0x61, 32).twHex))
+        }
+    }
+
+    @MainActor
+    func testInviteWithMismatchedFingerprintIsDeclined() async throws {
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        var signal = inviteSignal(createdAt: now)
+        signal.media_fingerprint = "SHA-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+        await model.handleCallSignal(signal)
+        XCTAssertEqual(model.callPhase, .idle)
+        let records = try capture.submitBodies.map { try Calls.signal(inEnvelopeBytes: $0) }
+        XCTAssertEqual(records.last?.kind, "decline")
+    }
+}

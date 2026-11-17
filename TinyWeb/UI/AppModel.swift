@@ -1,7 +1,9 @@
+import AVFoundation
 import Combine
 import Foundation
 import os
 import UIKit
+import WebRTC
 
 /// Which top-level shell the app shows. Joining is a gate,
 /// not a tab: before enrollment the gate fills the screen,
@@ -177,6 +179,28 @@ public final class AppModel: ObservableObject {
     /// never shown in the user-facing banner.
     private static let watchProgressLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "WatchProgress")
+
+    // Calls (1:1 voice/video on the call-signal rails)
+    @Published public var callPhase: CallPhase = .idle
+    @Published public private(set) var isMuted = false
+    @Published public private(set) var isSpeakerOn = false
+    @Published public private(set) var isCameraOn = true
+    @Published public private(set) var localVideoTrack: RTCVideoTrack?
+    @Published public private(set) var remoteVideoTrack: RTCVideoTrack?
+    public let missedCallStore = MissedCallStore()
+    private var callEngine: CallEngine?
+    private var callPollTask: Task<Void, Never>?
+    private var callRingTask: Task<Void, Never>?
+    private var callCursor: UInt64 = 0
+    private var activeCallIdHex: String?
+    private var activePeerMemberHex: String?
+    private var activePeerDeviceHex: String?
+    private var pendingOfferSDP: String?
+    private var pendingOfferFingerprint: String?
+    private var pendingOfferFromDeviceHex: String?
+    private var queuedCandidates: [String] = []
+    private var callConnected = false
+    private var householdDeviceCache: [String: [String]] = [:]
 
     private var pollTask: Task<Void, Never>?
     /// Group-session file of the family that was active when
@@ -480,6 +504,7 @@ public final class AppModel: ObservableObject {
         do {
             signedClient = try enrollmentManager.signedClient(configuration: configuration)
             applyLocationSharing()
+            startCallPolling()
         } catch { surface(error) }
     }
 
@@ -1363,6 +1388,424 @@ public final class AppModel: ObservableObject {
     }
 
     // MARK: Groups
+
+    // MARK: Calls (1:1 voice/video)
+
+    public func hasMissedCall(from memberHex: String) -> Bool {
+        guard let familyId = houseFamilyId else { return false }
+        return missedCallStore.hasMissed(familyId: familyId, memberHex: memberHex)
+    }
+
+    public func dismissMissedCall(from memberHex: String) {
+        guard let familyId = houseFamilyId else { return }
+        missedCallStore.clear(familyId: familyId, memberHex: memberHex)
+        objectWillChange.send()
+    }
+
+    private func markMissedCall(from memberHex: String) {
+        guard let familyId = houseFamilyId else { return }
+        missedCallStore.markMissed(familyId: familyId, memberHex: memberHex)
+        objectWillChange.send()
+    }
+
+    /// Polls GET /calls/signals every ~2s while foregrounded and
+    /// enrolled (1s while ringing/in a call). Started when the
+    /// signed client is built; the cursor only moves forward.
+    public func startCallPolling() {
+        callPollTask?.cancel()
+        if callCursor == 0 {
+            callCursor = UInt64(Date().timeIntervalSince1970)
+        }
+        callPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.pollCallSignalsOnce()
+                let interval: UInt64 = self.callPhase.isActive ? 1_000_000_000 : 2_000_000_000
+                try? await Task.sleep(nanoseconds: interval)
+            }
+        }
+    }
+
+    public func stopCallPolling() {
+        callPollTask?.cancel()
+        callPollTask = nil
+    }
+
+    /// One poll pass; exposed for tests.
+    public func pollCallSignalsOnce() async {
+        guard let client = signedClient else { return }
+        do {
+            let signals = try await client.getCallSignals(since: callCursor)
+            for signal in signals {
+                if signal.created_at > callCursor { callCursor = signal.created_at }
+                await handleCallSignal(signal)
+            }
+        } catch {
+            // Signaling poll failures stay quiet in the banner;
+            // the next pass retries in ~2s.
+        }
+    }
+
+    private func devices(forMemberHex memberHex: String) async -> [String] {
+        if let cached = householdDeviceCache[memberHex], !cached.isEmpty { return cached }
+        guard let client = signedClient else { return [] }
+        if let members = try? await client.getHouseholdDevices() {
+            for member in members {
+                householdDeviceCache[member.member] = member.devices
+                    .filter { $0.status == "active" }.map(\.device_pubkey)
+            }
+        }
+        return householdDeviceCache[memberHex] ?? []
+    }
+
+    private func sendSignal(
+        kind: String, callId: Data, toMember: Data, toDevice: Data,
+        fingerprint: String = "", payload: String = ""
+    ) async {
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try Calls.buildSignalEnvelope(
+                callId: callId, kind: kind,
+                toMemberPubkey: toMember, toDevicePubkey: toDevice,
+                mediaFingerprint: fingerprint, payload: payload,
+                identity: identity
+            )
+            try await client.submitCallSignal(bytes)
+        } catch { surface(error) }
+    }
+
+    private func sendSignalToPeer(kind: String, fingerprint: String = "", payload: String = "") async {
+        guard let callIdHex = activeCallIdHex,
+              let peerMember = activePeerMemberHex,
+              let peerDevice = activePeerDeviceHex,
+              let callId = try? TinyWebHex.decode(callIdHex),
+              let toMember = try? TinyWebHex.decode(peerMember),
+              let toDevice = try? TinyWebHex.decode(peerDevice) else { return }
+        await sendSignal(kind: kind, callId: callId, toMember: toMember, toDevice: toDevice, fingerprint: fingerprint, payload: payload)
+    }
+
+    /// Knock to call: from a person's room or your chat with them.
+    public func startCall(partnerHex: String, media: CallMedia) async {
+        guard callPhase == .idle else { return }
+        guard let client = signedClient else { return }
+        _ = client
+        if media == .video {
+            guard await AVCaptureDevice.requestAccess(for: .video) else {
+                errorMessage = "Camera permission is needed for a video call."
+                return
+            }
+        }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            errorMessage = "Microphone permission is needed for a call."
+            return
+        }
+        let deviceHexes = await devices(forMemberHex: partnerHex)
+        guard let firstDevice = deviceHexes.first,
+              let toMember = try? TinyWebHex.decode(partnerHex),
+              let toDevice = try? TinyWebHex.decode(firstDevice) else {
+            errorMessage = "No device found for them yet — they may not have the app open."
+            return
+        }
+        let callId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
+        let callIdHex = callId.twHex
+        let engine = makeEngine()
+        callEngine = engine
+        engine.prepare(wantsVideo: media == .video)
+        localVideoTrack = engine.localVideoTrackForPreview
+        do {
+            let offer = try await engine.makeOffer()
+            guard !offer.sdp.isEmpty, !offer.fingerprint.isEmpty else {
+                throw CallEngineError.noDescription
+            }
+            activeCallIdHex = callIdHex
+            activePeerMemberHex = partnerHex
+            activePeerDeviceHex = firstDevice
+            callConnected = false
+            // One invite per device of theirs, same call_id.
+            for deviceHex in deviceHexes {
+                if let device = try? TinyWebHex.decode(deviceHex) {
+                    await sendSignal(kind: "invite", callId: callId, toMember: toMember, toDevice: device, fingerprint: offer.fingerprint, payload: offer.sdp)
+                }
+            }
+            _ = toDevice
+            callPhase = .outgoing(callId: callIdHex, partnerHex: partnerHex, media: media)
+            scheduleOutgoingTimeout(callIdHex: callIdHex, partnerHex: partnerHex)
+        } catch {
+            engine.close()
+            callEngine = nil
+            errorMessage = "Could not start the call (\(Self.describe(error)))."
+        }
+    }
+
+    public func answerCall() async {
+        guard case .incoming(let callIdHex, let partnerHex, let media) = callPhase,
+              let offerSDP = pendingOfferSDP else { return }
+        if media == .video {
+            guard await AVCaptureDevice.requestAccess(for: .video) else {
+                errorMessage = "Camera permission is needed for a video call."
+                return
+            }
+        }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            errorMessage = "Microphone permission is needed for a call."
+            return
+        }
+        // Fingerprint binding: the signed fingerprint must match
+        // the fingerprint inside their SDP before we answer.
+        if let signed = pendingOfferFingerprint,
+           !Calls.fingerprintMatchesSDP(signed, sdp: offerSDP) {
+            await declineCallInternal()
+            errorMessage = "That call could not be verified, so it was declined."
+            return
+        }
+        let engine = makeEngine()
+        callEngine = engine
+        engine.prepare(wantsVideo: media == .video)
+        localVideoTrack = engine.localVideoTrackForPreview
+        do {
+            try await engine.setRemoteOffer(offerSDP)
+            let answer = try await engine.makeAnswer()
+            guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
+            await sendSignalToPeer(kind: "accept", fingerprint: answer.fingerprint, payload: answer.sdp)
+            for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
+            queuedCandidates = []
+            callPhase = .connecting(callId: callIdHex, partnerHex: partnerHex, media: media)
+        } catch {
+            engine.close()
+            callEngine = nil
+            callPhase = .idle
+            errorMessage = "Could not answer the call (\(Self.describe(error)))."
+        }
+    }
+
+    public func declineCall() {
+        Task { await declineCallInternal() }
+    }
+
+    private func declineCallInternal() async {
+        guard case .incoming = callPhase else { return }
+        callRingTask?.cancel()
+        await sendSignalToPeer(kind: "decline")
+        teardownCall()
+    }
+
+    /// Hang up / cancel from any active phase. An unanswered
+    /// outgoing call that I cancel records no note for me; the
+    /// other side's own timeout/end handles their side.
+    public func endCall() {
+        let wasOutgoingRinging: Bool
+        if case .outgoing = callPhase { wasOutgoingRinging = true } else { wasOutgoingRinging = false }
+        _ = wasOutgoingRinging
+        Task {
+            await sendSignalToPeer(kind: "end")
+            teardownCall()
+        }
+    }
+
+    public func toggleMute() {
+        isMuted.toggle()
+        callEngine?.setMuted(isMuted)
+    }
+
+    public func toggleSpeaker() {
+        isSpeakerOn.toggle()
+        callEngine?.setSpeaker(isSpeakerOn)
+    }
+
+    public func toggleCamera() {
+        isCameraOn.toggle()
+        callEngine?.setCameraEnabled(isCameraOn)
+    }
+
+    public func flipCamera() {
+        callEngine?.flipCamera()
+    }
+
+    private func makeEngine() -> CallEngine {
+        let engine = CallEngine()
+        engine.onLocalCandidate = { [weak self] json in
+            Task { @MainActor in
+                guard let self, self.callPhase.isActive else { return }
+                await self.sendSignalToPeer(kind: "candidate", payload: json)
+            }
+        }
+        engine.onRemoteVideoTrack = { [weak self] track in
+            Task { @MainActor in self?.remoteVideoTrack = track }
+        }
+        engine.onConnectionState = { [weak self] state in
+            Task { @MainActor in
+                guard let self else { return }
+                switch state {
+                case .connected:
+                    self.callConnected = true
+                    if let partner = self.callPhase.partnerHex, let familyId = self.houseFamilyId {
+                        self.missedCallStore.clear(familyId: familyId, memberHex: partner)
+                    }
+                    if let callId = self.activeCallIdHex, let partner = self.callPhase.partnerHex,
+                       let media = self.callPhase.media {
+                        self.callPhase = .inCall(callId: callId, partnerHex: partner, media: media)
+                    }
+                case .failed:
+                    self.errorMessage = "The call couldn't connect directly. Check you're both online and try again."
+                    Task { await self.sendSignalToPeer(kind: "end"); self.teardownCall() }
+                case .closed:
+                    break
+                case .connecting:
+                    break
+                }
+            }
+        }
+        return engine
+    }
+
+    private func scheduleOutgoingTimeout(callIdHex: String, partnerHex: String) {
+        callRingTask?.cancel()
+        callRingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Calls.ringingTimeout * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            if case .outgoing(let id, _, _) = self.callPhase, id == callIdHex {
+                await self.sendSignalToPeer(kind: "end")
+                // They never picked up: note in their room.
+                self.markMissedCall(from: partnerHex)
+                self.teardownCall()
+            }
+        }
+    }
+
+    private func scheduleIncomingTimeout(callIdHex: String, partnerHex: String) {
+        callRingTask?.cancel()
+        callRingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Calls.ringingTimeout * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            if case .incoming(let id, _, _) = self.callPhase, id == callIdHex {
+                // Send nothing; the caller's end arrives. The
+                // missed note is recorded here (and again,
+                // harmlessly, when their end lands).
+                self.markMissedCall(from: partnerHex)
+                self.teardownCall()
+            }
+        }
+    }
+
+    private func teardownCall() {
+        callRingTask?.cancel()
+        callRingTask = nil
+        callEngine?.close()
+        callEngine = nil
+        localVideoTrack = nil
+        remoteVideoTrack = nil
+        pendingOfferSDP = nil
+        pendingOfferFingerprint = nil
+        pendingOfferFromDeviceHex = nil
+        queuedCandidates = []
+        activeCallIdHex = nil
+        activePeerMemberHex = nil
+        activePeerDeviceHex = nil
+        callConnected = false
+        isMuted = false
+        isCameraOn = true
+        callPhase = .idle
+    }
+
+    /// Handles one polled signal. Busy calls auto-decline new
+    /// invites; fingerprints on invite/accept are checked against
+    /// the SDP they arrived with.
+    public func handleCallSignal(_ signal: NodeCallSignal) async {
+        let now = UInt64(Date().timeIntervalSince1970)
+        switch signal.kind {
+        case "invite":
+            if Calls.shouldAutoDeclineInvite(hasActiveCall: callPhase.isActive) {
+                if let callId = try? TinyWebHex.decode(signal.call_id),
+                   let toMember = try? TinyWebHex.decode(signal.from_member_pubkey),
+                   let toDevice = try? TinyWebHex.decode(signal.from_device_pubkey) {
+                    await sendSignal(kind: "decline", callId: callId, toMember: toMember, toDevice: toDevice)
+                }
+                return
+            }
+            guard !signal.payload.isEmpty else { return }
+            // A ring that already expired while we were away is a
+            // missed call, not a fresh ring.
+            if now > signal.created_at, now - signal.created_at > 45 {
+                markMissedCall(from: signal.from_member_pubkey)
+                return
+            }
+            guard Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
+                if let callId = try? TinyWebHex.decode(signal.call_id),
+                   let toMember = try? TinyWebHex.decode(signal.from_member_pubkey),
+                   let toDevice = try? TinyWebHex.decode(signal.from_device_pubkey) {
+                    await sendSignal(kind: "decline", callId: callId, toMember: toMember, toDevice: toDevice)
+                }
+                return
+            }
+            activeCallIdHex = signal.call_id
+            activePeerMemberHex = signal.from_member_pubkey
+            activePeerDeviceHex = signal.from_device_pubkey
+            pendingOfferSDP = signal.payload
+            pendingOfferFingerprint = signal.media_fingerprint
+            pendingOfferFromDeviceHex = signal.from_device_pubkey
+            callConnected = false
+            queuedCandidates = []
+            callPhase = .incoming(
+                callId: signal.call_id, partnerHex: signal.from_member_pubkey,
+                media: CallMedia.fromSDP(signal.payload)
+            )
+            scheduleIncomingTimeout(callIdHex: signal.call_id, partnerHex: signal.from_member_pubkey)
+        case "accept":
+            guard let active = activeCallIdHex, active == signal.call_id,
+                  case .outgoing = callPhase else { return }
+            guard !signal.payload.isEmpty else { return }
+            guard Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
+                await sendSignalToPeer(kind: "end")
+                teardownCall()
+                errorMessage = "That call could not be verified, so it ended."
+                return
+            }
+            do {
+                try await callEngine?.setRemoteAnswer(signal.payload)
+                activePeerDeviceHex = signal.from_device_pubkey
+                if let callId = activeCallIdHex, let partner = callPhase.partnerHex, let media = callPhase.media {
+                    callPhase = .connecting(callId: callId, partnerHex: partner, media: media)
+                }
+            } catch {
+                errorMessage = "Could not connect the call (\(Self.describe(error)))."
+                teardownCall()
+            }
+        case "decline":
+            guard let active = activeCallIdHex, active == signal.call_id else { return }
+            if case .outgoing = callPhase {
+                // They declined: note in their room.
+                if let partner = callPhase.partnerHex { markMissedCall(from: partner) }
+                teardownCall()
+            } else if callPhase.isActive {
+                teardownCall()
+            }
+        case "end":
+            guard let active = activeCallIdHex, active == signal.call_id else { return }
+            let wasRingingIncoming: Bool
+            if case .incoming = callPhase { wasRingingIncoming = true } else { wasRingingIncoming = false }
+            let partner = callPhase.partnerHex
+            if wasRingingIncoming, !callConnected, let partner {
+                markMissedCall(from: partner)
+            }
+            if case .outgoing = callPhase, !callConnected, let partner {
+                markMissedCall(from: partner)
+            }
+            teardownCall()
+        case "candidate":
+            guard let active = activeCallIdHex, active == signal.call_id,
+                  !signal.payload.isEmpty else { return }
+            if let engine = callEngine, callPhase.isActive {
+                if case .incoming = callPhase {
+                    queuedCandidates.append(signal.payload)
+                } else {
+                    await engine.addCandidate(json: signal.payload)
+                }
+            }
+        default:
+            break
+        }
+    }
 
     public func createGroup(name: String, memberPubkeys: [String]) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
