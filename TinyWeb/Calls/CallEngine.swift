@@ -38,6 +38,44 @@ public struct CallMuteState: Equatable {
     public mutating func setMuted(_ muted: Bool) { isMuted = muted }
 }
 
+/// Who activates the audio session for a call.
+public enum CallAudioActivationSource: Equatable {
+    case app
+    case callKit
+}
+
+/// Ordering-proof audio enablement: the audio unit may be
+/// enabled only after the session is configured, by whichever
+/// activation arrives — CallKit's didActivate (before or after
+/// the engine starts) or the app itself for calls CallKit
+/// never activates. Every ordering converges on enabled.
+public struct CallAudioGate: Equatable {
+    public private(set) var isConfigured = false
+    public private(set) var isCallKitActive = false
+    public private(set) var isEnabled = false
+
+    public init() {}
+
+    /// Enablement is owed once configured and not yet enabled;
+    /// a later didActivate re-asserts through the new source.
+    public var shouldEnableAudioUnit: Bool { isConfigured && !isEnabled }
+    public var activationSource: CallAudioActivationSource {
+        isCallKitActive ? .callKit : .app
+    }
+
+    public mutating func sessionConfigured() { isConfigured = true }
+    public mutating func callKitActivated() { isCallKitActive = true }
+    public mutating func callKitDeactivated() {
+        isCallKitActive = false
+        isEnabled = false
+    }
+    public mutating func markEnabled() { isEnabled = true }
+    public mutating func callEnded() {
+        isConfigured = false
+        isEnabled = false
+    }
+}
+
 /// Connection progress of the peer connection, surfaced plainly.
 public enum CallConnectionState: Equatable {
     case connecting
@@ -82,10 +120,11 @@ public final class CallEngine: NSObject {
     public private(set) var isSpeakerOn = false
 
     /// CallKit activated the session before/without an engine
-    /// being ready; `prepare` picks this up instead of activating
-    /// a second time.
+    /// being ready; `prepare` seeds its gate from this instead
+    /// of losing the activation.
     private static var callKitAudioActive = false
     private static weak var activeEngine: CallEngine?
+    private var audioGate = CallAudioGate()
 
     public var localVideoTrackForPreview: RTCVideoTrack? { localVideoTrack }
 
@@ -102,10 +141,13 @@ public final class CallEngine: NSObject {
 
     public func prepare(wantsVideo: Bool) {
         close()
+        audioGate = CallAudioGate()
+        if Self.callKitAudioActive { audioGate.callKitActivated() }
         self.wantsVideo = wantsVideo
         muteState = CallMuteState()
         isSpeakerOn = wantsVideo
         Self.activeEngine = self
+        Self.log.info("Engine started at \(Date().timeIntervalSince1970, privacy: .public) (video=\(wantsVideo, privacy: .public), CallKit audio already active=\(Self.callKitAudioActive, privacy: .public))")
         let config = RTCConfiguration()
         config.iceServers = [] // direct only, no box relay/TURN
         config.sdpSemantics = .unifiedPlan
@@ -141,46 +183,69 @@ public final class CallEngine: NSObject {
         configureAudioSession(video: wantsVideo)
     }
 
-    /// Configures WebRTC's audio session for this call. Manual
-    /// audio is on, so the audio unit starts only when the
-    /// session is activated — by CallKit (`handleCallKitAudioActivated`)
-    /// or, for calls with no CallKit activation, right here.
-    /// Configuring AVAudioSession directly instead bypassed
-    /// RTCAudioSession and left the audio unit stopped.
+    /// Configures WebRTC's audio session for this call and
+    /// enables the audio unit deterministically at call start.
+    /// Manual audio is on: enablement goes through the gate, so
+    /// a CallKit didActivate that already arrived is honored
+    /// (without reconfiguring the live session away), one that
+    /// arrives later re-asserts, and calls CallKit never
+    /// activates (outgoing, in-app answers) activate here, at
+    /// prepare time — not when negotiation happens to finish.
     private func configureAudioSession(video: Bool) {
         let config = CallAudioSessionConfig.forCall(video: video)
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.useManualAudio = true
         rtcSession.lockForConfiguration()
         do {
-            try rtcSession.setConfiguration(config.rtcConfiguration, active: false)
+            try rtcSession.setConfiguration(
+                config.rtcConfiguration, active: audioGate.isCallKitActive)
             Self.log.info("Audio session configured for call: category=\(config.category.rawValue, privacy: .public) mode=\(config.mode.rawValue, privacy: .public)")
         } catch {
             Self.log.error("Audio session configuration failed: \(error.localizedDescription, privacy: .public)")
         }
         rtcSession.unlockForConfiguration()
-        if Self.callKitAudioActive {
-            rtcSession.audioSessionDidActivate(rtcSession.session)
-            rtcSession.isAudioEnabled = true
-            Self.log.info("Audio unit enabled on the already-active CallKit audio session")
-            applySpeakerOverride()
-        } else {
-            activateAudioSession()
-        }
+        audioGate.sessionConfigured()
+        refreshAudioEnablement(reason: "call start")
     }
 
-    /// Activates the session ourselves (outgoing and in-app
-    /// answers, where CallKit does not activate it for us).
-    private func activateAudioSession() {
-        let rtcSession = RTCAudioSession.sharedInstance()
-        do {
-            try rtcSession.setActive(true)
-            rtcSession.isAudioEnabled = true
-            Self.log.info("Audio session activated by the app; audio unit enabled")
-            applySpeakerOverride()
-        } catch {
-            Self.log.error("Audio session activation failed: \(error.localizedDescription, privacy: .public)")
+    /// Applies the gate's current decision to WebRTC. Safe to
+    /// call again (didActivate, peer connected): each call
+    /// re-asserts activation through the current source, so no
+    /// ordering of didActivate vs prepare can strand the unit.
+    private func refreshAudioEnablement(reason: String) {
+        guard audioGate.isConfigured else {
+            Self.log.info("Audio enablement deferred (\(reason, privacy: .public)): session not configured yet")
+            return
         }
+        let rtcSession = RTCAudioSession.sharedInstance()
+        rtcSession.useManualAudio = true
+        switch audioGate.activationSource {
+        case .callKit:
+            rtcSession.audioSessionDidActivate(rtcSession.session)
+            rtcSession.isAudioEnabled = true
+            audioGate.markEnabled()
+            Self.log.info("Audio session activated via CallKit (\(reason, privacy: .public)) at \(Date().timeIntervalSince1970, privacy: .public); audio unit enabled, local track enabled=\(self.localAudioTrack?.isEnabled ?? false, privacy: .public)")
+        case .app:
+            do {
+                try rtcSession.setActive(true)
+                rtcSession.audioSessionDidActivate(rtcSession.session)
+                rtcSession.isAudioEnabled = true
+                audioGate.markEnabled()
+                Self.log.info("Audio session activated by the app (\(reason, privacy: .public)) at \(Date().timeIntervalSince1970, privacy: .public); audio unit enabled, local track enabled=\(self.localAudioTrack?.isEnabled ?? false, privacy: .public)")
+            } catch {
+                Self.log.error("Audio session activation failed (\(reason, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        applySpeakerOverride()
+    }
+
+    private func callKitAudioActivated() {
+        audioGate.callKitActivated()
+        refreshAudioEnablement(reason: "CallKit didActivate")
+    }
+
+    private func callKitAudioDeactivated() {
+        audioGate.callKitDeactivated()
     }
 
     private func applySpeakerOverride() {
@@ -200,18 +265,25 @@ public final class CallEngine: NSObject {
     /// and enable the audio unit, or no audio flows either way.
     public static func handleCallKitAudioActivated(_ session: AVAudioSession) {
         callKitAudioActive = true
-        let rtcSession = RTCAudioSession.sharedInstance()
-        rtcSession.useManualAudio = true
-        rtcSession.audioSessionDidActivate(session)
-        rtcSession.isAudioEnabled = true
-        log.info("CallKit didActivate audio session (category=\(session.category.rawValue, privacy: .public) mode=\(session.mode.rawValue, privacy: .public)); audio unit enabled")
-        activeEngine?.applySpeakerOverride()
+        log.info("CallKit didActivate audio session (category=\(session.category.rawValue, privacy: .public) mode=\(session.mode.rawValue, privacy: .public)) at \(Date().timeIntervalSince1970, privacy: .public)")
+        if let activeEngine {
+            // Engine already running: enable through its gate.
+            activeEngine.callKitAudioActivated()
+        } else {
+            // No engine yet: remember it; prepare seeds its
+            // gate from callKitAudioActive and enables there.
+            let rtcSession = RTCAudioSession.sharedInstance()
+            rtcSession.useManualAudio = true
+            rtcSession.audioSessionDidActivate(session)
+            log.info("CallKit audio activation remembered until the engine starts")
+        }
     }
 
     /// CallKit deactivated the audio session: tell WebRTC and
     /// stop the audio unit.
     public static func handleCallKitAudioDeactivated(_ session: AVAudioSession) {
         callKitAudioActive = false
+        activeEngine?.callKitAudioDeactivated()
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.audioSessionDidDeactivate(session)
         rtcSession.isAudioEnabled = false
@@ -398,6 +470,7 @@ public final class CallEngine: NSObject {
         muteState = CallMuteState()
         isSpeakerOn = false
         if Self.activeEngine === self { Self.activeEngine = nil }
+        audioGate.callEnded()
         // Stop the audio unit. When CallKit owns the session its
         // didDeactivate does the final deactivation; deactivating
         // here too is balanced by RTCAudioSession's counting.
@@ -427,13 +500,18 @@ extension CallEngine: RTCPeerConnectionDelegate {
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
         Self.log.info("Peer connection state changed to \(String(describing: newState), privacy: .public)")
+        if newState == .connected {
+            // Final safety net: whatever order activation and
+            // negotiation took, a connected call has live audio.
+            refreshAudioEnablement(reason: "peer connected")
+        }
     }
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
         if let track = stream.audioTracks.first {
             remoteAudioTrack = track
             track.isEnabled = true
-            Self.log.info("Remote audio track received, enabled=\(track.isEnabled, privacy: .public)")
+            Self.log.info("First remote audio track state: enabled=\(track.isEnabled, privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public)")
         }
         if let track = stream.videoTracks.first {
             remoteVideoTrack = track
@@ -478,7 +556,7 @@ extension CallEngine: RTCPeerConnectionDelegate {
         if let track = rtpReceiver.track as? RTCAudioTrack {
             remoteAudioTrack = track
             track.isEnabled = true
-            Self.log.info("Remote audio track received, enabled=\(track.isEnabled, privacy: .public)")
+            Self.log.info("First remote audio track state: enabled=\(track.isEnabled, privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public)")
         }
         if let track = rtpReceiver.track as? RTCVideoTrack {
             remoteVideoTrack = track

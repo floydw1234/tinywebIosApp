@@ -89,6 +89,11 @@ public enum KeychainStoreError: Error, Equatable {
 /// Service `win.tinyweb.tinyweb.enrollment`, one item per account:
 /// the member seed, the device seed, and the enrollment meta JSON.
 public enum KeychainStore {
+    /// Readable while the phone is locked (after its first
+    /// unlock), so a VoIP wake can work with its own identity;
+    /// a when-unlocked class would fail every locked wake.
+    public static let accessibleClass: CFString =
+        kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     public static let service = "win.tinyweb.tinyweb.enrollment"
     public static let memberSeedAccount = "member-seed"
     public static let deviceSeedAccount = "device-seed"
@@ -106,7 +111,7 @@ public enum KeychainStore {
         var query = baseQuery(account: account)
         let update: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrAccessible as String: accessibleClass,
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if updateStatus == errSecSuccess { return }

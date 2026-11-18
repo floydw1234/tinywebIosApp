@@ -2053,7 +2053,11 @@ public final class AppModel: ObservableObject {
     public func startCallPolling() {
         callPollTask?.cancel()
         if callCursor == 0 {
-            callCursor = UInt64(Date().timeIntervalSince1970)
+            // Cold start: look back over the whole ring window.
+            // Starting at launch time would silently skip the
+            // invite that woke a locked phone moments earlier.
+            callCursor = Calls.coldStartPollCursor(
+                now: UInt64(Date().timeIntervalSince1970))
         }
         callPollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -2129,15 +2133,36 @@ public final class AppModel: ObservableObject {
     /// accept it, and decide what CallKit shows. Exposed for
     /// tests; the PushKit delegate calls it through the manager.
     public func handleVoIPWake() async -> WakeDecision {
+        Self.callsLog.info("Wake received in the app at \(Date().timeIntervalSince1970, privacy: .public)")
+        // Can this woken process read its own identity? The
+        // Keychain class is after-first-unlock, so a normally
+        // locked phone can; log the answer either way and never
+        // let a failure here decline anything.
+        let keysReadable: Bool
+        do {
+            _ = try enrollmentManager.identity()
+            keysReadable = true
+        } catch {
+            keysReadable = false
+            Self.callsLog.error("Identity keys not readable on wake: \(error.localizedDescription, privacy: .public)")
+        }
+        Self.callsLog.info("Identity keys readable on wake: \(keysReadable, privacy: .public)")
+        // A VoIP cold launch can reach the wake before
+        // bootstrap built the signed client; build it here
+        // instead of reporting a placeholder over a real invite.
+        if signedClient == nil {
+            buildSignedClient()
+        }
         guard let client = signedClient else {
             VoIPPushManager.log.info("Wake arrived before enrollment; fetched 0 signals, 0 invites; reporting a placeholder call")
+            Self.callsLog.info("Wake found no signed connection; reporting a placeholder call")
             return .reportPlaceholder
         }
-        let ringingCallId: String? = {
-            if case .incoming(let id, _, _) = callPhase { return id }
-            return nil
-        }()
-        let now = UInt64(Date().timeIntervalSince1970)
+        // Any active phase counts as "this call is already
+        // ours": a wake that re-delivers its invite while it
+        // rings, connects, or is live must attach, never feed
+        // the invite again as a new (busy) call.
+        let ringingCallId: String? = callPhase.isActive ? activeCallIdHex : nil
         // Full pending list, never the poll cursor: the launch
         // or foreground poll may already have advanced its
         // cursor past the invite that caused this wake.
@@ -2146,8 +2171,13 @@ public final class AppModel: ObservableObject {
             signals = try await client.getCallSignals(since: 0)
         } catch {
             VoIPPushManager.log.error("Wake signal fetch failed: fetched 0 signals, 0 invites; \(error.localizedDescription, privacy: .public)")
+            Self.callsLog.error("Wake signal fetch failed; reporting a placeholder call: \(error.localizedDescription, privacy: .public)")
             return .reportPlaceholder
         }
+        // Judge freshness when the list is in hand, not when
+        // the wake arrived: cold-start network time must not
+        // eat the ring window.
+        let now = UInt64(Date().timeIntervalSince1970)
         if users.isEmpty, let fetched = try? await client.getUsers() {
             users = fetched
         }
@@ -2162,6 +2192,7 @@ public final class AppModel: ObservableObject {
             // that call is the wake's call, so leave the engine
             // and its ring exactly as they are.
             VoIPPushManager.log.info("Wake duplicates the in-app ring for call \(String(callId.prefix(8)), privacy: .public); attaching to the ringing call")
+            Self.callsLog.info("Wake duplicates active call \(String(callId.prefix(8)), privacy: .public); leaving it alone, no new ring and no decline")
             return decision
         case .reportPlaceholder:
             VoIPPushManager.log.info("Wake found no live call waiting; reporting a placeholder call")
@@ -2361,6 +2392,7 @@ public final class AppModel: ObservableObject {
     public func answerCall() async {
         guard case .incoming(let callIdHex, let partnerHex, let media) = callPhase,
               let offerSDP = pendingOfferSDP else { return }
+        Self.callsLog.info("Answered call \(String(callIdHex.prefix(8)), privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public); starting the engine")
         if media == .video {
             guard await AVCaptureDevice.requestAccess(for: .video) else {
                 errorMessage = "Camera permission is needed for a video call."
@@ -2553,25 +2585,32 @@ public final class AppModel: ObservableObject {
         let now = UInt64(Date().timeIntervalSince1970)
         switch signal.kind {
         case "invite":
-            // A second copy of the invite already ringing here
-            // (the poll and a wake can both deliver it) is that
-            // same ring, never a busy decline of it.
-            if signal.call_id == activeCallIdHex, case .incoming = callPhase {
+            // One decision for every delivery path: a second
+            // copy of the active call's invite (the wake fetch
+            // and the poll both deliver it on a cold start, in
+            // any phase) is ignored, never busy-declined; only a
+            // different call while busy is declined, and an old
+            // invite is a missed call.
+            switch Calls.inviteDisposition(
+                signalCallId: signal.call_id, activeCallId: activeCallIdHex,
+                hasActiveCall: callPhase.isActive,
+                createdAt: signal.created_at, now: now
+            ) {
+            case .ignoreDuplicate:
+                Self.callsLog.info("Duplicate invite for active call \(String(signal.call_id.prefix(8)), privacy: .public) ignored; the call keeps ringing/connecting")
                 return
-            }
-            if Calls.shouldAutoDeclineInvite(hasActiveCall: callPhase.isActive) {
+            case .declineBusy:
                 if let callId = try? TinyWebHex.decode(signal.call_id),
                    let toMember = try? TinyWebHex.decode(signal.from_member_pubkey),
                    let toDevice = try? TinyWebHex.decode(signal.from_device_pubkey) {
                     await sendSignal(kind: "decline", callId: callId, toMember: toMember, toDevice: toDevice)
                 }
                 return
-            }
-            // A ring that already expired while we were away is a
-            // missed call, not a fresh ring.
-            if now > signal.created_at, now - signal.created_at > 45 {
+            case .missedStale:
                 markMissedCall(from: signal.from_member_pubkey)
                 return
+            case .ring:
+                break
             }
             // No media gate on ringing: SDP/fingerprint are
             // validated in answerCall when the call is answered,
@@ -2594,6 +2633,7 @@ public final class AppModel: ObservableObject {
                 callId: signal.call_id, partnerHex: signal.from_member_pubkey,
                 media: CallMedia.fromSDP(signal.payload)
             )
+            Self.callsLog.info("Invite matched call \(String(signal.call_id.prefix(8)), privacy: .public); ringing at \(Date().timeIntervalSince1970, privacy: .public)")
             scheduleIncomingTimeout(callIdHex: signal.call_id, partnerHex: signal.from_member_pubkey)
         case "accept":
             guard let active = activeCallIdHex, active == signal.call_id,

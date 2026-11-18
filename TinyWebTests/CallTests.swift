@@ -1,5 +1,6 @@
 import XCTest
 import CryptoKit
+import Security
 @testable import TinyWeb
 
 /// Calls (content type 168): TWCALL digest byte-for-byte, record
@@ -499,6 +500,133 @@ final class CallTests: XCTestCase {
         let records = try capture.submitBodies.map { try Calls.signal(inEnvelopeBytes: $0) }
         XCTAssertEqual(records.last?.kind, "decline")
         XCTAssertEqual(records.last?.callId, twFill(0x51, 16))
+    }
+
+    @MainActor
+    func testDuplicateInviteWhileConnectingDoesNotDeclineSameCall() async throws {
+        // The locked/cold path delivers one invite twice (VoIP
+        // wake fetch + signal poll). The second copy can land
+        // after the owner answered, when the phase is no longer
+        // .incoming; it must never be busy-declined, or the app
+        // declines the very call it is connecting.
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .incoming = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        model.callPhase = .connecting(
+            callId: twFill(0x51, 16).twHex,
+            partnerHex: twFill(0x61, 32).twHex, media: .voice)
+        let sentBefore = capture.submitBodies.count
+        await model.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .connecting = model.callPhase else {
+            return XCTFail("connecting call must survive a duplicate invite, got \(model.callPhase)")
+        }
+        XCTAssertEqual(capture.submitBodies.count, sentBefore,
+                       "duplicate invite must not send any signal, least of all decline")
+    }
+
+    @MainActor
+    func testDuplicateInviteWhileInCallDoesNotDeclineSameCall() async throws {
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(inviteSignal(createdAt: now))
+        model.callPhase = .inCall(
+            callId: twFill(0x51, 16).twHex,
+            partnerHex: twFill(0x61, 32).twHex, media: .voice)
+        let sentBefore = capture.submitBodies.count
+        await model.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .inCall = model.callPhase else {
+            return XCTFail("live call must survive a duplicate invite, got \(model.callPhase)")
+        }
+        XCTAssertEqual(capture.submitBodies.count, sentBefore)
+    }
+
+    func testInviteDispositionMatrix() {
+        let now: UInt64 = 1_700_000_100
+        // Same call, any active phase: always a duplicate.
+        XCTAssertEqual(
+            Calls.inviteDisposition(
+                signalCallId: "call-a", activeCallId: "call-a",
+                hasActiveCall: true, createdAt: now, now: now),
+            .ignoreDuplicate)
+        // Different call while busy: genuine busy decline.
+        XCTAssertEqual(
+            Calls.inviteDisposition(
+                signalCallId: "call-b", activeCallId: "call-a",
+                hasActiveCall: true, createdAt: now, now: now),
+            .declineBusy)
+        // Idle + fresh: ring. Idle + stale: missed, never decline.
+        XCTAssertEqual(
+            Calls.inviteDisposition(
+                signalCallId: "call-b", activeCallId: nil,
+                hasActiveCall: false, createdAt: now, now: now),
+            .ring)
+        XCTAssertEqual(
+            Calls.inviteDisposition(
+                signalCallId: "call-b", activeCallId: nil,
+                hasActiveCall: false, createdAt: now - 3600, now: now),
+            .missedStale)
+    }
+
+    func testIdentityKeysStayReadableWhileLocked() {
+        // The wake path reads its identity with the phone
+        // locked; the Keychain class must not require unlock.
+        XCTAssertEqual(
+            KeychainStore.accessibleClass,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        XCTAssertNotEqual(
+            KeychainStore.accessibleClass,
+            kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+    }
+
+    func testRingWindowMathOnColdStart() {
+        let now: UInt64 = 1_700_000_100
+        // Age within the window rings, beyond it does not; a
+        // future timestamp is clock skew, not age.
+        XCTAssertTrue(Calls.isInviteLive(createdAt: now, now: now))
+        XCTAssertTrue(Calls.isInviteLive(createdAt: now - Calls.ringWindow, now: now))
+        XCTAssertFalse(Calls.isInviteLive(createdAt: now - Calls.ringWindow - 1, now: now))
+        XCTAssertTrue(Calls.isInviteLive(createdAt: now + 60, now: now))
+        // A cold start must look back over the whole ring
+        // window, not start its poll cursor at launch time.
+        XCTAssertEqual(Calls.coldStartPollCursor(now: now), now - Calls.ringWindow)
+        XCTAssertEqual(Calls.coldStartPollCursor(now: 10), 0)
+    }
+
+    func testAudioGateEnablesForBothDidActivateOrderings() {
+        // didActivate BEFORE the engine configures (CallKit
+        // answer races prepare): configuring must enable via
+        // the CallKit path, never self-activate.
+        var early = CallAudioGate()
+        early.callKitActivated()
+        XCTAssertFalse(early.shouldEnableAudioUnit)
+        early.sessionConfigured()
+        XCTAssertTrue(early.shouldEnableAudioUnit)
+        XCTAssertEqual(early.activationSource, .callKit)
+        // didActivate AFTER configure (the other ordering, and
+        // every non-CallKit call): configure self-activates at
+        // call start, and a later didActivate re-asserts via
+        // the CallKit path instead of being dropped.
+        var late = CallAudioGate()
+        late.sessionConfigured()
+        XCTAssertTrue(late.shouldEnableAudioUnit)
+        XCTAssertEqual(late.activationSource, .app)
+        late.markEnabled()
+        late.callKitActivated()
+        XCTAssertEqual(late.activationSource, .callKit)
+        // Deactivation and call end reset enablement.
+        late.callKitDeactivated()
+        XCTAssertFalse(late.isEnabled)
+        var ended = CallAudioGate()
+        ended.sessionConfigured()
+        ended.markEnabled()
+        ended.callEnded()
+        XCTAssertFalse(ended.shouldEnableAudioUnit)
+        XCTAssertFalse(ended.isEnabled)
     }
 
     @MainActor

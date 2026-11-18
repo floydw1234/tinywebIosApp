@@ -209,6 +209,58 @@ public enum Calls {
     public static func owesMissedNote(connected: Bool, endedByRemoteDeclineOrTimeout: Bool) -> Bool {
         !connected && endedByRemoteDeclineOrTimeout
     }
+
+    // MARK: Ring window + duplicate-invite decision (pure)
+
+    /// Seconds an invite stays ringable after it was created.
+    /// One window for the wake decision, the polled-invite
+    /// staleness check, and the cold-start poll cursor, so the
+    /// three can never disagree on a cold start.
+    public static let ringWindow: UInt64 = 45
+
+    /// Live when its age is within the ring window. A future
+    /// timestamp is clock skew, not age.
+    public static func isInviteLive(createdAt: UInt64, now: UInt64) -> Bool {
+        guard createdAt <= now else { return true }
+        return now - createdAt <= ringWindow
+    }
+
+    /// Where a cold start's first poll must look back to: an
+    /// invite that arrived just before launch (the locked-phone
+    /// case) is inside the ring window, not already consumed.
+    public static func coldStartPollCursor(now: UInt64) -> UInt64 {
+        now >= ringWindow ? now - ringWindow : 0
+    }
+
+    /// What to do with one invite signal.
+    public enum InviteDisposition: Equatable {
+        /// No call is active and the invite is live: ring it.
+        case ring
+        /// Same call as the active one, in any phase: the wake
+        /// fetch and the signal poll both deliver it on a cold
+        /// start. Ignore it; never decline the ringing/live call.
+        case ignoreDuplicate
+        /// A different call while busy: the genuine busy decline.
+        case declineBusy
+        /// Idle but past the ring window: a missed call.
+        case missedStale
+    }
+
+    public static func inviteDisposition(
+        signalCallId: String, activeCallId: String?,
+        hasActiveCall: Bool, createdAt: UInt64, now: UInt64
+    ) -> InviteDisposition {
+        if hasActiveCall, let activeCallId, activeCallId == signalCallId {
+            return .ignoreDuplicate
+        }
+        if shouldAutoDeclineInvite(hasActiveCall: hasActiveCall) {
+            return .declineBusy
+        }
+        guard isInviteLive(createdAt: createdAt, now: now) else {
+            return .missedStale
+        }
+        return .ring
+    }
 }
 
 /// "Missed call" notes, local to this device only: one note per

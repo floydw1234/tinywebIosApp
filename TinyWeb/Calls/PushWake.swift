@@ -19,9 +19,9 @@ public enum PushWake {
     public static let apnsEnvironment = "sandbox"
 
     /// How old an invite may be and still count as a live ring
-    /// on wake. Mirrors the stale-invite cutoff the call engine
-    /// already applies to polled invites.
-    public static let liveInviteWindow: UInt64 = 45
+    /// on wake. The one ring window, shared with the polled-
+    /// invite staleness check and the cold-start poll cursor.
+    public static let liveInviteWindow: UInt64 = Calls.ringWindow
 
     /// Lowercase hex for a PushKit token, as the box expects it.
     public static func tokenHex(_ token: Data) -> String {
@@ -70,9 +70,7 @@ public enum PushWake {
     }
 
     private static func isExpired(_ invite: NodeCallSignal, now: UInt64) -> Bool {
-        // A future timestamp is clock skew, not age.
-        guard invite.created_at <= now else { return false }
-        return now - invite.created_at > liveInviteWindow
+        !Calls.isInviteLive(createdAt: invite.created_at, now: now)
     }
 
     private static func isWrongMember(
@@ -282,6 +280,10 @@ public enum WakeDecision: Equatable {
 public final class VoIPPushManager: NSObject {
     public static let log = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Push")
+    /// The wake-to-answer sequence, in the same "Calls" stream
+    /// as the engine's lines so one live test reads in order.
+    public static let callsLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Calls")
 
     /// Latest token as lowercase hex; nil after invalidation.
     public private(set) var currentTokenHex: String?
@@ -362,8 +364,10 @@ public final class VoIPPushManager: NSObject {
             provider.reportNewIncomingCall(with: uuid, update: update) { error in
                 if let error {
                     Self.log.error("CallKit report failed: \(error.localizedDescription, privacy: .public)")
+                    Self.callsLog.error("CallKit report failed for call \(String(callId.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
                 } else {
                     Self.log.info("CallKit reported incoming call \(callId, privacy: .public)")
+                    Self.callsLog.info("CallKit reported call \(String(callId.prefix(8)), privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public)")
                 }
             }
         case .reportPlaceholder:
@@ -418,6 +422,7 @@ extension VoIPPushManager: PKPushRegistryDelegate {
     ) {
         guard type == .voIP else { completion(); return }
         Self.log.info("VoIP wake received")
+        Self.callsLog.info("Wake received at \(Date().timeIntervalSince1970, privacy: .public)")
         // iOS requires every VoIP push to reach CallKit. The
         // handler always answers with a report (real or
         // placeholder) unless the in-app ring already shows the
@@ -445,6 +450,7 @@ extension VoIPPushManager: CXProviderDelegate {
         action.fulfill()
         if let callId {
             Self.log.info("CallKit answered call \(callId, privacy: .public)")
+            Self.callsLog.info("Answered call \(String(callId.prefix(8)), privacy: .public) from CallKit at \(Date().timeIntervalSince1970, privacy: .public)")
             onAnswer?(callId)
         }
     }

@@ -482,9 +482,12 @@ final class PushWakeTests: XCTestCase {
 
     @MainActor
     func testModelWakeStillRingsWhenPollCursorAdvancedPastInvite() async {
-        // The launch/foreground poll sets its cursor to launch
-        // time, past this invite; the wake must fetch the full
-        // pending list (since=0), not the poll cursor's window.
+        // Cold start: the invite arrived 10s before launch. The
+        // first poll now looks back over the ring window (it
+        // used to start its cursor at launch time and skip the
+        // invite entirely), so the poll itself rings it; the
+        // wake then attaches as a duplicate — it must neither
+        // re-ring nor decline the ringing call.
         let capture = WakeCapture()
         capture.honorSince = true
         let now = UInt64(Date().timeIntervalSince1970)
@@ -492,15 +495,15 @@ final class PushWakeTests: XCTestCase {
         let model = await enrolledWakeModel(
             capture: capture, signalsJSON: inviteJSON(createdAt: now - 10))
         await model.pollCallSignalsOnce()
-        XCTAssertEqual(model.callPhase, .idle)
-        let decision = await model.handleVoIPWake()
-        guard case .reportInvite(let callId, _, _) = decision else {
-            return XCTFail("expected reportInvite, got \(decision)")
-        }
         guard case .incoming(let ringing, _, _) = model.callPhase else {
-            return XCTFail("expected incoming phase, got \(model.callPhase)")
+            return XCTFail("cold-start poll must ring the recent invite, got \(model.callPhase)")
         }
-        XCTAssertEqual(ringing, callId)
+        XCTAssertEqual(ringing, twFill(0x51, 16).twHex)
+        let decision = await model.handleVoIPWake()
+        XCTAssertEqual(decision, .suppressDuplicate(callId: ringing))
+        guard case .incoming = model.callPhase else {
+            return XCTFail("the ringing call must survive the wake, got \(model.callPhase)")
+        }
         XCTAssertTrue(
             capture.signalQueries.contains("since=0"),
             "wake must fetch with since=0, saw \(capture.signalQueries)"
