@@ -19,16 +19,23 @@ struct TinyWebApp: App {
 /// an enrolled phone sees the House.
 struct AppShell: View {
     @ObservedObject var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        switch model.shellRoute {
-        case .startGate, .pendingGate:
-            EnrollmentGateView(model: model)
-        case .house:
-            ZStack {
-                HouseView(model: model)
-                CallOverlayView(model: model)
+        Group {
+            switch model.shellRoute {
+            case .startGate, .pendingGate:
+                EnrollmentGateView(model: model)
+            case .house:
+                ZStack {
+                    HouseView(model: model)
+                    CallOverlayView(model: model)
+                }
             }
+        }
+        .onAppear { model.setAppActive(scenePhase == .active) }
+        .onChange(of: scenePhase) { _, phase in
+            model.setAppActive(phase == .active)
         }
     }
 }

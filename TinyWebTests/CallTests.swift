@@ -750,6 +750,121 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(engine.isMuted)
     }
 
+    // MARK: One incoming call, one ring, clean state between calls
+
+    private func invite(idByte: UInt8, createdAt: UInt64) -> NodeCallSignal {
+        NodeCallSignal(
+            call_id: twFill(idByte, 16).twHex, kind: "invite",
+            from_member_pubkey: twFill(0x61, 32).twHex,
+            from_device_pubkey: twFill(0x62, 32).twHex,
+            media_fingerprint: Self.fingerprint, payload: audioSDP,
+            created_at: createdAt
+        )
+    }
+
+    private func followUpSignal(idByte: UInt8, kind: String, createdAt: UInt64) -> NodeCallSignal {
+        NodeCallSignal(
+            call_id: twFill(idByte, 16).twHex, kind: kind,
+            from_member_pubkey: twFill(0x61, 32).twHex,
+            from_device_pubkey: twFill(0x62, 32).twHex,
+            created_at: createdAt
+        )
+    }
+
+    @MainActor
+    func testSecondCallFromSameCallerRingsFreshAfterFirstAnsweredAndEnded() async throws {
+        // Regression: the first call is answered and ends; a
+        // second call from the SAME caller (new call id) must
+        // ring as a fresh call — nothing from the finished call
+        // (CallKit binding, answered record, pending invite) may
+        // mark it already handled or busy-decline it.
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(invite(idByte: 0x51, createdAt: now))
+        guard case .incoming(let ringingA, _, _) = model.callPhase else {
+            return XCTFail("first call must ring, got \(model.callPhase)")
+        }
+        XCTAssertEqual(model.voIPPushManager.reportedCallIdHex, ringingA,
+                       "the in-app ring and the CallKit binding share one call id")
+        // Simulate the answer (WebRTC itself is out of scope
+        // here; the phase move is what the answer produces).
+        model.callPhase = .inCall(
+            callId: ringingA, partnerHex: twFill(0x61, 32).twHex, media: .voice)
+        XCTAssertTrue(model.voIPPushManager.markAnswered(callId: ringingA, via: .app))
+        await model.handleCallSignal(followUpSignal(idByte: 0x51, kind: "end", createdAt: now))
+        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertNil(model.voIPPushManager.reportedCallIdHex,
+                     "the finished call's CallKit binding must be cleared")
+        XCTAssertNil(model.voIPPushManager.answeredCallIdHex,
+                     "the finished call's answered record must be cleared")
+        let sentBefore = capture.submitBodies.count
+        await model.handleCallSignal(invite(idByte: 0x52, createdAt: now))
+        guard case .incoming(let ringingB, _, _) = model.callPhase else {
+            return XCTFail("second call must ring as a fresh call, got \(model.callPhase)")
+        }
+        XCTAssertNotEqual(ringingB, ringingA)
+        XCTAssertEqual(model.voIPPushManager.reportedCallIdHex, ringingB)
+        let newRecords = try capture.submitBodies.dropFirst(sentBefore)
+            .map { try Calls.signal(inEnvelopeBytes: $0) }
+        XCTAssertFalse(
+            newRecords.contains { $0.kind == "decline" },
+            "the fresh second call must not be treated as already handled")
+    }
+
+    @MainActor
+    func testCallKitAnswerAfterAppAnswerKeepsTheConnectingCall() async {
+        // Answering via one path marks the other answered: the
+        // CallKit answer that merely confirms an in-app answer
+        // must not answer twice or drop the connecting call.
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(invite(idByte: 0x51, createdAt: now))
+        guard case .incoming(let callId, _, _) = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        model.callPhase = .connecting(
+            callId: callId, partnerHex: twFill(0x61, 32).twHex, media: .voice)
+        XCTAssertTrue(model.voIPPushManager.markAnswered(callId: callId, via: .app))
+        XCTAssertFalse(model.voIPPushManager.markAnswered(callId: callId, via: .callKit),
+                       "answering via CallKit after the app must be a sync, not a second answer")
+        let sentBefore = capture.submitBodies.count
+        model.voIPPushManager.onAnswer?(callId)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        guard case .connecting = model.callPhase else {
+            return XCTFail("the connecting call must survive the CallKit echo, got \(model.callPhase)")
+        }
+        XCTAssertEqual(capture.submitBodies.count, sentBefore,
+                       "the CallKit echo must not send any signal")
+    }
+
+    @MainActor
+    func testDeclineViaCallKitDeclinesForBothPresentations() async throws {
+        // Declining on the CallKit side declines the one call
+        // for the in-app side too, and clears every record.
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(invite(idByte: 0x51, createdAt: now))
+        guard case .incoming(let callId, _, _) = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        XCTAssertEqual(model.voIPPushManager.reportedCallIdHex, callId)
+        model.voIPPushManager.onEnd?(callId)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertNil(model.voIPPushManager.reportedCallIdHex)
+        let records = try capture.submitBodies.map { try Calls.signal(inEnvelopeBytes: $0) }
+        XCTAssertEqual(records.last?.kind, "decline")
+        XCTAssertEqual(records.last?.callId, twFill(0x51, 16))
+        // And the next call from the same caller rings fresh.
+        await model.handleCallSignal(invite(idByte: 0x52, createdAt: now))
+        guard case .incoming = model.callPhase else {
+            return XCTFail("the next call must ring after a CallKit decline, got \(model.callPhase)")
+        }
+    }
+
     @MainActor
     func testInviteWithMismatchedFingerprintStillRings() async {
         // Ringing must not gate on media: the fingerprint-vs-SDP

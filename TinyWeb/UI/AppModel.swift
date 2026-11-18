@@ -358,6 +358,12 @@ public final class AppModel: ObservableObject {
         voIPPushManager.onEnd = { [weak self] callId in
             Task { @MainActor in self?.endFromCallKit(callId: callId) }
         }
+        voIPPushManager.onProviderReset = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.callPhase.isActive else { return }
+                self.teardownCall(reason: "CallKit reset")
+            }
+        }
         restorePersistedParentInvite()
     }
 
@@ -625,6 +631,8 @@ public final class AppModel: ObservableObject {
         _ = SodiumKit.initialize()
         // VoIP registry early in the lifecycle: a wake can be
         // what launched the app, so this precedes enrollment.
+        voIPPushManager.isAppActive =
+            UIApplication.shared.applicationState == .active
         voIPPushManager.start()
         // An existing single enrollment becomes record #1
         // before anything reads it (same keys, same meta).
@@ -2224,13 +2232,42 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// CallKit answer: route into the engine's accept path.
+    /// Foreground/background transitions from the scene. In the
+    /// foreground the in-app screen is the one ring; leaving the
+    /// foreground with a call still ringing presents the bound
+    /// CallKit call so the lock screen rings the same call.
+    public func setAppActive(_ active: Bool) {
+        voIPPushManager.isAppActive = active
+        if !active {
+            voIPPushManager.appDidEnterBackground()
+        }
+    }
+
+    /// CallKit answer: route into the engine's accept path. The
+    /// manager has already marked this call answered via CallKit;
+    /// an app answer for the same call id that is already
+    /// connecting or live is that answer's echo and changes
+    /// nothing.
     private func answerFromCallKit(callId: String) {
+        if let active = activeCallIdHex, active == callId,
+           (isConnectingOrInCall(callId: callId)) {
+            Self.callsLog.info("Calls call \(String(callId.prefix(8)), privacy: .public) already answered via app; CallKit confirmed in sync")
+            return
+        }
         guard case .incoming(let id, _, _) = callPhase, id == callId else {
             VoIPPushManager.log.error("CallKit answer for call \(callId, privacy: .public) found no matching incoming call")
             return
         }
-        Task { await answerCall() }
+        Task { await answerCall(via: .callKit) }
+    }
+
+    private func isConnectingOrInCall(callId: String) -> Bool {
+        switch callPhase {
+        case .connecting(let id, _, _), .inCall(let id, _, _):
+            return id == callId
+        default:
+            return false
+        }
     }
 
     /// CallKit end: decline while ringing, end once active —
@@ -2378,18 +2415,12 @@ public final class AppModel: ObservableObject {
             scheduleOutgoingTimeout(callIdHex: callIdHex, partnerHex: partnerHex)
         } catch {
             Self.callsLog.error("Outgoing call \(String(callIdHex.prefix(8)), privacy: .public) failed to start: \(error.localizedDescription, privacy: .public)")
-            engine.close()
-            callEngine = nil
-            activeCallIdHex = nil
-            activePeerMemberHex = nil
-            activePeerDeviceHex = nil
-            queuedLocalCandidates = []
-            callPhase = .idle
             errorMessage = "Could not start the call (\(Self.describe(error)))."
+            teardownCall(reason: "outgoing failed")
         }
     }
 
-    public func answerCall() async {
+    public func answerCall(via path: CallAnswerPath = .app) async {
         guard case .incoming(let callIdHex, let partnerHex, let media) = callPhase,
               let offerSDP = pendingOfferSDP else { return }
         Self.callsLog.info("Answered call \(String(callIdHex.prefix(8)), privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public); starting the engine")
@@ -2428,16 +2459,18 @@ public final class AppModel: ObservableObject {
             guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
             await sendSignalToPeer(kind: "accept", fingerprint: answer.fingerprint, payload: answer.sdp)
             Self.callsLog.info("Answer sent for call \(String(callIdHex.prefix(8)), privacy: .public)")
+            // One call, one answer: whichever presentation the
+            // person used, the other is marked answered here so
+            // its ring stops immediately.
+            voIPPushManager.markAnswered(callId: callIdHex, via: path)
             await flushQueuedLocalCandidates()
             for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
             queuedCandidates = []
             callPhase = .connecting(callId: callIdHex, partnerHex: partnerHex, media: media)
         } catch {
             Self.callsLog.error("Answering call \(String(callIdHex.prefix(8)), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            engine.close()
-            callEngine = nil
-            callPhase = .idle
             errorMessage = "Could not answer the call (\(Self.describe(error)))."
+            teardownCall(reason: "answer failed")
         }
     }
 
@@ -2449,7 +2482,7 @@ public final class AppModel: ObservableObject {
         guard case .incoming = callPhase else { return }
         callRingTask?.cancel()
         await sendSignalToPeer(kind: "decline")
-        teardownCall()
+        teardownCall(reason: "declined")
     }
 
     /// Hang up / cancel from any active phase. An unanswered
@@ -2461,7 +2494,7 @@ public final class AppModel: ObservableObject {
         _ = wasOutgoingRinging
         Task {
             await sendSignalToPeer(kind: "end")
-            teardownCall()
+            teardownCall(reason: "ended")
         }
     }
 
@@ -2508,7 +2541,7 @@ public final class AppModel: ObservableObject {
                     }
                 case .failed:
                     self.errorMessage = "The call couldn't connect directly. Check you're both online and try again."
-                    Task { await self.sendSignalToPeer(kind: "end"); self.teardownCall() }
+                    Task { await self.sendSignalToPeer(kind: "end"); self.teardownCall(reason: "connection failed") }
                 case .closed:
                     break
                 case .connecting:
@@ -2528,7 +2561,7 @@ public final class AppModel: ObservableObject {
                 await self.sendSignalToPeer(kind: "end")
                 // They never picked up: note in their room.
                 self.markMissedCall(from: partnerHex)
-                self.teardownCall()
+                self.teardownCall(reason: "timeout")
             }
         }
     }
@@ -2543,15 +2576,25 @@ public final class AppModel: ObservableObject {
                 // missed note is recorded here (and again,
                 // harmlessly, when their end lands).
                 self.markMissedCall(from: partnerHex)
-                self.teardownCall()
+                self.teardownCall(reason: "timeout")
             }
         }
     }
 
-    private func teardownCall() {
+    /// The one cleanup funnel for a call that ended by any
+    /// path: answered-then-ended, declined, missed, caller hung
+    /// up, timeout, failure. Clears every per-call record for
+    /// that call — the CallKit UUID mapping and answered record,
+    /// the wake binding, the pending invite, candidate queues,
+    /// and the state machine — so the next call, even from the
+    /// same caller, starts completely clean. Dedupe everywhere
+    /// keys on the call id only, so clearing by call id is all
+    /// that is needed.
+    private func teardownCall(reason: String = "ended") {
+        let endedCallId = activeCallIdHex
         // Keep CallKit in step however the call ended: remote
         // end/decline, a timeout, or the in-app End button.
-        voIPPushManager.endReportedCall()
+        voIPPushManager.endReportedCall(reason: reason)
         callRingTask?.cancel()
         callRingTask = nil
         callEngine?.close()
@@ -2563,7 +2606,7 @@ public final class AppModel: ObservableObject {
         pendingOfferFromDeviceHex = nil
         queuedCandidates = []
         queuedLocalCandidates = []
-        if let activeCallIdHex { earlyRemoteCandidates.removeValue(forKey: activeCallIdHex) }
+        if let endedCallId { earlyRemoteCandidates.removeValue(forKey: endedCallId) }
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
         activeCallIdHex = nil
@@ -2574,6 +2617,10 @@ public final class AppModel: ObservableObject {
         isSpeakerOn = false
         isCameraOn = true
         callPhase = .idle
+        if let endedCallId {
+            Self.callsLog.info("Calls ended (\(reason, privacy: .public)) call \(String(endedCallId.prefix(8)), privacy: .public)")
+            Self.callsLog.info("Calls state cleared for call \(String(endedCallId.prefix(8)), privacy: .public)")
+        }
     }
 
     /// Handles one polled signal. Busy calls auto-decline new
@@ -2629,9 +2676,20 @@ public final class AppModel: ObservableObject {
             if !queuedCandidates.isEmpty {
                 Self.callsLog.info("Invite for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with \(self.queuedCandidates.count, privacy: .public) remote candidate(s) already waiting; they will be applied after answering")
             }
+            let incomingMedia = CallMedia.fromSDP(signal.payload)
             callPhase = .incoming(
                 callId: signal.call_id, partnerHex: signal.from_member_pubkey,
-                media: CallMedia.fromSDP(signal.payload)
+                media: incomingMedia
+            )
+            // Bind the CallKit side to this same call id: one
+            // incoming call, one identity everywhere. In the
+            // foreground the binding stays silent (this screen
+            // is the one ring); in the background CallKit
+            // presents the same call.
+            voIPPushManager.reportIncomingCall(
+                callId: signal.call_id,
+                callerName: userName(forPubkeyHex: signal.from_member_pubkey),
+                hasVideo: incomingMedia == .video
             )
             Self.callsLog.info("Invite matched call \(String(signal.call_id.prefix(8)), privacy: .public); ringing at \(Date().timeIntervalSince1970, privacy: .public)")
             scheduleIncomingTimeout(callIdHex: signal.call_id, partnerHex: signal.from_member_pubkey)
@@ -2649,7 +2707,7 @@ public final class AppModel: ObservableObject {
                 let sdpFingerprint = Calls.fingerprint(fromSDP: signal.payload) ?? ""
                 VoIPPushManager.log.error("Fingerprint mismatch ending call \(String(signal.call_id.prefix(8)), privacy: .public): signed \(Calls.fingerprintPrefix(signal.media_fingerprint), privacy: .public) vs SDP \(Calls.fingerprintPrefix(sdpFingerprint), privacy: .public) — signed fingerprint does not match SDP fingerprint")
                 await sendSignalToPeer(kind: "end")
-                teardownCall()
+                teardownCall(reason: "verification failed")
                 errorMessage = "That call could not be verified, so it ended."
                 return
             }
@@ -2666,16 +2724,16 @@ public final class AppModel: ObservableObject {
             } catch {
                 Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) failed to apply: \(error.localizedDescription, privacy: .public)")
                 errorMessage = "Could not connect the call (\(Self.describe(error)))."
-                teardownCall()
+                teardownCall(reason: "connect failed")
             }
         case "decline":
             guard let active = activeCallIdHex, active == signal.call_id else { return }
             if case .outgoing = callPhase {
                 // They declined: note in their room.
                 if let partner = callPhase.partnerHex { markMissedCall(from: partner) }
-                teardownCall()
+                teardownCall(reason: "declined")
             } else if callPhase.isActive {
-                teardownCall()
+                teardownCall(reason: "declined")
             }
         case "end":
             guard let active = activeCallIdHex, active == signal.call_id else { return }
@@ -2688,7 +2746,7 @@ public final class AppModel: ObservableObject {
             if case .outgoing = callPhase, !callConnected, let partner {
                 markMissedCall(from: partner)
             }
-            teardownCall()
+            teardownCall(reason: "remote ended")
         case "candidate":
             guard !signal.payload.isEmpty else {
                 Self.callsLog.error("Remote candidate for call \(String(signal.call_id.prefix(8)), privacy: .public) was empty and was dropped")

@@ -269,6 +269,14 @@ public enum WakeDecision: Equatable {
     case suppressDuplicate(callId: String)
 }
 
+/// Which presentation answered a call. Both presentations
+/// answer the same call id, so the first answer wins and the
+/// other presentation is only ever synced, never re-answered.
+public enum CallAnswerPath: String, Equatable {
+    case app
+    case callKit
+}
+
 /// PushKit registration + CallKit reporting for call wakes.
 ///
 /// The registry is created in `start()`, early in the app
@@ -301,11 +309,32 @@ public final class VoIPPushManager: NSObject {
     public var onAnswer: ((String) -> Void)?
     /// The person declined or hung up in the CallKit UI.
     public var onEnd: ((String) -> Void)?
+    /// CallKit reset its calls; the app side must clear too.
+    public var onProviderReset: (() -> Void)?
+
+    /// Whether the app is in the foreground. In the foreground
+    /// the in-app screen is the one ring and the CallKit call is
+    /// kept as a silent binding; in the background or on the
+    /// lock screen the CallKit call is presented for real.
+    public var isAppActive: Bool = false
 
     private var registry: PKPushRegistry?
     private var provider: CXProvider?
-    private var reportedCallUUID: UUID?
-    private var reportedCallIdHex: String?
+    private let callController = CXCallController()
+    /// The one call this manager is bound to. The CallKit
+    /// report and the in-app incoming state share this call id;
+    /// every dedupe in this class keys on it, never the caller.
+    public private(set) var reportedCallUUID: UUID?
+    public private(set) var reportedCallIdHex: String?
+    /// True once the bound call has actually been presented to
+    /// CallKit. A foreground ring binds silently first and is
+    /// presented if the app leaves the foreground still ringing.
+    public private(set) var reportedCallPresented: Bool = false
+    /// The bound call once answered, and by which presentation.
+    public private(set) var answeredCallIdHex: String?
+    public private(set) var answeredVia: CallAnswerPath?
+    private var reportedCallerName: String = "TinyWeb call"
+    private var reportedHasVideo: Bool = false
 
     public override init() { super.init() }
 
@@ -328,48 +357,147 @@ public final class VoIPPushManager: NSObject {
         Self.log.info("VoIP push registry and CallKit provider started")
     }
 
-    /// Ends the CallKit call currently on screen, if any — used
-    /// when the call ends through the in-app UI or a remote
-    /// end/decline signal instead of the CallKit UI.
-    public func endReportedCall() {
-        guard let uuid = reportedCallUUID, let provider else { return }
+    /// Ends the bound CallKit call, if any — used when the call
+    /// ends through the in-app UI or a remote end/decline signal
+    /// instead of the CallKit UI. Always clears the per-call
+    /// binding (UUID mapping + answered record) for that call,
+    /// whether or not a provider exists, so the next call starts
+    /// completely clean.
+    public func endReportedCall(reason: String = "ended") {
+        guard let callId = reportedCallIdHex, let uuid = reportedCallUUID else { return }
         reportedCallUUID = nil
         reportedCallIdHex = nil
-        provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+        reportedCallPresented = false
+        answeredCallIdHex = nil
+        answeredVia = nil
+        reportedCallerName = "TinyWeb call"
+        reportedHasVideo = false
+        Self.callsLog.info("Calls ended (\(reason, privacy: .public)) call \(String(callId.prefix(8)), privacy: .public)")
+        Self.callsLog.info("Calls state cleared for call \(String(callId.prefix(8)), privacy: .public)")
+        guard let provider else { return }
+        let endedReason: CXCallEndedReason =
+            (reason == "missed" || reason == "timeout") ? .unanswered : .remoteEnded
+        provider.reportCall(with: uuid, endedAt: Date(), reason: endedReason)
         Self.log.info("CallKit call ended outside the CallKit UI")
+    }
+
+    /// Binds this manager to one incoming call and, unless the
+    /// app is in the foreground, presents it to CallKit. The
+    /// binding is the single identity shared with the in-app
+    /// incoming state: reporting the same call id again is a
+    /// duplicate and changes nothing, and reporting a different
+    /// call first clears the stale call's records.
+    public func reportIncomingCall(callId: String, callerName: String, hasVideo: Bool) {
+        if reportedCallIdHex == callId {
+            Self.callsLog.info("Calls duplicate report for call \(String(callId.prefix(8)), privacy: .public) ignored; already bound to that call")
+            return
+        }
+        if reportedCallIdHex != nil {
+            endReportedCall(reason: "replaced")
+        }
+        let uuid = PushWake.callUUID(fromCallIdHex: callId) ?? UUID()
+        reportedCallUUID = uuid
+        reportedCallIdHex = callId
+        reportedCallPresented = false
+        answeredCallIdHex = nil
+        answeredVia = nil
+        reportedCallerName = callerName
+        reportedHasVideo = hasVideo
+        Self.callsLog.info("Calls reported call \(String(callId.prefix(8)), privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public)")
+        presentReportedCallIfNeeded()
+    }
+
+    /// Presents the bound call to CallKit when it is not
+    /// presented yet and the app is not in the foreground. In
+    /// the foreground the in-app screen is the one ring, so the
+    /// CallKit call stays a silent binding until the app leaves
+    /// the foreground with the call still ringing.
+    public func presentReportedCallIfNeeded() {
+        guard let callId = reportedCallIdHex, let uuid = reportedCallUUID,
+              !reportedCallPresented else { return }
+        guard !isAppActive else { return }
+        guard let provider else {
+            Self.log.error("Wake arrived before the CallKit provider started; cannot report")
+            return
+        }
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: reportedCallerName)
+        update.localizedCallerName = reportedCallerName
+        update.hasVideo = reportedHasVideo
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+        reportedCallPresented = true
+        provider.reportNewIncomingCall(with: uuid, update: update) { error in
+            if let error {
+                Self.log.error("CallKit report failed: \(error.localizedDescription, privacy: .public)")
+                Self.callsLog.error("CallKit report failed for call \(String(callId.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            } else {
+                Self.log.info("CallKit reported incoming call \(callId, privacy: .public)")
+            }
+        }
+    }
+
+    /// The app left the foreground: present a still-ringing
+    /// bound call for real so the lock screen rings it.
+    public func appDidEnterBackground() {
+        isAppActive = false
+        presentReportedCallIfNeeded()
+    }
+
+    /// Marks the bound call answered by one presentation. The
+    /// first answer for a call id wins; a second mark for the
+    /// same call (the other presentation being synced) returns
+    /// false and changes nothing. Answering in the app requests
+    /// the CallKit answer action so the system ring stops at
+    /// once; the resulting delegate callback sees the call
+    /// already answered and only fulfills.
+    @discardableResult
+    public func markAnswered(callId: String, via path: CallAnswerPath) -> Bool {
+        guard reportedCallIdHex == callId, let uuid = reportedCallUUID else { return false }
+        if answeredCallIdHex == callId {
+            Self.callsLog.info("Calls call \(String(callId.prefix(8)), privacy: .public) already answered via \(self.answeredVia?.rawValue ?? "unknown", privacy: .public); syncing \(path.rawValue, privacy: .public) presentation")
+            return false
+        }
+        answeredCallIdHex = callId
+        answeredVia = path
+        switch path {
+        case .app:
+            Self.callsLog.info("Calls answered via app call \(String(callId.prefix(8)), privacy: .public)")
+            if reportedCallPresented {
+                let action = CXAnswerCallAction(call: uuid)
+                callController.request(CXTransaction(action: action)) { error in
+                    if let error {
+                        Self.log.error("CallKit answer sync failed: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            }
+        case .callKit:
+            Self.callsLog.info("Calls answered via CallKit call \(String(callId.prefix(8)), privacy: .public)")
+        }
+        return true
     }
 
     // MARK: CallKit reporting
 
     private func report(_ decision: WakeDecision) {
         guard let provider else {
+            // Without a provider the wake cannot be reported;
+            // still bind a real invite so a later answer/decline
+            // from either presentation finds the one call.
+            if case .reportInvite(let callId, let callerName, let hasVideo) = decision {
+                reportIncomingCall(callId: callId, callerName: callerName, hasVideo: hasVideo)
+            }
             Self.log.error("Wake arrived before the CallKit provider started; cannot report")
             return
         }
         switch decision {
         case .suppressDuplicate(let callId):
             Self.log.info("Wake duplicates the in-app ring for call \(callId, privacy: .public); CallKit left alone")
+            Self.callsLog.info("Calls wake duplicate for call \(String(callId.prefix(8)), privacy: .public); one ring already shows that call")
         case .reportInvite(let callId, let callerName, let hasVideo):
-            let uuid = PushWake.callUUID(fromCallIdHex: callId) ?? UUID()
-            let update = CXCallUpdate()
-            update.remoteHandle = CXHandle(type: .generic, value: callerName)
-            update.localizedCallerName = callerName
-            update.hasVideo = hasVideo
-            update.supportsHolding = false
-            update.supportsGrouping = false
-            update.supportsUngrouping = false
-            update.supportsDTMF = false
-            reportedCallUUID = uuid
-            reportedCallIdHex = callId
-            provider.reportNewIncomingCall(with: uuid, update: update) { error in
-                if let error {
-                    Self.log.error("CallKit report failed: \(error.localizedDescription, privacy: .public)")
-                    Self.callsLog.error("CallKit report failed for call \(String(callId.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
-                } else {
-                    Self.log.info("CallKit reported incoming call \(callId, privacy: .public)")
-                    Self.callsLog.info("CallKit reported call \(String(callId.prefix(8)), privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public)")
-                }
-            }
+            reportIncomingCall(callId: callId, callerName: callerName, hasVideo: hasVideo)
         case .reportPlaceholder:
             Self.log.info("Wake found no live call; reporting a minimal call and ending it")
             let uuid = UUID()
@@ -440,9 +568,17 @@ extension VoIPPushManager: PKPushRegistryDelegate {
 
 extension VoIPPushManager: CXProviderDelegate {
     public func providerDidReset(_ provider: CXProvider) {
+        let clearedCallId = reportedCallIdHex
         reportedCallUUID = nil
         reportedCallIdHex = nil
+        reportedCallPresented = false
+        answeredCallIdHex = nil
+        answeredVia = nil
         Self.log.info("CallKit provider reset")
+        if let clearedCallId {
+            Self.callsLog.info("Calls state cleared for call \(String(clearedCallId.prefix(8)), privacy: .public) after provider reset")
+        }
+        onProviderReset?()
     }
 
     public func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
@@ -450,7 +586,10 @@ extension VoIPPushManager: CXProviderDelegate {
         action.fulfill()
         if let callId {
             Self.log.info("CallKit answered call \(callId, privacy: .public)")
-            Self.callsLog.info("Answered call \(String(callId.prefix(8)), privacy: .public) from CallKit at \(Date().timeIntervalSince1970, privacy: .public)")
+            // First answer wins: when the app already answered
+            // and only requested this action to stop the system
+            // ring, fulfill without answering a second time.
+            guard markAnswered(callId: callId, via: .callKit) else { return }
             onAnswer?(callId)
         }
     }
@@ -461,9 +600,14 @@ extension VoIPPushManager: CXProviderDelegate {
         // the CallKit call again, and that must be a no-op.
         reportedCallUUID = nil
         reportedCallIdHex = nil
+        reportedCallPresented = false
+        answeredCallIdHex = nil
+        answeredVia = nil
         action.fulfill()
         if let callId {
             Self.log.info("CallKit ended call \(callId, privacy: .public)")
+            Self.callsLog.info("Calls ended (via CallKit) call \(String(callId.prefix(8)), privacy: .public)")
+            Self.callsLog.info("Calls state cleared for call \(String(callId.prefix(8)), privacy: .public)")
             onEnd?(callId)
         }
     }

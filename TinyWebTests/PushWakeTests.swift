@@ -510,6 +510,59 @@ final class PushWakeTests: XCTestCase {
         )
     }
 
+    // MARK: One call, one identity (CallKit binding state)
+
+    func testManagerBindsSingleCallAndFirstAnswerWins() {
+        // The CallKit report and the in-app ring share one call
+        // id: a duplicate report for the same call changes
+        // nothing, and answering by one presentation marks the
+        // other answered instead of answering twice.
+        let manager = VoIPPushManager()
+        let callA = twFill(0x51, 16).twHex
+        manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
+        XCTAssertEqual(manager.reportedCallIdHex, callA)
+        XCTAssertEqual(manager.reportedCallUUID, PushWake.callUUID(fromCallIdHex: callA))
+        manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
+        XCTAssertEqual(manager.reportedCallIdHex, callA)
+        XCTAssertTrue(manager.markAnswered(callId: callA, via: .app))
+        XCTAssertEqual(manager.answeredCallIdHex, callA)
+        XCTAssertEqual(manager.answeredVia, .app)
+        XCTAssertFalse(manager.markAnswered(callId: callA, via: .callKit),
+                       "the second presentation is synced, never re-answered")
+        XCTAssertEqual(manager.answeredVia, .app)
+    }
+
+    func testManagerEndClearsBindingSoNextCallBindsFresh() {
+        // Full per-call cleanup: after a call ends, its UUID
+        // mapping and answered record are gone, and the next
+        // call — even from the same caller — binds as new.
+        let manager = VoIPPushManager()
+        let callA = twFill(0x51, 16).twHex
+        let callB = twFill(0x52, 16).twHex
+        manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
+        XCTAssertTrue(manager.markAnswered(callId: callA, via: .callKit))
+        manager.endReportedCall(reason: "ended")
+        XCTAssertNil(manager.reportedCallIdHex)
+        XCTAssertNil(manager.reportedCallUUID)
+        XCTAssertNil(manager.answeredCallIdHex)
+        XCTAssertNil(manager.answeredVia)
+        manager.reportIncomingCall(callId: callB, callerName: "Mum", hasVideo: false)
+        XCTAssertEqual(manager.reportedCallIdHex, callB)
+        XCTAssertNil(manager.answeredCallIdHex)
+        XCTAssertTrue(manager.markAnswered(callId: callB, via: .app))
+    }
+
+    func testManagerForegroundBindingStaysSilent() {
+        // In the foreground the in-app screen is the one ring:
+        // the call binds without being presented to CallKit.
+        let manager = VoIPPushManager()
+        manager.isAppActive = true
+        let callA = twFill(0x51, 16).twHex
+        manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
+        XCTAssertEqual(manager.reportedCallIdHex, callA)
+        XCTAssertFalse(manager.reportedCallPresented)
+    }
+
     @MainActor
     func testModelWakeWithNoCallReportsPlaceholder() async {
         let capture = WakeCapture()
