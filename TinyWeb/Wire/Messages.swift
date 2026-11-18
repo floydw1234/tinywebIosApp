@@ -865,11 +865,15 @@ public extension Message {
 /// One call signal (content type 168, `CallSignal`): fields
 /// call_id=1 (16 bytes), kind=2, from_member_pubkey=3,
 /// from_device_pubkey=4, to_member_pubkey=5, to_device_pubkey=6,
-/// media_fingerprint=7, payload=8, created_at=9, then the clear
-/// record tail used by the other signed types:
-/// actor_member_pubkey=10, actor_device_pubkey=11, signature=12.
-/// The actor is the caller/sender (== from_*); the record is
-/// signed by the FROM device key over TWCALL.
+/// media_fingerprint=7, payload=8, created_at=9, signature=10.
+/// This mirrors `content.proto` (`CallSignal` in the box's
+/// proto, and the Android client's `CallSignalData`) exactly:
+/// there are no actor fields on this record — the sender is
+/// named by from_member/from_device — and the 64-byte signature
+/// sits in field 10, signed by the FROM device key over TWCALL.
+/// Carrying the signature in any other field makes the box read
+/// a short non-signature value in field 10 and reject every
+/// signal as malformed.
 public struct CallSignal: Equatable {
     public var callId: Data
     public var kind: String // invite | accept | decline | end | candidate
@@ -880,8 +884,6 @@ public struct CallSignal: Equatable {
     public var mediaFingerprint: String
     public var payload: String // SDP, ICE candidate JSON, or ""
     public var createdAt: UInt64
-    public var actorMemberPubkey: Data
-    public var actorDevicePubkey: Data
     public var signature: Data
 
     public init(
@@ -894,8 +896,6 @@ public struct CallSignal: Equatable {
         mediaFingerprint: String = "",
         payload: String = "",
         createdAt: UInt64 = 0,
-        actorMemberPubkey: Data = Data(),
-        actorDevicePubkey: Data = Data(),
         signature: Data = Data()
     ) {
         self.callId = callId
@@ -907,8 +907,6 @@ public struct CallSignal: Equatable {
         self.mediaFingerprint = mediaFingerprint
         self.payload = payload
         self.createdAt = createdAt
-        self.actorMemberPubkey = actorMemberPubkey
-        self.actorDevicePubkey = actorDevicePubkey
         self.signature = signature
     }
 
@@ -923,9 +921,7 @@ public struct CallSignal: Equatable {
         w.writeStringField(7, mediaFingerprint)
         w.writeStringField(8, payload)
         w.writeUInt64Field(9, createdAt)
-        w.writeBytesField(10, actorMemberPubkey)
-        w.writeBytesField(11, actorDevicePubkey)
-        w.writeBytesField(12, signature)
+        w.writeBytesField(10, signature)
         return w.data
     }
 
@@ -944,9 +940,7 @@ public struct CallSignal: Equatable {
             case (7, 2): mediaFingerprint = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
             case (8, 2): payload = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
             case (9, 0): createdAt = try r.readVarint()
-            case (10, 2): actorMemberPubkey = try r.readLengthDelimited()
-            case (11, 2): actorDevicePubkey = try r.readLengthDelimited()
-            case (12, 2): signature = try r.readLengthDelimited()
+            case (10, 2): signature = try r.readLengthDelimited()
             default: try r.skipField(wireType: tag.wireType)
             }
         }

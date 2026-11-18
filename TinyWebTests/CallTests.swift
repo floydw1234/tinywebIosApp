@@ -97,7 +97,6 @@ final class CallTests: XCTestCase {
             toMemberPubkey: twFill(0x31, 32), toDevicePubkey: twFill(0x32, 32),
             mediaFingerprint: Self.fingerprint, payload: "SDP",
             createdAt: 1_700_000_000,
-            actorMemberPubkey: twFill(0x21, 32), actorDevicePubkey: twFill(0x22, 32),
             signature: twFill(0x23, 64)
         )
         XCTAssertEqual(try CallSignal(decoding: record.encoded()), record)
@@ -140,10 +139,79 @@ final class CallTests: XCTestCase {
         let record = try Calls.signal(inEnvelopeBytes: bytes)
         XCTAssertEqual(record.kind, "invite")
         XCTAssertEqual(record.payload, "SDP")
-        XCTAssertEqual(record.actorMemberPubkey, member.publicKey)
-        XCTAssertEqual(record.actorDevicePubkey, device.publicKey)
         XCTAssertEqual(record.fromMemberPubkey, member.publicKey)
+        XCTAssertEqual(record.fromDevicePubkey, device.publicKey)
+        XCTAssertEqual(record.signature.count, 64)
         XCTAssertTrue(Calls.verify(record))
+    }
+
+    // MARK: Every kind on the wire (signature field regression)
+
+    /// Each kind the app can send must arrive on the wire with
+    /// the 64-byte signature in protobuf field 10 — the field
+    /// the box (`content.proto` `CallSignal.signature = 10`,
+    /// mirrored by the Android client) reads — and that
+    /// signature must verify over the TWCALL digest with the
+    /// sender device key. A signature carried in any other
+    /// field reads on the box as a short non-signature value
+    /// and every signal is rejected as malformed.
+    func testEverySignalKindCarriesVerifyingSignatureInField10() throws {
+        let (identity, _, device) = try identity()
+        for kind in ["invite", "accept", "decline", "end", "candidate"] {
+            let bytes = try Calls.buildSignalEnvelope(
+                callId: twFill(0x33, 16), kind: kind,
+                toMemberPubkey: twFill(0x41, 32), toDevicePubkey: twFill(0x42, 32),
+                mediaFingerprint: kind == "invite" || kind == "accept" ? Self.fingerprint : "",
+                payload: kind == "end" || kind == "decline" ? "" : "PAYLOAD",
+                identity: identity, now: 1_700_000_500
+            )
+            let record = try Calls.signal(inEnvelopeBytes: bytes)
+            XCTAssertEqual(record.kind, kind)
+            XCTAssertEqual(record.signature.count, 64, "\(kind): signature must be 64 bytes")
+            XCTAssertTrue(Calls.verify(record), "\(kind): signature must verify over TWCALL")
+            XCTAssertTrue(SodiumKit.verifyDetached(
+                signature: record.signature,
+                message: Digests.callSignalDigest(signal: record),
+                publicKey: device.publicKey
+            ), "\(kind): signature must verify with the sender device key")
+
+            var fields: [Int: [Data]] = [:]
+            var reader = ProtobufReader(try Envelope(decoding: bytes).payloadCiphertext)
+            while !reader.isAtEnd {
+                let tag = try reader.readTag()
+                if tag.wireType == 2 {
+                    fields[tag.fieldNumber, default: []].append(try reader.readLengthDelimited())
+                } else if tag.wireType == 0 {
+                    _ = try reader.readVarint()
+                } else {
+                    try reader.skipField(wireType: tag.wireType)
+                }
+            }
+            XCTAssertEqual(fields[10]?.first?.count, 64, "\(kind): wire field 10 must be the 64-byte signature")
+            XCTAssertEqual(fields[10]?.first, record.signature, "\(kind): wire field 10 must carry the record signature")
+            XCTAssertNil(fields[11], "\(kind): no field 11 on the wire")
+            XCTAssertNil(fields[12], "\(kind): no field 12 on the wire")
+        }
+    }
+
+    /// A record encoded the way the box and the Android client
+    /// encode it (signature in field 10, no other tail fields)
+    /// must decode with its signature intact.
+    func testDecodesServerShapedRecordSignatureField10() throws {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, twFill(0x11, 16))
+        w.writeStringField(2, "invite")
+        w.writeBytesField(3, twFill(0x21, 32))
+        w.writeBytesField(4, twFill(0x22, 32))
+        w.writeBytesField(5, twFill(0x31, 32))
+        w.writeBytesField(6, twFill(0x32, 32))
+        w.writeStringField(7, Self.fingerprint)
+        w.writeStringField(8, "SDP")
+        w.writeUInt64Field(9, 1_700_000_000)
+        w.writeBytesField(10, twFill(0x23, 64))
+        let record = try CallSignal(decoding: w.data)
+        XCTAssertEqual(record.kind, "invite")
+        XCTAssertEqual(record.signature, twFill(0x23, 64))
     }
 
     // MARK: Fingerprint + SDP media + ICE JSON

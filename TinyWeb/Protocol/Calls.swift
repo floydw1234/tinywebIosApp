@@ -50,9 +50,7 @@ public enum Calls {
             toDevicePubkey: toDevicePubkey,
             mediaFingerprint: mediaFingerprint,
             payload: payload,
-            createdAt: now,
-            actorMemberPubkey: identity.member.publicKey,
-            actorDevicePubkey: identity.device.publicKey
+            createdAt: now
         )
         record.signature = try SodiumKit.signDetached(
             message: Digests.callSignalDigest(signal: record),
