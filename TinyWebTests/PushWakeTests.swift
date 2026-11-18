@@ -1,0 +1,359 @@
+import XCTest
+@testable import TinyWeb
+
+/// VoIP push wake-ups: token hex coding, the registration
+/// request shape, and the wake decision (invite found vs none,
+/// no double-ring). Stub transport only — no live node, no
+/// PushKit delivery (that needs a physical phone).
+final class PushWakeTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        SodiumKit.initialize()
+    }
+
+    private static let fingerprint = "SHA-256 D2:FA:0E:C3:22:59:5E:14:95:69:92:3D:13:B4:84:24:2C:C2:19:C4:8F:36:E6:2F:28:FE:DB:BB:7E:32:81:25"
+
+    private var audioSDP: String {
+        "v=0\r\no=- 461 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+            + "a=fingerprint:\(Self.fingerprint.lowercased())\r\n"
+            + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n"
+    }
+
+    private var videoSDP: String {
+        audioSDP + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n"
+    }
+
+    private func invite(
+        callId: String = "00112233445566778899aabbccddeeff",
+        fromMember: String = "aa",
+        payload: String? = nil,
+        createdAt: UInt64 = 1_700_000_000
+    ) -> NodeCallSignal {
+        NodeCallSignal(
+            call_id: callId, kind: "invite",
+            from_member_pubkey: fromMember, from_device_pubkey: "bb",
+            media_fingerprint: Self.fingerprint,
+            payload: payload ?? audioSDP, created_at: createdAt
+        )
+    }
+
+    // MARK: Token hex encoding
+
+    func testTokenHexIsLowercase() {
+        XCTAssertEqual(
+            PushWake.tokenHex(Data([0x00, 0xAB, 0xFF, 0x10, 0x5C])),
+            "00abff105c"
+        )
+        XCTAssertEqual(PushWake.tokenHex(Data()), "")
+        XCTAssertEqual(
+            PushWake.tokenHex(Data([0xDE, 0xAD, 0xBE, 0xEF])),
+            "deadbeef"
+        )
+    }
+
+    func testTokenPrefixIsEightHexDigitsOnly() {
+        XCTAssertEqual(PushWake.tokenPrefix("0123456789abcdef"), "01234567")
+        XCTAssertEqual(PushWake.tokenPrefix("abc"), "abc")
+        XCTAssertEqual(PushWake.tokenPrefix(""), "")
+    }
+
+    func testRegistrationConstantsMatchDevBuilds() {
+        XCTAssertEqual(PushWake.apnsPlatform, "apns")
+        // Dev builds: aps-environment is development, so the box
+        // must be told "sandbox".
+        XCTAssertEqual(PushWake.apnsEnvironment, "sandbox")
+    }
+
+    // MARK: Registration request shape (stub transport)
+
+    private func identity() throws -> TinyWebIdentity {
+        let member = try SodiumKit.signKeyPair(seed: twFill(0x71, 32))
+        let device = try SodiumKit.signKeyPair(seed: twFill(0x72, 32))
+        return TinyWebIdentity(member: member, device: device)
+    }
+
+    private func stubClient(
+        handler: @escaping (URLRequest) -> (status: Int, body: Data)
+    ) -> TinyWebClient {
+        TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node.test/api")!,
+                apiKey: "unit-test-key"
+            ),
+            transport: { request in
+                let reply = handler(request)
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (reply.body, response)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) }
+        )
+    }
+
+    private func jsonFields(_ request: URLRequest) -> [String: Any] {
+        guard let body = request.httpBody,
+              let object = try? JSONSerialization.jsonObject(with: body),
+              let fields = object as? [String: Any] else { return [:] }
+        return fields
+    }
+
+    func testRegisterPushTokenRequestShape() async throws {
+        var seen: URLRequest?
+        let client = stubClient { request in
+            seen = request
+            return (200, Data("{}".utf8))
+        }.withIdentity(try identity())
+        try await client.registerPushToken(tokenHex: "00abff105c")
+        let request = try XCTUnwrap(seen)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, "/api/push/register")
+        let fields = jsonFields(request)
+        XCTAssertEqual(fields["platform"] as? String, "apns")
+        XCTAssertEqual(fields["token"] as? String, "00abff105c")
+        XCTAssertEqual(fields["environment"] as? String, "sandbox")
+        XCTAssertEqual(Set(fields.keys), ["platform", "token", "environment"])
+        // Signed like the other member endpoints.
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "X-User-Pubkey"))
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "X-Signature"))
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "X-Timestamp"))
+    }
+
+    func testUnregisterPushTokenRequestShape() async throws {
+        var seen: URLRequest?
+        let client = stubClient { request in
+            seen = request
+            return (200, Data("{}".utf8))
+        }.withIdentity(try identity())
+        try await client.unregisterPushToken()
+        let request = try XCTUnwrap(seen)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, "/api/push/unregister")
+        let fields = jsonFields(request)
+        XCTAssertEqual(fields["platform"] as? String, "apns")
+        XCTAssertEqual(Set(fields.keys), ["platform"])
+    }
+
+    func testRegisterBodyBuilders() {
+        let register = PushWake.registerBody(tokenHex: "cafe")
+        XCTAssertEqual(register["platform"] as? String, "apns")
+        XCTAssertEqual(register["token"] as? String, "cafe")
+        XCTAssertEqual(register["environment"] as? String, "sandbox")
+        let unregister = PushWake.unregisterBody()
+        XCTAssertEqual(unregister["platform"] as? String, "apns")
+        XCTAssertEqual(Set(unregister.keys), ["platform"])
+    }
+
+    // MARK: Wake decision
+
+    func testWakeWithLiveVoiceInviteReportsCaller() {
+        let users = [NodeUser(pubkey: "aa", username: "Mum")]
+        let decision = PushWake.decide(
+            signals: [invite()], users: users,
+            now: 1_700_000_010, ringingCallId: nil
+        )
+        XCTAssertEqual(decision, .reportInvite(
+            callId: "00112233445566778899aabbccddeeff",
+            callerName: "Mum", hasVideo: false
+        ))
+    }
+
+    func testWakeWithLiveVideoInviteReportsVideo() {
+        let decision = PushWake.decide(
+            signals: [invite(payload: videoSDP)], users: [],
+            now: 1_700_000_010, ringingCallId: nil
+        )
+        XCTAssertEqual(decision, .reportInvite(
+            callId: "00112233445566778899aabbccddeeff",
+            callerName: "TinyWeb call", hasVideo: true
+        ))
+    }
+
+    func testWakeWithNoSignalsReportsPlaceholder() {
+        XCTAssertEqual(
+            PushWake.decide(signals: [], users: [], now: 100, ringingCallId: nil),
+            .reportPlaceholder
+        )
+    }
+
+    func testWakeWithOnlyNonInviteSignalsReportsPlaceholder() {
+        let end = NodeCallSignal(
+            call_id: "00112233445566778899aabbccddeeff", kind: "end",
+            from_member_pubkey: "aa", from_device_pubkey: "bb",
+            created_at: 1_700_000_000
+        )
+        XCTAssertEqual(
+            PushWake.decide(signals: [end], users: [], now: 1_700_000_010, ringingCallId: nil),
+            .reportPlaceholder
+        )
+    }
+
+    func testWakeWithStaleInviteReportsPlaceholder() {
+        let stale = invite(createdAt: 1_700_000_000 - 3600)
+        XCTAssertEqual(
+            PushWake.decide(signals: [stale], users: [], now: 1_700_000_000, ringingCallId: nil),
+            .reportPlaceholder
+        )
+    }
+
+    func testWakeWithEmptyPayloadInviteReportsPlaceholder() {
+        XCTAssertEqual(
+            PushWake.decide(signals: [invite(payload: "")], users: [], now: 1_700_000_010, ringingCallId: nil),
+            .reportPlaceholder
+        )
+    }
+
+    func testWakePicksNewestLiveInvite() {
+        let older = invite(callId: "11111111111111111111111111111111", createdAt: 1_700_000_000)
+        let newer = invite(callId: "22222222222222222222222222222222", createdAt: 1_700_000_005)
+        let decision = PushWake.decide(
+            signals: [older, newer], users: [], now: 1_700_000_010, ringingCallId: nil
+        )
+        XCTAssertEqual(decision, .reportInvite(
+            callId: "22222222222222222222222222222222",
+            callerName: "TinyWeb call", hasVideo: false
+        ))
+    }
+
+    // MARK: No-double-ring guard
+
+    func testWakeForAlreadyRingingCallIsSuppressed() {
+        let decision = PushWake.decide(
+            signals: [invite()], users: [],
+            now: 1_700_000_010,
+            ringingCallId: "00112233445566778899aabbccddeeff"
+        )
+        XCTAssertEqual(decision, .suppressDuplicate(
+            callId: "00112233445566778899aabbccddeeff"))
+    }
+
+    func testWakeForDifferentCallStillReports() {
+        let decision = PushWake.decide(
+            signals: [invite()], users: [],
+            now: 1_700_000_010,
+            ringingCallId: "ffffffffffffffffffffffffffffffff"
+        )
+        guard case .reportInvite = decision else {
+            return XCTFail("a different call must still report, got \(decision)")
+        }
+    }
+
+    // MARK: CallKit UUID mapping
+
+    func testCallUUIDFromCallIdHex() {
+        XCTAssertEqual(
+            PushWake.callUUID(fromCallIdHex: "00112233445566778899aabbccddeeff")?.uuidString,
+            "00112233-4455-6677-8899-AABBCCDDEEFF"
+        )
+        XCTAssertNil(PushWake.callUUID(fromCallIdHex: "0011"))
+        XCTAssertNil(PushWake.callUUID(fromCallIdHex: "not-hex-at-all-here!"))
+        XCTAssertNil(PushWake.callUUID(fromCallIdHex: ""))
+    }
+
+    // MARK: AppModel wake handling (stub transport)
+
+    private final class WakeCapture {
+        var signalCalls = 0
+    }
+
+    @MainActor
+    private func enrolledWakeModel(
+        capture: WakeCapture, signalsJSON: String
+    ) async -> AppModel {
+        let client = stubClient { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/setup/status") {
+                return (200, Data(#"{"fresh":true,"member_count":0}"#.utf8))
+            }
+            if path.hasSuffix("/setup/founder") {
+                guard let body = request.httpBody,
+                      let object = try? JSONSerialization.jsonObject(with: body),
+                      let fields = object as? [String: Any],
+                      let member = fields["member_pubkey"] as? String,
+                      let device = fields["device_pubkey"] as? String else {
+                    return (400, Data(#"{"error":"bad founder body"}"#.utf8))
+                }
+                return (200, Data("{\"member_pubkey\":\"\(member)\",\"device_pubkey\":\"\(device)\"}".utf8))
+            }
+            if path.hasSuffix("/content/submit") {
+                return (200, Data("ok".utf8))
+            }
+            if path.hasSuffix("/calls/signals") {
+                capture.signalCalls += 1
+                return (200, Data(signalsJSON.utf8))
+            }
+            if path.hasSuffix("/users") || path.hasSuffix("/household/users") {
+                return (200, Data(#"{"users":[]}"#.utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let store = InMemoryEnrollmentStore()
+        let manager = EnrollmentManager(store: store, client: client, now: { 1_700_000_000 })
+        let sessions = GroupSessionManager(
+            identityProvider: { try manager.identity() },
+            stateFileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("tw-push-\(UUID().uuidString).json")
+        )
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: sessions,
+            configuration: client.configuration
+        )
+        model.displayNameDraft = "Founder Parent"
+        model.deviceLabelDraft = "Parent iPhone"
+        await model.submitFounderSetup()
+        return model
+    }
+
+    private func inviteJSON(createdAt: UInt64) -> String {
+        let callId = twFill(0x51, 16).twHex
+        let member = twFill(0x61, 32).twHex
+        let device = twFill(0x62, 32).twHex
+        let payload = audioSDP.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        return "{\"signals\":[{\"call_id\":\"\(callId)\",\"kind\":\"invite\","
+            + "\"from_member_pubkey\":\"\(member)\",\"from_device_pubkey\":\"\(device)\","
+            + "\"media_fingerprint\":\"\(Self.fingerprint)\",\"payload\":\"\(payload)\","
+            + "\"created_at\":\(createdAt)}],\"count\":1}"
+    }
+
+    @MainActor
+    func testModelWakeWithInviteReportsAndRingsEngine() async {
+        let capture = WakeCapture()
+        let now = UInt64(Date().timeIntervalSince1970)
+        let model = await enrolledWakeModel(
+            capture: capture, signalsJSON: inviteJSON(createdAt: now))
+        let decision = await model.handleVoIPWake()
+        guard case .reportInvite(let callId, _, let hasVideo) = decision else {
+            return XCTFail("expected reportInvite, got \(decision)")
+        }
+        XCTAssertEqual(callId, twFill(0x51, 16).twHex)
+        XCTAssertFalse(hasVideo)
+        // The engine now rings for that call, so a CallKit
+        // answer has an incoming call to accept.
+        guard case .incoming(let ringing, _, _) = model.callPhase else {
+            return XCTFail("expected incoming phase, got \(model.callPhase)")
+        }
+        XCTAssertEqual(ringing, callId)
+        // A second wake for the same call must not double-ring.
+        let again = await model.handleVoIPWake()
+        XCTAssertEqual(again, .suppressDuplicate(callId: callId))
+    }
+
+    @MainActor
+    func testModelWakeWithNoCallReportsPlaceholder() async {
+        let capture = WakeCapture()
+        let model = await enrolledWakeModel(
+            capture: capture, signalsJSON: #"{"signals":[],"count":0}"#)
+        let decision = await model.handleVoIPWake()
+        XCTAssertEqual(decision, .reportPlaceholder)
+        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertGreaterThan(capture.signalCalls, 0)
+    }
+}

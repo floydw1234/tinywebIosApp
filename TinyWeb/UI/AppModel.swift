@@ -250,6 +250,11 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var localVideoTrack: RTCVideoTrack?
     @Published public private(set) var remoteVideoTrack: RTCVideoTrack?
     public let missedCallStore = MissedCallStore()
+    /// PushKit + CallKit for call wakes; hooks wired in `init`.
+    public let voIPPushManager = VoIPPushManager()
+    /// Token that arrived before enrollment existed; registered
+    /// as soon as a signed client is built.
+    private var pendingPushTokenHex: String?
     private var callEngine: CallEngine?
     private var callPollTask: Task<Void, Never>?
     private var callRingTask: Task<Void, Never>?
@@ -329,6 +334,21 @@ public final class AppModel: ObservableObject {
         locationPublisher.$isPublishing
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &locationCancellables)
+        voIPPushManager.onToken = { [weak self] hex in
+            Task { @MainActor in self?.pushTokenUpdated(hex) }
+        }
+        voIPPushManager.onTokenInvalidated = { [weak self] in
+            Task { @MainActor in self?.pushTokenInvalidated() }
+        }
+        voIPPushManager.wakeHandler = { [weak self] in
+            await self?.handleVoIPWake() ?? .reportPlaceholder
+        }
+        voIPPushManager.onAnswer = { [weak self] callId in
+            Task { @MainActor in self?.answerFromCallKit(callId: callId) }
+        }
+        voIPPushManager.onEnd = { [weak self] callId in
+            Task { @MainActor in self?.endFromCallKit(callId: callId) }
+        }
         restorePersistedParentInvite()
     }
 
@@ -594,6 +614,9 @@ public final class AppModel: ObservableObject {
 
     public func bootstrap() async {
         _ = SodiumKit.initialize()
+        // VoIP registry early in the lifecycle: a wake can be
+        // what launched the app, so this precedes enrollment.
+        voIPPushManager.start()
         // An existing single enrollment becomes record #1
         // before anything reads it (same keys, same meta).
         _ = try? familyStore.migrateIfNeeded(
@@ -634,6 +657,13 @@ public final class AppModel: ObservableObject {
             signedClient = try enrollmentManager.signedClient(configuration: configuration)
             applyLocationSharing()
             startCallPolling()
+            // Enrollment now exists: register any token that
+            // arrived earlier, and re-register the current one
+            // (every launch, every family switch, token change).
+            if let hex = voIPPushManager.currentTokenHex ?? pendingPushTokenHex {
+                pendingPushTokenHex = hex
+                registerPendingPushToken()
+            }
         } catch { surface(error) }
     }
 
@@ -2046,6 +2076,116 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: VoIP push registration + CallKit wakes
+
+    /// A PushKit token arrived or rotated. Kept until enrollment
+    /// exists, then registered with the box; before that there is
+    /// nobody to register as.
+    private func pushTokenUpdated(_ hex: String) {
+        pendingPushTokenHex = hex
+        VoIPPushManager.log.info("Push token pending registration, prefix \(PushWake.tokenPrefix(hex), privacy: .public)")
+        registerPendingPushToken()
+    }
+
+    private func pushTokenInvalidated() {
+        pendingPushTokenHex = nil
+        guard let client = signedClient else { return }
+        Task {
+            do {
+                try await client.unregisterPushToken()
+                VoIPPushManager.log.info("Push registration removed after token invalidation")
+            } catch {
+                VoIPPushManager.log.error("Push unregister failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Registers the pending token when a signed client exists;
+    /// a no-op before enrollment. Failures are logged, never
+    /// shown — the next launch or token change retries.
+    private func registerPendingPushToken() {
+        guard let hex = pendingPushTokenHex, let client = signedClient else { return }
+        Task {
+            do {
+                try await client.registerPushToken(tokenHex: hex)
+                VoIPPushManager.log.info("Push token registered, prefix \(PushWake.tokenPrefix(hex), privacy: .public)")
+            } catch {
+                VoIPPushManager.log.error("Push register failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// One VoIP wake: fetch the pending call signals, feed a
+    /// live invite to the call engine so a CallKit answer can
+    /// accept it, and decide what CallKit shows. Exposed for
+    /// tests; the PushKit delegate calls it through the manager.
+    public func handleVoIPWake() async -> WakeDecision {
+        guard let client = signedClient else {
+            VoIPPushManager.log.info("Wake arrived before enrollment; reporting a placeholder call")
+            return .reportPlaceholder
+        }
+        let ringingCallId: String? = {
+            if case .incoming(let id, _, _) = callPhase { return id }
+            return nil
+        }()
+        let now = UInt64(Date().timeIntervalSince1970)
+        // Look back past the poll cursor: an invite that woke a
+        // killed app predates this launch's cursor.
+        let since: UInt64 = now > 120 ? now - 120 : 0
+        let signals: [NodeCallSignal]
+        do {
+            signals = try await client.getCallSignals(since: since)
+        } catch {
+            VoIPPushManager.log.error("Wake signal fetch failed: \(error.localizedDescription, privacy: .public)")
+            return .reportPlaceholder
+        }
+        if users.isEmpty, let fetched = try? await client.getUsers() {
+            users = fetched
+        }
+        let decision = PushWake.decide(
+            signals: signals, users: users, now: now, ringingCallId: ringingCallId)
+        switch decision {
+        case .suppressDuplicate(let callId):
+            VoIPPushManager.log.info("Wake duplicates the in-app ring for call \(callId, privacy: .public)")
+            return decision
+        case .reportPlaceholder:
+            VoIPPushManager.log.info("Wake found no live call waiting")
+            return decision
+        case .reportInvite(let callId, _, _):
+            for signal in signals {
+                if signal.created_at > callCursor { callCursor = signal.created_at }
+                await handleCallSignal(signal)
+            }
+            // The engine declines unverifiable or busy invites;
+            // only a call it actually rings may go to CallKit.
+            if case .incoming(let id, _, _) = callPhase, id == callId {
+                return decision
+            }
+            VoIPPushManager.log.info("Wake invite was not ringable; reporting a placeholder call")
+            return .reportPlaceholder
+        }
+    }
+
+    /// CallKit answer: route into the engine's accept path.
+    private func answerFromCallKit(callId: String) {
+        guard case .incoming(let id, _, _) = callPhase, id == callId else {
+            VoIPPushManager.log.error("CallKit answer for call \(callId, privacy: .public) found no matching incoming call")
+            return
+        }
+        Task { await answerCall() }
+    }
+
+    /// CallKit end: decline while ringing, end once active —
+    /// both through the engine's existing signal paths.
+    private func endFromCallKit(callId: String) {
+        guard activeCallIdHex == callId else { return }
+        if case .incoming = callPhase {
+            declineCall()
+        } else if callPhase.isActive {
+            endCall()
+        }
+    }
+
     private func devices(forMemberHex memberHex: String) async -> [String] {
         if let cached = householdDeviceCache[memberHex], !cached.isEmpty { return cached }
         guard let client = signedClient else { return [] }
@@ -2289,6 +2429,9 @@ public final class AppModel: ObservableObject {
     }
 
     private func teardownCall() {
+        // Keep CallKit in step however the call ended: remote
+        // end/decline, a timeout, or the in-app End button.
+        voIPPushManager.endReportedCall()
         callRingTask?.cancel()
         callRingTask = nil
         callEngine?.close()

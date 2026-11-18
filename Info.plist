@@ -16,6 +16,10 @@
 	<string>TinyWeb uses the camera to scan the code that joins you to your family, and so your family can see you on video calls.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>TinyWeb uses the microphone so your family can hear you on voice and video calls.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>voip</string>
+	</array>
 	<key>TWApiKey</key>
 	<string>$(TW_API_KEY)</string>
 	<key>TWNodeBase</key>

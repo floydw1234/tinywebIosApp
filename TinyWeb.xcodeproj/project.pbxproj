@@ -33,6 +33,7 @@
 
 /* Begin PBXFileReference section */
 		100000000000000000000004 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
+		100000000000000000000005 /* TinyWeb.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TinyWeb.entitlements; sourceTree = "<group>"; };
 		300000000000000000000001 /* TinyWeb.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TinyWeb.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		300000000000000000000002 /* TinyWebTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TinyWebTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		300000000000000000000003 /* TinyWebLiveProof.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TinyWebLiveProof.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -93,6 +94,7 @@
 				200000000000000000000002 /* TinyWebTests */,
 				200000000000000000000003 /* TinyWebLiveProof */,
 				100000000000000000000004 /* Config.xcconfig */,
+				100000000000000000000005 /* TinyWeb.entitlements */,
 				100000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -407,6 +409,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 100000000000000000000004 /* Config.xcconfig */;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = TinyWeb.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -431,6 +434,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 100000000000000000000004 /* Config.xcconfig */;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = TinyWeb.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;

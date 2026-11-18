@@ -1281,6 +1281,26 @@ public extension TinyWebClient {
         try await submitContent(envelopeBytes)
     }
 
+    /// POST /push/register (signed): this device's APNs VoIP
+    /// token, so the box can wake the phone for a call invite.
+    func registerPushToken(tokenHex: String) async throws {
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/push/register",
+            body: jsonBody(PushWake.registerBody(tokenHex: tokenHex)),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST /push/unregister (signed): drops this device's push
+    /// registration (token invalidated).
+    func unregisterPushToken() async throws {
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/push/unregister",
+            body: jsonBody(PushWake.unregisterBody()),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     /// GET /calls/signals?since=<unix> (signed). Signals
     /// addressed to MY devices, oldest first.
     func getCallSignals(since: UInt64) async throws -> [NodeCallSignal] {
