@@ -155,6 +155,41 @@ final class PresenceBluetoothTests: XCTestCase {
         XCTAssertEqual(token.twHex, "ed11014c1d5b43f1")
     }
 
+    /// Fixed vector: the code_hash of
+    /// "0123456789ABCDEF0123456789ABCDEF" is its enrollment id
+    /// (SHA256 of the normalized code bytes). A hash-identified
+    /// pending's expected token must equal the token derived
+    /// from the raw code, so the joiner's advertised identity
+    /// still matches.
+    func testExpectedTokenFromCodeHashMatchesPairingCodeToken() {
+        let codeHash = "3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9"
+        XCTAssertEqual(
+            Presence.enrollmentId(
+                forPairingCode: "0123456789ABCDEF0123456789ABCDEF").twHex,
+            codeHash)
+        let pending = PendingJoiner(
+            code: "", displayName: "Alex", deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            certHash: String(repeating: "c", count: 64),
+            expiresAt: 1_700_000_600, inviteId: nil, codeHash: codeHash)
+        XCTAssertTrue(pending.isHashIdentified)
+        XCTAssertEqual(Presence.expectedToken(for: pending).twHex, "ed11014c1d5b43f1")
+        XCTAssertEqual(
+            Presence.expectedToken(for: pending),
+            Presence.token(forPairingCode: "0123456789ABCDEF0123456789ABCDEF"))
+        // Normalization is part of the vector: case and padding
+        // of the raw code do not change the hash or the token.
+        XCTAssertEqual(
+            Presence.expectedToken(for: pending),
+            Presence.token(forPairingCode: "  0123456789abcdef0123456789abcdef\n"))
+        let identity = Presence.identityValue(
+            forPairingCode: "0123456789ABCDEF0123456789ABCDEF", displayName: "Alex")
+        XCTAssertEqual(
+            Presence.matchPending(identityValue: identity, pending: [pending], inviteId: nil)?.codeHash,
+            codeHash)
+    }
+
     // MARK: Identity characteristic value layout
 
     func testIdentityValueLayoutTokenPlusNameRoundTrip() {
@@ -313,6 +348,41 @@ final class PresenceBluetoothTests: XCTestCase {
         XCTAssertEqual(fields["code"] as? String, "pairingcode42")
     }
 
+    /// A hash-identified pending mints its challenge with
+    /// `code_hash`, never an (empty) raw code.
+    func testPresenceChallengeForHashPendingSendsCodeHash() async throws {
+        let store = InMemoryEnrollmentStore()
+        let parent = try makeParent(store: store)
+        let codeHash = "86d54ff8342d2812326a985e02e33bf3c112732a1abac2d4a93c494e070946f9"
+        let pending = PendingJoiner(
+            code: "", displayName: "Alex", deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            certHash: String(repeating: "c", count: 64),
+            expiresAt: 1_700_000_600, codeHash: codeHash)
+        let nonceHex = String(repeating: "ab", count: 32)
+        var captured: URLRequest?
+        let client = stubClient { request in
+            captured = request
+            return (200, Data(
+                "{\"nonce\":\"\(nonceHex)\",\"expires_at\":1700000120}".utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+
+        let challenge = try await manager.presenceChallenge(for: pending)
+
+        XCTAssertEqual(challenge.nonce, nonceHex)
+        let request = try XCTUnwrap(captured)
+        XCTAssertTrue(request.url?.path.hasSuffix("/enroll/presence-challenge") == true)
+        XCTAssertEqual(
+            request.value(forHTTPHeaderField: "X-User-Pubkey"),
+            parent.member.publicKey.twHex)
+        let fields = try jsonBody(of: request)
+        XCTAssertEqual(Set(fields.keys), ["code_hash"])
+        XCTAssertEqual(fields["code_hash"] as? String, codeHash)
+    }
+
     func testPresenceChallengeWithoutIdentityIsPlainRefusal() async throws {
         let client = stubClient { _ in
             (200, Data("{\"nonce\":\"aa\",\"expires_at\":1}".utf8))
@@ -394,6 +464,52 @@ final class PresenceBluetoothTests: XCTestCase {
             certHash: certHash, timestamp: fixedNow)
         XCTAssertTrue(SodiumKit.verifyDetached(
             signature: signature, message: digest, publicKey: parent.device.publicKey))
+    }
+
+    /// A hash-identified pending is approved with `code_hash`,
+    /// never an (empty) raw code; every other field is unchanged.
+    func testApproveForHashPendingSendsCodeHash() async throws {
+        let store = InMemoryEnrollmentStore()
+        _ = try makeParent(store: store)
+        let joinerMember = try SodiumKit.generateSignKeyPair()
+        let joinerDevice = try SodiumKit.generateSignKeyPair()
+        let codeHash = "86d54ff8342d2812326a985e02e33bf3c112732a1abac2d4a93c494e070946f9"
+        let pending = PendingJoiner(
+            code: "",
+            displayName: "Alex",
+            deviceLabel: "Kid iPhone",
+            memberPubkey: joinerMember.publicKey.twHex,
+            devicePubkey: joinerDevice.publicKey.twHex,
+            certHash: Data(repeating: 0x33, count: 32).twHex,
+            expiresAt: 1_700_000_600,
+            codeHash: codeHash)
+        var captured: URLRequest?
+        let client = stubClient { request in
+            captured = request
+            return (200, Data("""
+                {"status":"approved","member_pubkey":"\(joinerMember.publicKey.twHex)",\
+                "device_pubkey":"\(joinerDevice.publicKey.twHex)","approver":"parent"}
+                """.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+
+        let result = try await manager.approvePendingJoin(
+            pending,
+            presenceNonceHex: String(repeating: "ab", count: 32),
+            presenceSignatureHex: String(repeating: "cd", count: 64))
+
+        XCTAssertEqual(result.status, "approved")
+        let request = try XCTUnwrap(captured)
+        XCTAssertTrue(request.url?.path.hasSuffix("/enroll/approve") == true)
+        let fields = try jsonBody(of: request)
+        XCTAssertEqual(Set(fields.keys), [
+            "code_hash", "timestamp", "signature",
+            "approver_member_pubkey", "approver_device_pubkey",
+            "presence_nonce", "presence_signature",
+        ])
+        XCTAssertEqual(fields["code_hash"] as? String, codeHash)
+        XCTAssertNil(fields["code"])
     }
 
     /// A node refusal of a presence approval surfaces unchanged,

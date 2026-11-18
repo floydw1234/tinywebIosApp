@@ -261,7 +261,7 @@ struct ApproveJoinCard: View {
                                 Task { await model.approveNearbyJoin(nearby) }
                             } label: {
                                 HStack {
-                                    if model.approvingJoinerCode == nearby.pending.code {
+                                    if model.approvingJoinerCode == nearby.pending.approvalKey {
                                         ProgressView()
                                     }
                                     Text("Allow \(nearby.displayName) to join")

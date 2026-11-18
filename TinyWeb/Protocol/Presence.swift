@@ -57,9 +57,21 @@ public enum Presence {
         token(enrollmentId: enrollmentId(forPairingCode: code))
     }
 
-    /// Expected token for one pending enrollment.
+    /// Expected token for one pending enrollment. A
+    /// hash-identified pending carries no raw code: its
+    /// `codeHash` bytes are the enrollment id itself
+    /// (`enrollmentId(forPairingCode:)` is SHA256 of the
+    /// normalized code bytes, i.e. the code_hash), so the token
+    /// is `token(enrollmentId:)` over those bytes — exactly
+    /// `token(forPairingCode:)` for the same code. Otherwise the
+    /// raw-code path, unchanged.
     public static func expectedToken(for pending: PendingJoiner) -> Data {
-        token(forPairingCode: pending.code)
+        if let codeHash = pending.codeHash,
+           let hashBytes = try? TinyWebHex.decode(codeHash),
+           hashBytes.count == 32 {
+            return token(enrollmentId: hashBytes)
+        }
+        return token(forPairingCode: pending.code)
     }
 
     /// Identity characteristic value: token (8 bytes) followed by

@@ -320,6 +320,62 @@ final class InviteJoinFlowTests: XCTestCase {
         XCTAssertEqual(model.parentInvitePayload, payload)
     }
 
+    private func pendingHashEntry(
+        codeHash: String, entryInviteId: String, name: String
+    ) -> String {
+        let member = String(repeating: "a", count: 64)
+        let device = String(repeating: "b", count: 64)
+        let certHash = String(repeating: "c", count: 64)
+        return """
+            {"status":"pending","code_hash":"\(codeHash)","invite_id":"\(entryInviteId)",\
+            "display_name":"\(name)","device_label":"Kid iPhone",\
+            "member_pubkey":"\(member)","device_pubkey":"\(device)",\
+            "cert_hash":"\(certHash)","expires_at":4102444800}
+            """
+    }
+
+    /// The node stores only the pairing code's hash, so list
+    /// entries carry `code_hash` and no raw `code`. Such an entry
+    /// must still produce a pending the parent can watch and
+    /// approve; an entry with neither identification is skipped.
+    func testLookupPendingJoinsAcceptsCodeHashWithoutCode() async throws {
+        let store = InMemoryEnrollmentStore()
+        _ = try makeParent(store: store)
+        // SHA256 of the normalized code "pair-match".
+        let codeHash = "86d54ff8342d2812326a985e02e33bf3c112732a1abac2d4a93c494e070946f9"
+        let matching = pendingHashEntry(codeHash: codeHash, entryInviteId: inviteId, name: "Alex")
+        let other = pendingHashEntry(
+            codeHash: String(repeating: "d", count: 64), entryInviteId: otherInviteId, name: "Sam")
+        let member = String(repeating: "a", count: 64)
+        let device = String(repeating: "b", count: 64)
+        let certHash = String(repeating: "c", count: 64)
+        let unidentified = """
+            {"status":"pending","invite_id":"\(inviteId)",\
+            "display_name":"NoId","device_label":"Kid iPhone",\
+            "member_pubkey":"\(member)","device_pubkey":"\(device)",\
+            "cert_hash":"\(certHash)","expires_at":4102444800}
+            """
+        let client = stubClient { _ in
+            (200, Data("{\"pending\":[\(matching),\(other),\(unidentified)]}".utf8))
+        }
+        let manager = EnrollmentManager(store: store, client: client, now: { self.fixedNow })
+
+        let found = try await manager.lookupPendingJoins(inviteId: inviteId)
+
+        XCTAssertEqual(found.count, 1)
+        let pending = try XCTUnwrap(found.first)
+        XCTAssertEqual(pending.code, "")
+        XCTAssertEqual(pending.codeHash, codeHash)
+        XCTAssertTrue(pending.isHashIdentified)
+        XCTAssertEqual(pending.displayName, "Alex")
+        XCTAssertEqual(pending.inviteId, inviteId)
+        XCTAssertEqual(pending.approvalKey, codeHash)
+        // The hash identifies the same enrollment as the code.
+        XCTAssertEqual(
+            Presence.expectedToken(for: pending),
+            Presence.token(forPairingCode: "pair-match"))
+    }
+
     func testLookupPendingJoinsKeysOnInviteId() async throws {
         let store = InMemoryEnrollmentStore()
         _ = try makeParent(store: store)

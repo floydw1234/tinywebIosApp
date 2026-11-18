@@ -147,9 +147,15 @@ public enum ApproveJoinError: Error, Equatable {
 /// lookup returns them for a still-pending enrollment. Everything
 /// a parent needs to check the person and sign the approval.
 /// `inviteId` is present when they began with this parent's
-/// invite; it only identifies the request.
+/// invite; it only identifies the request. A pending carries
+/// whichever identification its lookup entry had: `code` (raw
+/// pairing code) from the by-code lookup, or `codeHash` (64
+/// lowercase hex of the pairing-code hash) from the invite list,
+/// whose entries never carry a raw code. For a hash-identified
+/// pending `code` is empty and `codeHash` names it.
 public struct PendingJoiner: Equatable {
     public var code: String
+    public var codeHash: String?
     public var displayName: String
     public var deviceLabel: String
     public var memberPubkey: String // hex, 32 bytes
@@ -166,9 +172,11 @@ public struct PendingJoiner: Equatable {
         devicePubkey: String,
         certHash: String,
         expiresAt: UInt64? = nil,
-        inviteId: String? = nil
+        inviteId: String? = nil,
+        codeHash: String? = nil
     ) {
         self.code = code
+        self.codeHash = codeHash
         self.displayName = displayName
         self.deviceLabel = deviceLabel
         self.memberPubkey = memberPubkey
@@ -176,6 +184,18 @@ public struct PendingJoiner: Equatable {
         self.certHash = certHash
         self.expiresAt = expiresAt
         self.inviteId = inviteId
+    }
+
+    /// True when this pending is named by its code hash (the
+    /// invite-list shape): it has a hash and no raw code.
+    public var isHashIdentified: Bool {
+        code.isEmpty && codeHash?.isEmpty == false
+    }
+
+    /// Stable key for one pending in watched sets and per-row
+    /// state: the raw code when present, else the code hash.
+    public var approvalKey: String {
+        code.isEmpty ? (codeHash ?? code) : code
     }
 }
 
@@ -469,6 +489,8 @@ public final class EnrollmentManager {
                 "The family box sent an incomplete join request. Ask them to try again.")
         }
         let code = (result.code?.isEmpty == false ? result.code! : fallbackCode)
+        let hash = result.code_hash?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
         return PendingJoiner(
             code: code,
             displayName: name,
@@ -477,7 +499,8 @@ public final class EnrollmentManager {
             devicePubkey: device,
             certHash: certHash,
             expiresAt: result.expires_at,
-            inviteId: result.invite_id
+            inviteId: result.invite_id,
+            codeHash: (hash?.isEmpty == false ? hash : nil)
         )
     }
 
@@ -514,8 +537,11 @@ public final class EnrollmentManager {
     /// Every still-pending enrollment whose `invite_id` equals
     /// `inviteId`, as this enrolled parent. This is how the
     /// parent finds the person who scanned its invite — no code
-    /// is scanned back. Entries without a code cannot be matched
-    /// to a Bluetooth sighting and are skipped.
+    /// is scanned back. An entry is usable when it carries a raw
+    /// code or a `code_hash`: the node stores only the code's
+    /// hash, so list entries identify the pending by hash alone.
+    /// Entries with neither cannot be matched to a Bluetooth
+    /// sighting and are skipped.
     public func lookupPendingJoins(inviteId rawInviteId: String) async throws -> [PendingJoiner] {
         let inviteId = rawInviteId.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -545,8 +571,13 @@ public final class EnrollmentManager {
         var joiners: [PendingJoiner] = []
         for result in results where result.status == "pending"
             && result.invite_id?.lowercased() == inviteId {
-            guard let code = result.code, !code.isEmpty else { continue }
-            joiners.append(try pendingJoiner(from: result, fallbackCode: code))
+            let rawCode = result.code ?? ""
+            let hash = result.code_hash?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            let hasHash = (try? TinyWebHex.decode(hash))?.count == 32
+            guard !rawCode.isEmpty || hasHash else { continue }
+            joiners.append(try pendingJoiner(
+                from: result, fallbackCode: rawCode.isEmpty ? "" : rawCode))
         }
         return joiners
     }
@@ -563,6 +594,28 @@ public final class EnrollmentManager {
             throw ApproveJoinError.notEnrolled
         }
         return try await client.withIdentity(approver).enrollPresenceChallenge(code: code)
+    }
+
+    /// Mints the Bluetooth presence challenge for one pending,
+    /// naming it the way the pending is identified: `code_hash`
+    /// for a hash-identified pending, `code` when it carries the
+    /// raw code.
+    public func presenceChallenge(for pending: PendingJoiner) async throws -> EnrollPresenceChallengeResult {
+        let approver: TinyWebIdentity
+        do {
+            approver = try identity()
+        } catch is EnrollmentError {
+            throw ApproveJoinError.notEnrolled
+        }
+        let signed = client.withIdentity(approver)
+        if !pending.code.isEmpty {
+            return try await signed.enrollPresenceChallenge(code: pending.code)
+        }
+        guard let codeHash = pending.codeHash, !codeHash.isEmpty else {
+            throw ApproveJoinError.codeUnknownOrExpired(
+                "We could not find that join request. Ask them to try again.")
+        }
+        return try await signed.enrollPresenceChallenge(codeHash: codeHash)
     }
 
     // MARK: Joiner-side presence proof
@@ -636,8 +689,26 @@ public final class EnrollmentManager {
         let signature = try SodiumKit.signDetached(
             message: digest, secretKey: approver.device.secretKey
         )
+        // Name the pending the way it is identified: raw code
+        // when present, else its code hash (the invite-list
+        // shape). The node accepts either.
+        if !pending.code.isEmpty {
+            return try await client.enrollApprove(
+                code: pending.code,
+                timestamp: timestamp,
+                signatureHex: signature.twHex,
+                approverMemberPubkeyHex: approver.memberPubkeyHex,
+                approverDevicePubkeyHex: approver.devicePubkeyHex,
+                presenceNonceHex: presenceNonceHex,
+                presenceSignatureHex: presenceSignatureHex
+            )
+        }
+        guard let codeHash = pending.codeHash, !codeHash.isEmpty else {
+            throw ApproveJoinError.codeUnknownOrExpired(
+                "We could not find that join request. Ask them to try again.")
+        }
         return try await client.enrollApprove(
-            code: pending.code,
+            codeHash: codeHash,
             timestamp: timestamp,
             signatureHex: signature.twHex,
             approverMemberPubkeyHex: approver.memberPubkeyHex,

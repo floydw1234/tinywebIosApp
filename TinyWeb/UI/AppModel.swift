@@ -52,7 +52,7 @@ public struct NearbyJoiner: Identifiable, Equatable {
     public var displayName: String
     public var rssi: Int
 
-    public var id: String { pending.code }
+    public var id: String { pending.approvalKey }
     public var band: RSSIBand { RSSIBand(rssi: rssi) }
 
     public init(pending: PendingJoiner, peripheralId: UUID, displayName: String, rssi: Int) {
@@ -549,7 +549,7 @@ public final class AppModel: ObservableObject {
     /// Plain-words failure of the last Allow attempt for one
     /// nearby joiner, shown on their row; nil when none.
     public func joinApprovalError(for nearby: NearbyJoiner) -> String? {
-        joinApprovalErrors[nearby.pending.code]
+        joinApprovalErrors[nearby.pending.approvalKey]
     }
     public var myPubkeyHex: String? { meta?.memberPubkey }
     public var hostServices: FeatureHostServices { FeatureHostServices(model: self) }
@@ -1124,7 +1124,7 @@ public final class AppModel: ObservableObject {
     public func rememberPendingJoiner(_ pending: PendingJoiner) {
         Self.presenceLog.info(
             "Presence remembering pending joiner name=\(pending.displayName, privacy: .public) device=\(pending.deviceLabel, privacy: .public) watched=\(self.knownPendingJoiners.count + 1)")
-        knownPendingJoiners.removeAll { $0.code == pending.code }
+        knownPendingJoiners.removeAll { $0.approvalKey == pending.approvalKey }
         knownPendingJoiners.append(pending)
         presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
     }
@@ -1198,7 +1198,7 @@ public final class AppModel: ObservableObject {
     private func presenceApproveAttempt(_ nearby: NearbyJoiner) async throws {
         Self.presenceLog.info(
             "Presence exchange step: fetching challenge for name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
-        let challenge = try await enrollmentManager.presenceChallenge(code: nearby.pending.code)
+        let challenge = try await enrollmentManager.presenceChallenge(for: nearby.pending)
         Self.presenceLog.info("Presence exchange step: got challenge, running GATT exchange")
         let nonce = try TinyWebHex.decode(challenge.nonce)
         guard nonce.count == Presence.nonceSize else {
@@ -1265,8 +1265,8 @@ public final class AppModel: ObservableObject {
         Self.presenceLog.info(
             "Presence approve started name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
         isPresenceApproving = true
-        approvingJoinerCode = nearby.pending.code
-        joinApprovalErrors[nearby.pending.code] = nil
+        approvingJoinerCode = nearby.pending.approvalKey
+        joinApprovalErrors[nearby.pending.approvalKey] = nil
         defer {
             isPresenceApproving = false
             approvingJoinerCode = nil
@@ -1277,7 +1277,7 @@ public final class AppModel: ObservableObject {
             guard isStaleChallengeError(error) else {
                 Self.presenceLog.error(
                     "Presence approve failed name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                joinApprovalErrors[nearby.pending.code] = plainPresenceFailure(error)
+                joinApprovalErrors[nearby.pending.approvalKey] = plainPresenceFailure(error)
                 return
             }
             Self.presenceLog.info("Presence approve retrying with a fresh challenge")
@@ -1286,17 +1286,17 @@ public final class AppModel: ObservableObject {
             } catch {
                 Self.presenceLog.error(
                     "Presence approve failed after retry name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                joinApprovalErrors[nearby.pending.code] = plainPresenceFailure(error)
+                joinApprovalErrors[nearby.pending.approvalKey] = plainPresenceFailure(error)
                 return
             }
         }
         Self.presenceLog.info(
             "Presence approve succeeded name=\(nearby.pending.displayName, privacy: .public)")
-        joinApprovalErrors[nearby.pending.code] = nil
+        joinApprovalErrors[nearby.pending.approvalKey] = nil
         // Approval does not consume the invite: another family
         // member may still join with the same showing.
-        knownPendingJoiners.removeAll { $0.code == nearby.pending.code }
-        if pendingJoiner?.code == nearby.pending.code { pendingJoiner = nil }
+        knownPendingJoiners.removeAll { $0.approvalKey == nearby.pending.approvalKey }
+        if pendingJoiner?.approvalKey == nearby.pending.approvalKey { pendingJoiner = nil }
         joinApprovalStatus =
             "\(nearby.pending.displayName) can now open the app on their \(nearby.pending.deviceLabel)."
         await loadUsers()

@@ -361,10 +361,14 @@ public struct EnrollStatusResult: Codable, Equatable {
 /// Signed approver lookup reply from `GET /enroll/pending`.
 /// Joiner details are present only when `status == "pending"`.
 /// `invite_id` is present when the joiner began with a parent's
-/// invite; `code` names the entry in list replies.
+/// invite; `code` names the entry in list replies. List entries
+/// carry `code_hash` (the pending's pairing-code hash, 64
+/// lowercase hex) instead of a raw code: the node stores only
+/// the hash, so a raw code is never returned in the list.
 public struct EnrollPendingResult: Codable, Equatable {
     public var status: String // pending | approved | expired | unknown
     public var code: String?
+    public var code_hash: String?
     public var invite_id: String?
     public var display_name: String?
     public var device_label: String?
@@ -376,6 +380,7 @@ public struct EnrollPendingResult: Codable, Equatable {
     public init(
         status: String,
         code: String? = nil,
+        code_hash: String? = nil,
         invite_id: String? = nil,
         display_name: String? = nil,
         device_label: String? = nil,
@@ -386,6 +391,7 @@ public struct EnrollPendingResult: Codable, Equatable {
     ) {
         self.status = status
         self.code = code
+        self.code_hash = code_hash
         self.invite_id = invite_id
         self.display_name = display_name
         self.device_label = device_label
@@ -870,6 +876,18 @@ public extension TinyWebClient {
         ))
     }
 
+    /// POST /enroll/presence-challenge (signed; parents only),
+    /// naming the pending by its pairing-code hash (64 lowercase
+    /// hex) — the only identification a list entry carries. The
+    /// node accepts either `code` or `code_hash`.
+    func enrollPresenceChallenge(codeHash: String) async throws -> EnrollPresenceChallengeResult {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/enroll/presence-challenge",
+            body: jsonBody(["code_hash": codeHash]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     /// POST /enroll/approve (unsigned; authorization is the
     /// approval signature in the body). Parent path: the
     /// approver device key signed the enrollment approval digest.
@@ -886,8 +904,50 @@ public extension TinyWebClient {
         presenceNonceHex: String,
         presenceSignatureHex: String
     ) async throws -> EnrollApproveResult {
-        let fields: [String: Any] = [
-            "code": code,
+        try await enrollApprove(
+            identification: ["code": code],
+            timestamp: timestamp,
+            signatureHex: signatureHex,
+            approverMemberPubkeyHex: approverMemberPubkeyHex,
+            approverDevicePubkeyHex: approverDevicePubkeyHex,
+            presenceNonceHex: presenceNonceHex,
+            presenceSignatureHex: presenceSignatureHex
+        )
+    }
+
+    /// POST /enroll/approve naming the pending by its
+    /// pairing-code hash (64 lowercase hex) instead of a raw
+    /// code. The node accepts either `code` or `code_hash`.
+    func enrollApprove(
+        codeHash: String,
+        timestamp: UInt64,
+        signatureHex: String,
+        approverMemberPubkeyHex: String,
+        approverDevicePubkeyHex: String,
+        presenceNonceHex: String,
+        presenceSignatureHex: String
+    ) async throws -> EnrollApproveResult {
+        try await enrollApprove(
+            identification: ["code_hash": codeHash],
+            timestamp: timestamp,
+            signatureHex: signatureHex,
+            approverMemberPubkeyHex: approverMemberPubkeyHex,
+            approverDevicePubkeyHex: approverDevicePubkeyHex,
+            presenceNonceHex: presenceNonceHex,
+            presenceSignatureHex: presenceSignatureHex
+        )
+    }
+
+    private func enrollApprove(
+        identification: [String: String],
+        timestamp: UInt64,
+        signatureHex: String,
+        approverMemberPubkeyHex: String,
+        approverDevicePubkeyHex: String,
+        presenceNonceHex: String,
+        presenceSignatureHex: String
+    ) async throws -> EnrollApproveResult {
+        var fields: [String: Any] = [
             "timestamp": NSNumber(value: timestamp),
             "signature": signatureHex,
             "approver_member_pubkey": approverMemberPubkeyHex,
@@ -895,6 +955,7 @@ public extension TinyWebClient {
             "presence_nonce": presenceNonceHex,
             "presence_signature": presenceSignatureHex,
         ]
+        for (key, value) in identification { fields[key] = value }
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/approve",
             body: jsonBody(fields),
