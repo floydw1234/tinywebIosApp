@@ -498,6 +498,8 @@ public final class PresenceScanner: NSObject, ObservableObject {
               let value = exchangeChallengeValue, !exchangeWroteChallenge else { return }
         exchangeWroteChallenge = true
         Self.log.info(
+            "Presence DEBUG challenge write value=\(value.twHex, privacy: .public)")
+        Self.log.info(
             "Presence exchange writing challenge peripheral=\(peripheral.identifier.uuidString, privacy: .public) bytes=\(value.count)")
         recordTrailEvent("Asking their phone to answer")
         peripheral.writeValue(value, for: characteristic, type: .withResponse)
@@ -754,6 +756,8 @@ extension PresenceScanner: CBPeripheralDelegate {
                 recordTrailEvent("Could not get their answer")
                 return
             }
+            Self.log.info(
+                "Presence DEBUG signature received=\(value.twHex, privacy: .public)")
             Self.log.info(
                 "Presence response read peripheral=\(peripheral.identifier.uuidString, privacy: .public) bytes=\(value.count)")
             finishExchange(.success(PresenceExchangeResult(
