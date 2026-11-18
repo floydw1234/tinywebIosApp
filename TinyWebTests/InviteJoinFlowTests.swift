@@ -51,7 +51,10 @@ final class InviteJoinFlowTests: XCTestCase {
     @MainActor
     private func makeModel(
         store: InMemoryEnrollmentStore,
-        client: TinyWebClient
+        client: TinyWebClient,
+        familyStore: FamilyStore? = nil,
+        parentInviteDefaults: UserDefaults? = nil,
+        parentInviteNow: (() -> Date)? = nil
     ) -> AppModel {
         let manager = EnrollmentManager(store: store, client: client, now: { self.fixedNow })
         let sessions = GroupSessionManager(
@@ -62,8 +65,18 @@ final class InviteJoinFlowTests: XCTestCase {
         return AppModel(
             enrollmentManager: manager,
             groupSessions: sessions,
-            configuration: client.configuration
+            configuration: client.configuration,
+            familyStore: familyStore,
+            parentInviteDefaults: parentInviteDefaults ?? .standard,
+            parentInviteNow: parentInviteNow ?? { Date() }
         )
+    }
+
+    private func makeInviteDefaults() -> (defaults: UserDefaults, suite: String) {
+        let suite = "tw-invite-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return (defaults, suite)
     }
 
     private func makeParent(
@@ -300,10 +313,11 @@ final class InviteJoinFlowTests: XCTestCase {
         XCTAssertEqual(
             try EntryCode.parse(payload),
             .invite(nodeURL: model.configuration.baseURL, inviteId: inviteIdValue))
-        // Leaving the screen discards the invite.
+        // Leaving the screen keeps the invite: the joins it
+        // started must still be able to appear on return.
         model.stopParentInvite()
-        XCTAssertNil(model.parentInviteId)
-        XCTAssertNil(model.parentInvitePayload)
+        XCTAssertEqual(model.parentInviteId, inviteIdValue)
+        XCTAssertEqual(model.parentInvitePayload, payload)
     }
 
     func testLookupPendingJoinsKeysOnInviteId() async throws {
@@ -348,7 +362,138 @@ final class InviteJoinFlowTests: XCTestCase {
         XCTAssertEqual(model.pendingJoiner?.displayName, "Alex")
         XCTAssertNil(model.joinApprovalStatus)
         model.stopParentInvite()
-        XCTAssertTrue(model.knownPendingJoiners.isEmpty)
+        // Leaving keeps the watched joiners for the kept invite.
+        XCTAssertEqual(model.knownPendingJoiners.map(\.code), ["pair-match"])
+    }
+
+    @MainActor
+    func testReopeningCardWithinWindowReusesInvite() throws {
+        let (defaults, suite) = makeInviteDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = InMemoryEnrollmentStore()
+        _ = try makeParent(store: store)
+        var current = Date(timeIntervalSince1970: 1_700_000_000)
+        let client = stubClient { _ in (200, Data(#"{"pending":[]}"#.utf8)) }
+        let model = makeModel(
+            store: store, client: client,
+            parentInviteDefaults: defaults, parentInviteNow: { current })
+
+        model.startParentInvite()
+        let firstId = try XCTUnwrap(model.parentInviteId)
+        let firstPayload = try XCTUnwrap(model.parentInvitePayload)
+        XCTAssertEqual(model.parentInviteCreatedAt, current)
+        XCTAssertEqual(model.parentInviteRemainingMinutes, 10)
+        XCTAssertEqual(model.parentInviteLifetimeText, "This code works for about 10 minutes")
+
+        // Wandering off and coming back within the window
+        // shows the same code, with its remaining minutes.
+        model.stopParentInvite()
+        XCTAssertEqual(model.parentInviteId, firstId)
+        current = Date(timeIntervalSince1970: 1_700_000_000 + 4 * 60)
+        model.startParentInvite()
+        XCTAssertEqual(model.parentInviteId, firstId)
+        XCTAssertEqual(model.parentInvitePayload, firstPayload)
+        XCTAssertEqual(model.parentInviteRemainingMinutes, 6)
+        XCTAssertEqual(model.parentInviteLifetimeText, "This code works for about 6 minutes")
+        model.stopParentInvite()
+
+        // Relaunching with the same persisted invite (same
+        // family, same defaults) keeps the same code too.
+        let relaunched = makeModel(
+            store: store, client: client, familyStore: model.familyStore,
+            parentInviteDefaults: defaults, parentInviteNow: { current })
+        XCTAssertEqual(relaunched.parentInviteId, firstId)
+        relaunched.startParentInvite()
+        XCTAssertEqual(relaunched.parentInviteId, firstId)
+        XCTAssertEqual(relaunched.parentInvitePayload, firstPayload)
+        relaunched.stopParentInvite()
+        model.stopParentInvite()
+    }
+
+    @MainActor
+    func testAgedOutInviteRotates() throws {
+        let (defaults, suite) = makeInviteDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = InMemoryEnrollmentStore()
+        _ = try makeParent(store: store)
+        var current = Date(timeIntervalSince1970: 1_700_000_000)
+        let client = stubClient { _ in (200, Data(#"{"pending":[]}"#.utf8)) }
+        let model = makeModel(
+            store: store, client: client,
+            parentInviteDefaults: defaults, parentInviteNow: { current })
+
+        model.startParentInvite()
+        let firstId = try XCTUnwrap(model.parentInviteId)
+
+        // Still fresh just inside the window: same invite.
+        current = Date(timeIntervalSince1970: 1_700_000_000 + 599)
+        model.startParentInvite()
+        XCTAssertEqual(model.parentInviteId, firstId)
+
+        // Aged past 10 minutes: the next showing is a fresh invite.
+        current = Date(timeIntervalSince1970: 1_700_000_000 + 601)
+        model.startParentInvite()
+        let rotatedId = try XCTUnwrap(model.parentInviteId)
+        XCTAssertNotEqual(rotatedId, firstId)
+        XCTAssertTrue(EntryCode.isWellFormedInviteId(rotatedId))
+        XCTAssertEqual(model.parentInviteCreatedAt, current)
+        XCTAssertEqual(model.parentInviteRemainingMinutes, 10)
+        model.stopParentInvite()
+    }
+
+    @MainActor
+    func testWatchedSetAfterLeavingAndReturningStillContainsPendingForKeptInvite() async throws {
+        let (defaults, suite) = makeInviteDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = InMemoryEnrollmentStore()
+        _ = try makeParent(store: store)
+        var current = Date(timeIntervalSince1970: 1_700_000_000)
+        var expectedInvite = ""
+        let client = stubClient { [self] _ in
+            let matching = self.pendingEntry(
+                code: "pair-match", entryInviteId: expectedInvite, name: "Alex")
+            let other = self.pendingEntry(
+                code: "pair-other", entryInviteId: self.otherInviteId, name: "Sam")
+            return (200, Data("{\"pending\":[\(matching),\(other)]}".utf8))
+        }
+        let model = makeModel(
+            store: store, client: client,
+            parentInviteDefaults: defaults, parentInviteNow: { current })
+
+        model.startParentInvite()
+        expectedInvite = try XCTUnwrap(model.parentInviteId)
+        await model.refreshParentInvitePending()
+        XCTAssertEqual(model.knownPendingJoiners.map(\.code), ["pair-match"])
+
+        // Leave and return: the same invite is shown again and
+        // the pending tagged with it is still watched, so its
+        // Bluetooth identity still matches on this card.
+        model.stopParentInvite()
+        current = Date(timeIntervalSince1970: 1_700_000_000 + 3 * 60)
+        model.startParentInvite()
+        XCTAssertEqual(model.parentInviteId, expectedInvite)
+        XCTAssertEqual(model.knownPendingJoiners.map(\.code), ["pair-match"])
+        let pending = try XCTUnwrap(model.knownPendingJoiners.first)
+        XCTAssertEqual(
+            Presence.matchPending(
+                token: Presence.expectedToken(for: pending),
+                pending: model.knownPendingJoiners, inviteId: model.parentInviteId)?.code,
+            "pair-match")
+        model.stopParentInvite()
+
+        // After a relaunch the watched set is rebuilt from the
+        // persisted invite: the new model starts empty, restores
+        // the invite, and its refresh finds the same pending.
+        let relaunched = makeModel(
+            store: store, client: client, familyStore: model.familyStore,
+            parentInviteDefaults: defaults, parentInviteNow: { current })
+        XCTAssertEqual(relaunched.parentInviteId, expectedInvite)
+        XCTAssertTrue(relaunched.knownPendingJoiners.isEmpty)
+        relaunched.startParentInvite()
+        XCTAssertEqual(relaunched.parentInviteId, expectedInvite)
+        await relaunched.refreshParentInvitePending()
+        XCTAssertEqual(relaunched.knownPendingJoiners.map(\.code), ["pair-match"])
+        relaunched.stopParentInvite()
     }
 
     // MARK: Waiting screen

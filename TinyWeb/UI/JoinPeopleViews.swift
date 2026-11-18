@@ -200,6 +200,10 @@ struct ApproveJoinCard: View {
                     JoinQRCodeView(text: invitePayload, size: 240)
                         .frame(maxWidth: .infinity)
                 }
+                if let lifetimeText = model.parentInviteLifetimeText {
+                    Text(lifetimeText)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text("When someone nearby wants to join, press Allow by their name to let them in. Their phone needs to stay on its waiting screen.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let bluetoothMessage = model.presenceScanner.bluetoothState.parentMessage {

@@ -106,12 +106,45 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var pendingJoiner: PendingJoiner?
     @Published public private(set) var joinApprovalStatus: String?
     @Published public private(set) var isCheckingJoin: Bool = false
-    /// Invite this parent is showing (Front Door): a fresh id
-    /// generated when the card opens, discarded when it closes.
-    /// The QR payload built from it encodes this family's box.
+    /// How long a shown invite stays good, matching the node's
+    /// pending-enrollment lifetime: a joiner who scanned it has
+    /// this long to appear, and the parent may wander away and
+    /// come back without killing the joins it started.
+    public static let parentInviteLifetime: TimeInterval = 10 * 60
+
+    /// Invite this parent is showing (Front Door): one current
+    /// invite per family, kept while it is fresh. Leaving the
+    /// card does not discard it; only aging past
+    /// `parentInviteLifetime` rotates it. The QR payload built
+    /// from it encodes this family's box. The id and its
+    /// creation time persist in `UserDefaults` (not a secret),
+    /// so relaunching keeps the same invite while it is fresh.
     @Published public private(set) var parentInviteId: String?
     @Published public private(set) var parentInvitePayload: String?
+    @Published public private(set) var parentInviteCreatedAt: Date?
     private var parentInviteTask: Task<Void, Never>?
+    private let parentInviteDefaults: UserDefaults
+    private let parentInviteNow: () -> Date
+
+    /// Whole minutes the shown invite stays good, computed
+    /// from its creation time; nil when no invite is shown.
+    public var parentInviteRemainingMinutes: Int? {
+        guard let parentInviteCreatedAt else { return nil }
+        let remaining = Self.parentInviteLifetime
+            - parentInviteNow().timeIntervalSince(parentInviteCreatedAt)
+        guard remaining > 0 else { return 0 }
+        return Int(ceil(remaining / 60))
+    }
+
+    /// Plain-words caption for the card, e.g. "This code works
+    /// for about 10 minutes" when the invite is fresh.
+    public var parentInviteLifetimeText: String? {
+        guard parentInviteId != nil,
+              let minutes = parentInviteRemainingMinutes else { return nil }
+        if minutes <= 0 { return "This code has expired. Close and reopen to get a fresh code." }
+        if minutes == 1 { return "This code works for about 1 minute" }
+        return "This code works for about \(minutes) minutes"
+    }
 
     // Bluetooth presence-proof joining
     /// Joiner side: advertises this phone while it waits.
@@ -241,13 +274,17 @@ public final class AppModel: ObservableObject {
         configuration: TinyWebClientConfiguration,
         familyStore: FamilyStore? = nil,
         houseBadgeStore: HouseBadgeStore = HouseBadgeStore(),
-        locationSharingStore: LocationSharingStore = LocationSharingStore()
+        locationSharingStore: LocationSharingStore = LocationSharingStore(),
+        parentInviteDefaults: UserDefaults = .standard,
+        parentInviteNow: @escaping () -> Date = { Date() }
     ) {
         self.enrollmentManager = enrollmentManager
         self.groupSessions = groupSessions
         self.configuration = configuration
         self.houseBadgeStore = houseBadgeStore
         self.locationSharingStore = locationSharingStore
+        self.parentInviteDefaults = parentInviteDefaults
+        self.parentInviteNow = parentInviteNow
         self.locationPreferences = locationSharingStore.load()
         self.locationPublisher = LocationPublisher()
         self.groupStateBaseFile = groupSessions.stateFileURL
@@ -287,6 +324,60 @@ public final class AppModel: ObservableObject {
         locationPublisher.$isPublishing
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &locationCancellables)
+        restorePersistedParentInvite()
+    }
+
+    // MARK: Parent invite persistence
+
+    /// Storage scope for the current invite: the active family
+    /// when there is one, otherwise this phone's family box, so
+    /// one family's invite never appears in another family.
+    private var parentInviteFamilyKey: String {
+        familyStore.activeFamilyId ?? configuration.baseURL.absoluteString
+    }
+
+    private func parentInviteKey(_ suffix: String) -> String {
+        "parentInvite.v1.\(parentInviteFamilyKey).\(suffix)"
+    }
+
+    private func persistParentInvite(id: String, createdAt: Date) {
+        parentInviteDefaults.set(id, forKey: parentInviteKey("id"))
+        parentInviteDefaults.set(
+            createdAt.timeIntervalSince1970, forKey: parentInviteKey("createdAt"))
+    }
+
+    private func clearPersistedParentInvite() {
+        parentInviteDefaults.removeObject(forKey: parentInviteKey("id"))
+        parentInviteDefaults.removeObject(forKey: parentInviteKey("createdAt"))
+    }
+
+    private func loadPersistedParentInvite() -> (id: String, createdAt: Date)? {
+        guard let id = parentInviteDefaults.string(forKey: parentInviteKey("id")),
+              EntryCode.isWellFormedInviteId(id) else { return nil }
+        let stamp = parentInviteDefaults.double(forKey: parentInviteKey("createdAt"))
+        guard stamp > 0 else { return nil }
+        return (id, Date(timeIntervalSince1970: stamp))
+    }
+
+    private func isParentInviteFresh(createdAt: Date, now: Date) -> Bool {
+        now.timeIntervalSince(createdAt) < Self.parentInviteLifetime
+    }
+
+    /// Restores the persisted invite when it is still fresh, so
+    /// leaving and returning to the card — and relaunching the
+    /// app — keep showing the same code. An aged-out invite is
+    /// forgotten here; the next `startParentInvite` mints fresh.
+    private func restorePersistedParentInvite() {
+        guard parentInviteId == nil else { return }
+        guard let persisted = loadPersistedParentInvite() else { return }
+        guard isParentInviteFresh(createdAt: persisted.createdAt, now: parentInviteNow()) else {
+            clearPersistedParentInvite()
+            return
+        }
+        parentInviteId = persisted.id
+        parentInviteCreatedAt = persisted.createdAt
+        parentInvitePayload = EntryCode.inviteString(
+            nodeBase: configuration.baseURL.absoluteString, inviteId: persisted.id)
     }
 
     /// App entry: Keychain family store + Info.plist config.
@@ -615,7 +706,7 @@ public final class AppModel: ObservableObject {
         isCheckingJoin = false
         isPresenceApproving = false
         parentInviteTask?.cancel(); parentInviteTask = nil
-        parentInviteId = nil; parentInvitePayload = nil
+        parentInviteId = nil; parentInvitePayload = nil; parentInviteCreatedAt = nil
         familyConfig = .unrestricted; configWarning = nil
         setupStatus = nil
         entryRoute = nil; scanMessage = nil; settingsScanMessage = nil
@@ -943,20 +1034,38 @@ public final class AppModel: ObservableObject {
 
     // MARK: Parent-side join approval
 
-    /// Generates a fresh invite for the Front Door card and
-    /// starts watching for the person who scans it. The payload
-    /// encodes this family's node base URL. A fresh invite
-    /// replaces any previous one and its remembered joiners.
+    /// Shows the family's current invite on the Front Door card
+    /// and starts watching for the person who scans it. The
+    /// payload encodes this family's node base URL. A still-fresh
+    /// invite (in memory or persisted) is reused, so leaving and
+    /// returning — or relaunching — keeps the joins it started
+    /// alive; a new invite is minted only when there is none or
+    /// it has aged past `parentInviteLifetime`, and only then are
+    /// the remembered joiners keyed to the old invite dropped.
+    /// Approving a joiner never consumes the invite.
     public func startParentInvite() {
         parentInviteTask?.cancel()
-        let inviteId = EntryCode.makeInviteId()
-        parentInviteId = inviteId
-        parentInvitePayload = EntryCode.inviteString(
-            nodeBase: configuration.baseURL.absoluteString, inviteId: inviteId)
-        knownPendingJoiners = []
-        joinApprovalErrors = [:]
-        pendingJoiner = nil
-        presenceScanner.updateWatchedPending([], inviteId: inviteId)
+        restorePersistedParentInvite()
+        let now = parentInviteNow()
+        if let inviteId = parentInviteId, let createdAt = parentInviteCreatedAt,
+           isParentInviteFresh(createdAt: createdAt, now: now) {
+            persistParentInvite(id: inviteId, createdAt: createdAt)
+        } else {
+            let inviteId = EntryCode.makeInviteId()
+            parentInviteId = inviteId
+            parentInviteCreatedAt = now
+            persistParentInvite(id: inviteId, createdAt: now)
+            knownPendingJoiners = []
+            joinApprovalErrors = [:]
+            pendingJoiner = nil
+        }
+        if let inviteId = parentInviteId {
+            parentInvitePayload = EntryCode.inviteString(
+                nodeBase: configuration.baseURL.absoluteString, inviteId: inviteId)
+        }
+        // Rebuild the scanner's watched set from the kept invite
+        // and the joiners already remembered for it.
+        presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
         parentInviteTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshParentInvitePending()
@@ -967,17 +1076,15 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Discards the shown invite (the card went away): the id,
-    /// its payload and the joiners keyed to it are forgotten.
+    /// The card went away: only the polling task and the scanner
+    /// stop. The invite id, its payload, its creation time and
+    /// the joiners keyed to it are kept (and persisted), so the
+    /// pending enrollments a joiner started can still appear
+    /// when the parent returns.
     public func stopParentInvite() {
         parentInviteTask?.cancel()
         parentInviteTask = nil
-        parentInviteId = nil
-        parentInvitePayload = nil
-        knownPendingJoiners = []
-        joinApprovalErrors = [:]
-        pendingJoiner = nil
-        presenceScanner.updateWatchedPending([], inviteId: nil)
+        presenceScanner.stopScanning()
     }
 
     /// One refresh of the pending list for the shown invite:
@@ -1147,6 +1254,8 @@ public final class AppModel: ObservableObject {
             }
         }
         joinApprovalErrors[nearby.pending.code] = nil
+        // Approval does not consume the invite: another family
+        // member may still join with the same showing.
         knownPendingJoiners.removeAll { $0.code == nearby.pending.code }
         if pendingJoiner?.code == nearby.pending.code { pendingJoiner = nil }
         joinApprovalStatus =
@@ -1163,6 +1272,10 @@ public final class AppModel: ObservableObject {
         stopJoinerPresence()
         stopNearbyPresenceScan()
         stopParentInvite()
+        // Leaving the family forgets its invite for good; a
+        // merely closed card keeps it (see `stopParentInvite`).
+        clearPersistedParentInvite()
+        parentInviteId = nil; parentInvitePayload = nil; parentInviteCreatedAt = nil
         knownPendingJoiners = []
         do {
             if let activeId = familyStore.activeFamilyId {
