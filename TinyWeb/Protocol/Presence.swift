@@ -195,6 +195,19 @@ public enum PresenceBluetoothState: Equatable {
     case unsupported
     case failed(String)
 
+    /// Short plain-words label for status areas, e.g.
+    /// "Bluetooth ready" or "Bluetooth is off".
+    public var plainLabel: String {
+        switch self {
+        case .ready: return "Bluetooth ready"
+        case .bluetoothOff: return "Bluetooth is off"
+        case .permissionDenied: return "Bluetooth is off for TinyWeb"
+        case .unsupported: return "Bluetooth not supported"
+        case .unknown: return "Bluetooth starting"
+        case .failed(let detail): return detail
+        }
+    }
+
     /// Line for the parent's approve screen, or nil when there is
     /// nothing to say.
     public var parentMessage: String? {

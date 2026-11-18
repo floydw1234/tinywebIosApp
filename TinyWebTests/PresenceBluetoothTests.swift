@@ -510,4 +510,68 @@ final class PresenceBluetoothTests: XCTestCase {
         let deniedJoiner = PresenceBluetoothState.permissionDenied.joinerMessage ?? ""
         XCTAssertTrue(deniedJoiner.contains("Settings"))
     }
+
+    // MARK: Radio trail + status plumbing
+
+    func testBluetoothStatePlainLabels() {
+        XCTAssertEqual(PresenceBluetoothState.ready.plainLabel, "Bluetooth ready")
+        XCTAssertEqual(PresenceBluetoothState.bluetoothOff.plainLabel, "Bluetooth is off")
+        XCTAssertEqual(
+            PresenceBluetoothState.permissionDenied.plainLabel, "Bluetooth is off for TinyWeb")
+        XCTAssertEqual(PresenceBluetoothState.unsupported.plainLabel, "Bluetooth not supported")
+        XCTAssertEqual(PresenceBluetoothState.unknown.plainLabel, "Bluetooth starting")
+        XCTAssertEqual(
+            PresenceBluetoothState.failed("Bluetooth is restarting. Wait a moment, then try again.")
+                .plainLabel,
+            "Bluetooth is restarting. Wait a moment, then try again.")
+    }
+
+    func testPresenceTrailKeepsLastSixInOrder() {
+        let scanner = PresenceScanner()
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        for index in 0..<8 {
+            scanner.recordTrailEvent(
+                "Event \(index)", at: base.addingTimeInterval(TimeInterval(index * 60)))
+        }
+        XCTAssertEqual(scanner.recentEvents.count, PresenceScanner.maxTrailEvents)
+        XCTAssertEqual(scanner.recentEvents.count, 6)
+        XCTAssertEqual(
+            scanner.recentEvents.map(\.text),
+            ["Event 2", "Event 3", "Event 4", "Event 5", "Event 6", "Event 7"])
+        XCTAssertEqual(scanner.recentEvents.first?.date, base.addingTimeInterval(120))
+        XCTAssertFalse(scanner.recentEvents[0].timeText.isEmpty)
+    }
+
+    func testScannerUpsertDiscoveryRefreshesRSSI() {
+        let scanner = PresenceScanner()
+        let id = UUID()
+        scanner.upsertDiscovery(id: id, rssi: -80)
+        scanner.upsertDiscovery(id: id, rssi: -55)
+        XCTAssertEqual(scanner.discoveries.count, 1)
+        XCTAssertEqual(scanner.discoveries.first?.id, id)
+        XCTAssertEqual(scanner.discoveries.first?.rssi, -55)
+        XCTAssertNil(scanner.discoveries.first?.identityToken)
+    }
+
+    func testDropCachedPeripheralRemovesDiscovery() {
+        let scanner = PresenceScanner()
+        let stale = UUID()
+        let other = UUID()
+        scanner.upsertDiscovery(id: stale, rssi: -60)
+        scanner.upsertDiscovery(id: other, rssi: -70)
+        scanner.dropCachedPeripheral(id: stale)
+        XCTAssertEqual(scanner.discoveries.map(\.id), [other])
+    }
+
+    func testVerificationConnectTimeoutDropsCachedDiscovery() {
+        let scanner = PresenceScanner()
+        let stale = UUID()
+        let other = UUID()
+        scanner.upsertDiscovery(id: stale, rssi: -60)
+        scanner.upsertDiscovery(id: other, rssi: -70)
+        scanner.handleVerificationConnectTimeout(peripheralId: stale)
+        XCTAssertEqual(scanner.discoveries.map(\.id), [other])
+        XCTAssertEqual(
+            scanner.recentEvents.last?.text, "That check took too long — will look again")
+    }
 }

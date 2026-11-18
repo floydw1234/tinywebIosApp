@@ -210,6 +210,25 @@ struct ApproveJoinCard: View {
                     Text(bluetoothMessage)
                         .font(.subheadline).foregroundStyle(.red)
                 }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("What the radio sees")
+                        .font(.caption).bold().foregroundStyle(.secondary)
+                    Text(model.presenceScanner.bluetoothState.plainLabel)
+                        .font(.caption).foregroundStyle(.secondary)
+                    if model.presenceScanner.recentEvents.isEmpty {
+                        Text("Nothing yet")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.presenceScanner.recentEvents) { event in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(event.timeText)
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Text(event.text)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 if model.nearbyJoiners.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView()

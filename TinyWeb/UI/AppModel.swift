@@ -239,6 +239,8 @@ public final class AppModel: ObservableObject {
     /// never shown in the user-facing banner.
     private static let watchProgressLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "WatchProgress")
+    private static let presenceLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Presence")
 
     // Calls (1:1 voice/video on the call-signal rails)
     @Published public var callPhase: CallPhase = .idle
@@ -307,6 +309,9 @@ public final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &presenceCancellables)
         presenceScanner.$bluetoothState
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &presenceCancellables)
+        presenceScanner.$recentEvents
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &presenceCancellables)
         presenceAdvertiser.$bluetoothState
@@ -1044,14 +1049,19 @@ public final class AppModel: ObservableObject {
     /// the remembered joiners keyed to the old invite dropped.
     /// Approving a joiner never consumes the invite.
     public func startParentInvite() {
+        Self.presenceLog.info("Presence parent invite flow starting")
         parentInviteTask?.cancel()
         restorePersistedParentInvite()
         let now = parentInviteNow()
         if let inviteId = parentInviteId, let createdAt = parentInviteCreatedAt,
            isParentInviteFresh(createdAt: createdAt, now: now) {
+            Self.presenceLog.info(
+                "Presence reusing fresh parent invite id=\(inviteId, privacy: .public)")
             persistParentInvite(id: inviteId, createdAt: createdAt)
         } else {
             let inviteId = EntryCode.makeInviteId()
+            Self.presenceLog.info(
+                "Presence minting new parent invite id=\(inviteId, privacy: .public)")
             parentInviteId = inviteId
             parentInviteCreatedAt = now
             persistParentInvite(id: inviteId, createdAt: now)
@@ -1082,6 +1092,7 @@ public final class AppModel: ObservableObject {
     /// pending enrollments a joiner started can still appear
     /// when the parent returns.
     public func stopParentInvite() {
+        Self.presenceLog.info("Presence parent invite flow stopping (invite kept)")
         parentInviteTask?.cancel()
         parentInviteTask = nil
         presenceScanner.stopScanning()
@@ -1097,9 +1108,13 @@ public final class AppModel: ObservableObject {
         isCheckingJoin = true; defer { isCheckingJoin = false }
         do {
             let found = try await enrollmentManager.lookupPendingJoins(inviteId: inviteId)
+            Self.presenceLog.info(
+                "Presence pending lookup for invite id=\(inviteId, privacy: .public) found=\(found.count)")
             for joiner in found { rememberPendingJoiner(joiner) }
             pendingJoiner = found.first ?? pendingJoiner
         } catch {
+            Self.presenceLog.error(
+                "Presence pending lookup failed, will retry: \(error.localizedDescription, privacy: .public)")
             // Keep watching: the next poll retries.
         }
     }
@@ -1107,6 +1122,8 @@ public final class AppModel: ObservableObject {
     /// Remembers one pending enrollment so the identity read
     /// over GATT from a nearby phone can be matched to it.
     public func rememberPendingJoiner(_ pending: PendingJoiner) {
+        Self.presenceLog.info(
+            "Presence remembering pending joiner name=\(pending.displayName, privacy: .public) device=\(pending.deviceLabel, privacy: .public) watched=\(self.knownPendingJoiners.count + 1)")
         knownPendingJoiners.removeAll { $0.code == pending.code }
         knownPendingJoiners.append(pending)
         presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
@@ -1164,11 +1181,14 @@ public final class AppModel: ObservableObject {
 
     /// Parent side: scan while the approve screen is open.
     public func startNearbyPresenceScan() {
+        Self.presenceLog.info(
+            "Presence parent scan starting watched=\(self.knownPendingJoiners.count) invite=\(self.parentInviteId ?? "none", privacy: .public)")
         presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
         presenceScanner.startScanning()
     }
 
     public func stopNearbyPresenceScan() {
+        Self.presenceLog.info("Presence parent scan stopping")
         presenceScanner.stopScanning()
     }
 
@@ -1176,7 +1196,10 @@ public final class AppModel: ObservableObject {
     /// from the box, run the GATT exchange with the joining
     /// phone, and approve with the proof attached.
     private func presenceApproveAttempt(_ nearby: NearbyJoiner) async throws {
+        Self.presenceLog.info(
+            "Presence exchange step: fetching challenge for name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
         let challenge = try await enrollmentManager.presenceChallenge(code: nearby.pending.code)
+        Self.presenceLog.info("Presence exchange step: got challenge, running GATT exchange")
         let nonce = try TinyWebHex.decode(challenge.nonce)
         guard nonce.count == Presence.nonceSize else {
             throw TinyWebClientError.decoding(
@@ -1191,11 +1214,15 @@ public final class AppModel: ObservableObject {
         let exchange = try await presenceScanner.runPresenceExchange(
             peripheralId: nearby.peripheralId, challengeValue: challengeValue,
             expectedToken: Presence.expectedToken(for: nearby.pending))
+        Self.presenceLog.info(
+            "Presence exchange step: GATT exchange done name=\(exchange.joinerName ?? nearby.pending.displayName, privacy: .public), approving with proof")
         _ = try await enrollmentManager.approvePendingJoin(
             nearby.pending,
             presenceNonceHex: challenge.nonce,
             presenceSignatureHex: exchange.signature.twHex
         )
+        Self.presenceLog.info(
+            "Presence exchange step: approved name=\(nearby.pending.displayName, privacy: .public)")
     }
 
     private func isStaleChallengeError(_ error: Error) -> Bool {
@@ -1231,7 +1258,12 @@ public final class AppModel: ObservableObject {
     /// plain words on that joiner's row, their entry stays, and
     /// the button is available to retry.
     public func approveNearbyJoin(_ nearby: NearbyJoiner) async {
-        guard !isPresenceApproving else { return }
+        guard !isPresenceApproving else {
+            Self.presenceLog.info("Presence approve blocked: another approval is running")
+            return
+        }
+        Self.presenceLog.info(
+            "Presence approve started name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
         isPresenceApproving = true
         approvingJoinerCode = nearby.pending.code
         joinApprovalErrors[nearby.pending.code] = nil
@@ -1243,16 +1275,23 @@ public final class AppModel: ObservableObject {
             try await presenceApproveAttempt(nearby)
         } catch {
             guard isStaleChallengeError(error) else {
+                Self.presenceLog.error(
+                    "Presence approve failed name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 joinApprovalErrors[nearby.pending.code] = plainPresenceFailure(error)
                 return
             }
+            Self.presenceLog.info("Presence approve retrying with a fresh challenge")
             do {
                 try await presenceApproveAttempt(nearby)
             } catch {
+                Self.presenceLog.error(
+                    "Presence approve failed after retry name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 joinApprovalErrors[nearby.pending.code] = plainPresenceFailure(error)
                 return
             }
         }
+        Self.presenceLog.info(
+            "Presence approve succeeded name=\(nearby.pending.displayName, privacy: .public)")
         joinApprovalErrors[nearby.pending.code] = nil
         // Approval does not consume the invite: another family
         // member may still join with the same showing.
