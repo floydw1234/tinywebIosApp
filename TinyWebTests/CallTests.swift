@@ -535,6 +535,50 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(record.callId, twFill(0x51, 16))
     }
 
+    // MARK: In-call control bar (descriptors)
+
+    func testInCallControlBarVideoExposesFiveSingleLineControls() {
+        let items = CallControls.items(
+            isMuted: false, isSpeakerOn: false, isCameraOn: true, media: .video
+        )
+        XCTAssertEqual(items.map(\.title), ["Mute", "Speaker", "Camera", "Flip", "End"])
+        XCTAssertEqual(items.map(\.id), ["mute", "speaker", "camera", "flip", "end"])
+        for item in items {
+            XCTAssertFalse(item.title.contains("\n"), "\(item.title) must stay on one line")
+            XCTAssertLessThanOrEqual(item.title.count, 7, "\(item.title) must stay short")
+            XCTAssertFalse(item.systemImage.isEmpty)
+        }
+        XCTAssertEqual(items.last?.isDestructive, true)
+        XCTAssertTrue(items.dropLast().allSatisfy { !$0.isDestructive })
+        XCTAssertEqual(CallControls.controlWidth, CallControls.controlHeight)
+        XCTAssertGreaterThan(CallControls.controlWidth, 0)
+    }
+
+    func testInCallControlBarVoiceExposesThreeSingleLineControls() {
+        let items = CallControls.items(
+            isMuted: false, isSpeakerOn: false, isCameraOn: true, media: .voice
+        )
+        XCTAssertEqual(items.map(\.title), ["Mute", "Speaker", "End"])
+        XCTAssertEqual(items.last?.isDestructive, true)
+    }
+
+    func testInCallControlTitlesStayShortInEveryToggleState() {
+        for isMuted in [false, true] {
+            for isSpeakerOn in [false, true] {
+                for isCameraOn in [false, true] {
+                    let items = CallControls.items(
+                        isMuted: isMuted, isSpeakerOn: isSpeakerOn,
+                        isCameraOn: isCameraOn, media: .video
+                    )
+                    XCTAssertEqual(items.map(\.title), ["Mute", "Speaker", "Camera", "Flip", "End"])
+                }
+            }
+        }
+        let muted = CallControls.items(isMuted: true, isSpeakerOn: false, isCameraOn: true, media: .video)
+        let unmuted = CallControls.items(isMuted: false, isSpeakerOn: false, isCameraOn: true, media: .video)
+        XCTAssertNotEqual(muted.first?.systemImage, unmuted.first?.systemImage)
+    }
+
     @MainActor
     func testInviteWithMismatchedFingerprintStillRings() async {
         // Ringing must not gate on media: the fingerprint-vs-SDP

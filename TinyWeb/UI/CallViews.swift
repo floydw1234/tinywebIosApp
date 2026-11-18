@@ -121,6 +121,67 @@ struct CallOverlayView: View {
     }
 }
 
+/// One in-call control, described as data so the bar's shape
+/// (five controls, short single-line titles, one destructive
+/// End) is testable without rendering the view.
+struct CallControlItem: Identifiable, Equatable {
+    enum Kind: String, Equatable {
+        case mute, speaker, camera, flip, end
+    }
+
+    let kind: Kind
+    /// Short single-line label: never state-dependent, so every
+    /// control keeps the same width in every toggle state.
+    let title: String
+    let systemImage: String
+    let isDestructive: Bool
+
+    var id: String { kind.rawValue }
+}
+
+/// The in-call control bar's contents and metrics. Every
+/// control is the same fixed square, so the glass buttons
+/// render as equal round pills and the panel hugs the row.
+enum CallControls {
+    static let controlWidth: CGFloat = 60
+    static let controlHeight: CGFloat = 60
+
+    static func items(
+        isMuted: Bool, isSpeakerOn: Bool, isCameraOn: Bool, media: CallMedia
+    ) -> [CallControlItem] {
+        var items: [CallControlItem] = [
+            CallControlItem(
+                kind: .mute, title: "Mute",
+                systemImage: isMuted ? "mic.slash.fill" : "mic.fill",
+                isDestructive: false
+            ),
+            CallControlItem(
+                kind: .speaker, title: "Speaker",
+                systemImage: isSpeakerOn ? "speaker.wave.3.fill" : "speaker.fill",
+                isDestructive: false
+            ),
+        ]
+        if media == .video {
+            items.append(CallControlItem(
+                kind: .camera, title: "Camera",
+                systemImage: isCameraOn ? "video.fill" : "video.slash.fill",
+                isDestructive: false
+            ))
+            items.append(CallControlItem(
+                kind: .flip, title: "Flip",
+                systemImage: "camera.rotate.fill",
+                isDestructive: false
+            ))
+        }
+        items.append(CallControlItem(
+            kind: .end, title: "End",
+            systemImage: "phone.down.fill",
+            isDestructive: true
+        ))
+        return items
+    }
+}
+
 /// In-call: remote video full-bleed with local preview in the
 /// corner for video calls; name/avatar area for voice calls.
 struct InCallView: View {
@@ -162,39 +223,66 @@ struct InCallView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 14) {
-            controlButton(
-                title: model.isMuted ? "Unmute" : "Mute",
-                systemImage: model.isMuted ? "mic.slash.fill" : "mic.fill"
-            ) { model.toggleMute() }
-            controlButton(
-                title: model.isSpeakerOn ? "Speaker on" : "Speaker",
-                systemImage: model.isSpeakerOn ? "speaker.wave.3.fill" : "speaker.fill"
-            ) { model.toggleSpeaker() }
-            if media == .video {
-                controlButton(
-                    title: model.isCameraOn ? "Camera off" : "Camera",
-                    systemImage: model.isCameraOn ? "video.fill" : "video.slash.fill"
-                ) { model.toggleCamera() }
-                controlButton(title: "Flip", systemImage: "camera.rotate.fill") {
-                    model.flipCamera()
-                }
+        HStack(spacing: 10) {
+            ForEach(CallControls.items(
+                isMuted: model.isMuted,
+                isSpeakerOn: model.isSpeakerOn,
+                isCameraOn: model.isCameraOn,
+                media: media
+            )) { item in
+                controlButton(item: item)
             }
-            Button(role: .destructive) { model.endCall() } label: {
-                Label("End", systemImage: "phone.down.fill")
-            }
-            .buttonStyle(.glassProminent)
         }
-        .padding()
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-        .padding()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+        .padding(.horizontal)
+        .padding(.bottom, 8)
     }
 
-    private func controlButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
+    @ViewBuilder
+    private func controlButton(item: CallControlItem) -> some View {
+        if item.isDestructive {
+            Button(role: .destructive) { perform(item.kind) } label: {
+                controlLabel(item: item)
+            }
+            .buttonStyle(.glassProminent)
+            .tint(.red)
+            .accessibilityIdentifier("call.control.\(item.id)")
+            .accessibilityLabel(item.title)
+        } else {
+            Button { perform(item.kind) } label: {
+                controlLabel(item: item)
+            }
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("call.control.\(item.id)")
+            .accessibilityLabel(item.title)
         }
-        .buttonStyle(.glass)
+    }
+
+    /// Icon above a short single-line label in a fixed square:
+    /// the label can truncate but never wrap per-character, and
+    /// every control keeps the same width and height.
+    private func controlLabel(item: CallControlItem) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: item.systemImage)
+                .font(.system(size: 20, weight: .semibold))
+            Text(item.title)
+                .font(.caption2.weight(.medium))
+                .lineLimit(1)
+        }
+        .frame(width: CallControls.controlWidth, height: CallControls.controlHeight)
+    }
+
+    private func perform(_ kind: CallControlItem.Kind) {
+        switch kind {
+        case .mute: model.toggleMute()
+        case .speaker: model.toggleSpeaker()
+        case .camera: model.toggleCamera()
+        case .flip: model.flipCamera()
+        case .end: model.endCall()
+        }
     }
 }
 
