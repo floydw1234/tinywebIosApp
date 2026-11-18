@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import WebRTC
 
 /// Connection progress of the peer connection, surfaced plainly.
@@ -17,9 +18,18 @@ public enum CallConnectionState: Equatable {
 /// fingerprint is read from the local SDP and bound into the
 /// signed invite/accept by the caller.
 public final class CallEngine: NSObject {
+    public static let log = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Calls")
+
     public var onLocalCandidate: ((String) -> Void)?
     public var onConnectionState: ((CallConnectionState) -> Void)?
     public var onRemoteVideoTrack: ((RTCVideoTrack?) -> Void)?
+
+    /// Remote candidates that arrived before the remote
+    /// description was set; applied right after it is.
+    private var pendingRemoteCandidates: [(candidate: RTCIceCandidate, count: Int, type: String)] = []
+    private var localCandidateCount = 0
+    private var remoteCandidateCount = 0
 
     private let factory: RTCPeerConnectionFactory
     private var peerConnection: RTCPeerConnection?
@@ -109,10 +119,17 @@ public final class CallEngine: NSObject {
     public func setRemoteOffer(_ sdp: String) async throws {
         guard let pc = peerConnection else { throw CallEngineError.noPeerConnection }
         let remote = RTCSessionDescription(type: .offer, sdp: sdp)
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            pc.setRemoteDescription(remote) { error in
-                if let error { cont.resume(throwing: error) } else { cont.resume() }
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                pc.setRemoteDescription(remote) { error in
+                    if let error { cont.resume(throwing: error) } else { cont.resume() }
+                }
             }
+            Self.log.info("Remote offer applied")
+            await flushPendingRemoteCandidates()
+        } catch {
+            Self.log.error("Remote offer failed to apply: \(error.localizedDescription, privacy: .public)")
+            throw error
         }
     }
 
@@ -131,10 +148,17 @@ public final class CallEngine: NSObject {
     public func setRemoteAnswer(_ sdp: String) async throws {
         guard let pc = peerConnection else { throw CallEngineError.noPeerConnection }
         let remote = RTCSessionDescription(type: .answer, sdp: sdp)
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            pc.setRemoteDescription(remote) { error in
-                if let error { cont.resume(throwing: error) } else { cont.resume() }
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                pc.setRemoteDescription(remote) { error in
+                    if let error { cont.resume(throwing: error) } else { cont.resume() }
+                }
             }
+            Self.log.info("Remote answer applied")
+            await flushPendingRemoteCandidates()
+        } catch {
+            Self.log.error("Remote answer failed to apply: \(error.localizedDescription, privacy: .public)")
+            throw error
         }
     }
 
@@ -148,10 +172,48 @@ public final class CallEngine: NSObject {
     }
 
     public func addCandidate(json: String) async {
-        guard let pc = peerConnection, let parsed = Calls.parseCandidateJSON(json) else { return }
+        guard let parsed = Calls.parseCandidateJSON(json) else {
+            Self.log.error("Remote candidate could not be read and was dropped")
+            return
+        }
+        guard let pc = peerConnection else {
+            Self.log.error("Remote candidate arrived with no peer connection and was dropped")
+            return
+        }
         let candidate = RTCIceCandidate(sdp: parsed.candidate, sdpMLineIndex: parsed.sdpMLineIndex, sdpMid: parsed.sdpMid)
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            pc.add(candidate) { _ in cont.resume() }
+        remoteCandidateCount += 1
+        let count = remoteCandidateCount
+        let type = Calls.candidateType(fromCandidate: parsed.candidate)
+        if pc.remoteDescription == nil {
+            pendingRemoteCandidates.append((candidate, count, type))
+            Self.log.info("Remote candidate \(count, privacy: .public) (\(type, privacy: .public)) arrived before the remote description; queued (\(self.pendingRemoteCandidates.count, privacy: .public) waiting)")
+            return
+        }
+        await applyRemoteCandidate(candidate, count: count, type: type)
+    }
+
+    private func applyRemoteCandidate(_ candidate: RTCIceCandidate, count: Int, type: String) async {
+        guard let pc = peerConnection else {
+            Self.log.error("Remote candidate \(count, privacy: .public) could not be applied: no peer connection")
+            return
+        }
+        let failure: Error? = await withCheckedContinuation { (cont: CheckedContinuation<Error?, Never>) in
+            pc.add(candidate) { error in cont.resume(returning: error) }
+        }
+        if let failure {
+            Self.log.error("Remote candidate \(count, privacy: .public) (\(type, privacy: .public)) failed to apply: \(failure.localizedDescription, privacy: .public)")
+        } else {
+            Self.log.info("Remote candidate \(count, privacy: .public) (\(type, privacy: .public)) applied")
+        }
+    }
+
+    private func flushPendingRemoteCandidates() async {
+        guard !pendingRemoteCandidates.isEmpty else { return }
+        let queued = pendingRemoteCandidates
+        pendingRemoteCandidates = []
+        Self.log.info("Applying \(queued.count, privacy: .public) queued remote candidate(s) now that the remote description is set")
+        for item in queued {
+            await applyRemoteCandidate(item.candidate, count: item.count, type: item.type)
         }
     }
 
@@ -193,6 +255,9 @@ public final class CallEngine: NSObject {
         capturer = nil
         peerConnection?.close()
         peerConnection = nil
+        pendingRemoteCandidates = []
+        localCandidateCount = 0
+        remoteCandidateCount = 0
         remoteVideoTrack = nil
         localVideoTrack = nil
         videoSource = nil
@@ -209,7 +274,13 @@ public enum CallEngineError: Error {
 // MARK: - RTCPeerConnectionDelegate
 
 extension CallEngine: RTCPeerConnectionDelegate {
-    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {
+        Self.log.info("Signaling state changed to \(String(describing: stateChanged), privacy: .public)")
+    }
+
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
+        Self.log.info("Peer connection state changed to \(String(describing: newState), privacy: .public)")
+    }
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
         if let track = stream.videoTracks.first {
@@ -223,6 +294,7 @@ extension CallEngine: RTCPeerConnectionDelegate {
     public func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        Self.log.info("ICE connection state changed to \(String(describing: newState), privacy: .public)")
         switch newState {
         case .connected, .completed: onConnectionState?(.connected)
         case .failed: onConnectionState?(.failed)
@@ -232,9 +304,14 @@ extension CallEngine: RTCPeerConnectionDelegate {
         }
     }
 
-    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+    public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
+        Self.log.info("ICE gathering state changed to \(String(describing: newState), privacy: .public)")
+    }
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        localCandidateCount += 1
+        let type = Calls.candidateType(fromCandidate: candidate.sdp)
+        Self.log.info("Local candidate \(self.localCandidateCount, privacy: .public) gathered (\(type, privacy: .public)); sending it now")
         onLocalCandidate?(Calls.candidateJSON(
             candidate: candidate.sdp, sdpMid: candidate.sdpMid,
             sdpMLineIndex: candidate.sdpMLineIndex, usernameFragment: nil

@@ -298,6 +298,17 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(CallMedia.fromSDP(videoSDP), .video)
     }
 
+    func testAndroidCandidatePayloadParsesExactly() {
+        // The exact shape the Android app sends in a candidate
+        // signal: keys sdpMid, sdpMLineIndex, candidate.
+        let payload = #"{"sdpMid":"0","sdpMLineIndex":0,"candidate":"candidate:10537 1 udp 2122260223 192.168.1.10 54321 typ host generation 0 ufrag abcd network-id 1"}"#
+        let parsed = Calls.parseCandidateJSON(payload)
+        XCTAssertEqual(parsed?.sdpMid, "0")
+        XCTAssertEqual(parsed?.sdpMLineIndex, 0)
+        XCTAssertEqual(parsed?.candidate, "candidate:10537 1 udp 2122260223 192.168.1.10 54321 typ host generation 0 ufrag abcd network-id 1")
+        XCTAssertEqual(Calls.candidateType(fromJSON: payload), "host")
+    }
+
     func testCandidateJSONRoundTrip() {
         let json = Calls.candidateJSON(
             candidate: "candidate:1 1 udp 2113937151 192.168.1.2 5000 typ host",
@@ -500,6 +511,28 @@ final class CallTests: XCTestCase {
         if let familyId = model.houseFamilyId {
             XCTAssertTrue(model.missedCallStore.hasMissed(familyId: familyId, memberHex: twFill(0x61, 32).twHex))
         }
+    }
+
+    @MainActor
+    func testFakeGatheredLocalCandidateProducesExactlyOneCandidateSignalSend() async throws {
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .incoming = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        let sentBefore = capture.submitBodies.count
+        let fake = Calls.candidateJSON(
+            candidate: "candidate:10537 1 udp 2122260223 192.168.1.10 54321 typ host generation 0",
+            sdpMid: "0", sdpMLineIndex: 0, usernameFragment: nil
+        )
+        await model.handleLocalCandidate(fake)
+        XCTAssertEqual(capture.submitBodies.count, sentBefore + 1)
+        let record = try Calls.signal(inEnvelopeBytes: capture.submitBodies.last ?? Data())
+        XCTAssertEqual(record.kind, "candidate")
+        XCTAssertEqual(record.payload, fake)
+        XCTAssertEqual(record.callId, twFill(0x51, 16))
     }
 
     @MainActor

@@ -266,7 +266,16 @@ public final class AppModel: ObservableObject {
     private var pendingOfferFingerprint: String?
     private var pendingOfferFromDeviceHex: String?
     private var queuedCandidates: [String] = []
+    /// Local candidates gathered before the call was addressed
+    /// (peer/call id not set yet); flushed as soon as it is.
+    private var queuedLocalCandidates: [String] = []
+    /// Remote candidates that arrived before their invite.
+    private var earlyRemoteCandidates: [String: [String]] = [:]
+    private var localCandidatesSent = 0
+    private var remoteCandidatesReceived = 0
     private var callConnected = false
+    private static let callsLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Calls")
     private var householdDeviceCache: [String: [String]] = [:]
 
     private var pollTask: Task<Void, Never>?
@@ -2220,7 +2229,10 @@ public final class AppModel: ObservableObject {
         kind: String, callId: Data, toMember: Data, toDevice: Data,
         fingerprint: String = "", payload: String = ""
     ) async {
-        guard let client = signedClient else { return }
+        guard let client = signedClient else {
+            Self.callsLog.error("Call signal \(kind, privacy: .public) could not be sent: no signed connection to the box")
+            return
+        }
         do {
             let identity = try enrollmentManager.identity()
             let bytes = try Calls.buildSignalEnvelope(
@@ -2230,7 +2242,10 @@ public final class AppModel: ObservableObject {
                 identity: identity
             )
             try await client.submitCallSignal(bytes)
-        } catch { surface(error) }
+        } catch {
+            Self.callsLog.error("Call signal \(kind, privacy: .public) failed to send: \(error.localizedDescription, privacy: .public)")
+            surface(error)
+        }
     }
 
     private func sendSignalToPeer(kind: String, fingerprint: String = "", payload: String = "") async {
@@ -2239,8 +2254,36 @@ public final class AppModel: ObservableObject {
               let peerDevice = activePeerDeviceHex,
               let callId = try? TinyWebHex.decode(callIdHex),
               let toMember = try? TinyWebHex.decode(peerMember),
-              let toDevice = try? TinyWebHex.decode(peerDevice) else { return }
+              let toDevice = try? TinyWebHex.decode(peerDevice) else {
+            Self.callsLog.error("Call signal \(kind, privacy: .public) could not be sent: the call is not addressed yet")
+            return
+        }
         await sendSignal(kind: kind, callId: callId, toMember: toMember, toDevice: toDevice, fingerprint: fingerprint, payload: payload)
+    }
+
+    /// One gathered local candidate, sent promptly as its own
+    /// candidate signal (trickle). A candidate that arrives
+    /// before the call is addressed is queued and flushed by
+    /// `flushQueuedLocalCandidates()` as soon as it is.
+    public func handleLocalCandidate(_ json: String) async {
+        guard callPhase.isActive, activeCallIdHex != nil,
+              activePeerMemberHex != nil, activePeerDeviceHex != nil else {
+            queuedLocalCandidates.append(json)
+            Self.callsLog.info("Local candidate gathered before the call was addressed; queued (\(self.queuedLocalCandidates.count, privacy: .public) waiting)")
+            return
+        }
+        localCandidatesSent += 1
+        let type = Calls.candidateType(fromJSON: json)
+        Self.callsLog.info("Local candidate \(self.localCandidatesSent, privacy: .public) (\(type, privacy: .public)) sent")
+        await sendSignalToPeer(kind: "candidate", payload: json)
+    }
+
+    private func flushQueuedLocalCandidates() async {
+        guard !queuedLocalCandidates.isEmpty else { return }
+        let queued = queuedLocalCandidates
+        queuedLocalCandidates = []
+        Self.callsLog.info("Sending \(queued.count, privacy: .public) queued local candidate(s) now that the call is addressed")
+        for json in queued { await handleLocalCandidate(json) }
     }
 
     /// Knock to call: from a person's room or your chat with them.
@@ -2267,6 +2310,20 @@ public final class AppModel: ObservableObject {
         }
         let callId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
         let callIdHex = callId.twHex
+        // Address the call BEFORE the peer connection exists, so
+        // candidates gathered while the offer is made (ICE starts
+        // at setLocalDescription) already have somewhere to go.
+        // Setting this after makeOffer dropped every early host
+        // candidate: the send closure saw an idle, unaddressed
+        // call and discarded them, so no candidate signal was
+        // ever sent on the outgoing path.
+        activeCallIdHex = callIdHex
+        activePeerMemberHex = partnerHex
+        activePeerDeviceHex = firstDevice
+        callConnected = false
+        localCandidatesSent = 0
+        remoteCandidatesReceived = 0
+        callPhase = .outgoing(callId: callIdHex, partnerHex: partnerHex, media: media)
         let engine = makeEngine()
         callEngine = engine
         engine.prepare(wantsVideo: media == .video)
@@ -2276,10 +2333,6 @@ public final class AppModel: ObservableObject {
             guard !offer.sdp.isEmpty, !offer.fingerprint.isEmpty else {
                 throw CallEngineError.noDescription
             }
-            activeCallIdHex = callIdHex
-            activePeerMemberHex = partnerHex
-            activePeerDeviceHex = firstDevice
-            callConnected = false
             // One invite per device of theirs, same call_id.
             for deviceHex in deviceHexes {
                 if let device = try? TinyWebHex.decode(deviceHex) {
@@ -2287,11 +2340,18 @@ public final class AppModel: ObservableObject {
                 }
             }
             _ = toDevice
-            callPhase = .outgoing(callId: callIdHex, partnerHex: partnerHex, media: media)
+            Self.callsLog.info("Outgoing invite sent for call \(String(callIdHex.prefix(8)), privacy: .public) to \(deviceHexes.count, privacy: .public) device(s)")
+            await flushQueuedLocalCandidates()
             scheduleOutgoingTimeout(callIdHex: callIdHex, partnerHex: partnerHex)
         } catch {
+            Self.callsLog.error("Outgoing call \(String(callIdHex.prefix(8)), privacy: .public) failed to start: \(error.localizedDescription, privacy: .public)")
             engine.close()
             callEngine = nil
+            activeCallIdHex = nil
+            activePeerMemberHex = nil
+            activePeerDeviceHex = nil
+            queuedLocalCandidates = []
+            callPhase = .idle
             errorMessage = "Could not start the call (\(Self.describe(error)))."
         }
     }
@@ -2319,19 +2379,25 @@ public final class AppModel: ObservableObject {
             errorMessage = "That call could not be verified, so it was declined."
             return
         }
+        localCandidatesSent = 0
+        remoteCandidatesReceived = 0
         let engine = makeEngine()
         callEngine = engine
         engine.prepare(wantsVideo: media == .video)
         localVideoTrack = engine.localVideoTrackForPreview
         do {
             try await engine.setRemoteOffer(offerSDP)
+            Self.callsLog.info("Remote offer applied for call \(String(callIdHex.prefix(8)), privacy: .public); answering")
             let answer = try await engine.makeAnswer()
             guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
             await sendSignalToPeer(kind: "accept", fingerprint: answer.fingerprint, payload: answer.sdp)
+            Self.callsLog.info("Answer sent for call \(String(callIdHex.prefix(8)), privacy: .public)")
+            await flushQueuedLocalCandidates()
             for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
             queuedCandidates = []
             callPhase = .connecting(callId: callIdHex, partnerHex: partnerHex, media: media)
         } catch {
+            Self.callsLog.error("Answering call \(String(callIdHex.prefix(8)), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             engine.close()
             callEngine = nil
             callPhase = .idle
@@ -2385,10 +2451,7 @@ public final class AppModel: ObservableObject {
     private func makeEngine() -> CallEngine {
         let engine = CallEngine()
         engine.onLocalCandidate = { [weak self] json in
-            Task { @MainActor in
-                guard let self, self.callPhase.isActive else { return }
-                await self.sendSignalToPeer(kind: "candidate", payload: json)
-            }
+            Task { @MainActor in await self?.handleLocalCandidate(json) }
         }
         engine.onRemoteVideoTrack = { [weak self] track in
             Task { @MainActor in self?.remoteVideoTrack = track }
@@ -2396,6 +2459,7 @@ public final class AppModel: ObservableObject {
         engine.onConnectionState = { [weak self] state in
             Task { @MainActor in
                 guard let self else { return }
+                Self.callsLog.info("Connection state changed to \(String(describing: state), privacy: .public)")
                 switch state {
                 case .connected:
                     self.callConnected = true
@@ -2462,6 +2526,10 @@ public final class AppModel: ObservableObject {
         pendingOfferFingerprint = nil
         pendingOfferFromDeviceHex = nil
         queuedCandidates = []
+        queuedLocalCandidates = []
+        if let activeCallIdHex { earlyRemoteCandidates.removeValue(forKey: activeCallIdHex) }
+        localCandidatesSent = 0
+        remoteCandidatesReceived = 0
         activeCallIdHex = nil
         activePeerMemberHex = nil
         activePeerDeviceHex = nil
@@ -2511,7 +2579,12 @@ public final class AppModel: ObservableObject {
             pendingOfferFingerprint = signal.media_fingerprint
             pendingOfferFromDeviceHex = signal.from_device_pubkey
             callConnected = false
-            queuedCandidates = []
+            localCandidatesSent = 0
+            remoteCandidatesReceived = 0
+            queuedCandidates = earlyRemoteCandidates.removeValue(forKey: signal.call_id) ?? []
+            if !queuedCandidates.isEmpty {
+                Self.callsLog.info("Invite for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with \(self.queuedCandidates.count, privacy: .public) remote candidate(s) already waiting; they will be applied after answering")
+            }
             callPhase = .incoming(
                 callId: signal.call_id, partnerHex: signal.from_member_pubkey,
                 media: CallMedia.fromSDP(signal.payload)
@@ -2519,8 +2592,14 @@ public final class AppModel: ObservableObject {
             scheduleIncomingTimeout(callIdHex: signal.call_id, partnerHex: signal.from_member_pubkey)
         case "accept":
             guard let active = activeCallIdHex, active == signal.call_id,
-                  case .outgoing = callPhase else { return }
-            guard !signal.payload.isEmpty else { return }
+                  case .outgoing = callPhase else {
+                Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived but no outgoing call is waiting for it")
+                return
+            }
+            guard !signal.payload.isEmpty else {
+                Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) was empty and could not be applied")
+                return
+            }
             guard Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
                 let sdpFingerprint = Calls.fingerprint(fromSDP: signal.payload) ?? ""
                 VoIPPushManager.log.error("Fingerprint mismatch ending call \(String(signal.call_id.prefix(8)), privacy: .public): signed \(Calls.fingerprintPrefix(signal.media_fingerprint), privacy: .public) vs SDP \(Calls.fingerprintPrefix(sdpFingerprint), privacy: .public) — signed fingerprint does not match SDP fingerprint")
@@ -2530,12 +2609,17 @@ public final class AppModel: ObservableObject {
                 return
             }
             do {
-                try await callEngine?.setRemoteAnswer(signal.payload)
+                guard let engine = callEngine else { throw CallEngineError.noPeerConnection }
+                try await engine.setRemoteAnswer(signal.payload)
+                Self.callsLog.info("Remote answer applied for call \(String(signal.call_id.prefix(8)), privacy: .public)")
+                for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
+                queuedCandidates = []
                 activePeerDeviceHex = signal.from_device_pubkey
                 if let callId = activeCallIdHex, let partner = callPhase.partnerHex, let media = callPhase.media {
                     callPhase = .connecting(callId: callId, partnerHex: partner, media: media)
                 }
             } catch {
+                Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) failed to apply: \(error.localizedDescription, privacy: .public)")
                 errorMessage = "Could not connect the call (\(Self.describe(error)))."
                 teardownCall()
             }
@@ -2561,14 +2645,33 @@ public final class AppModel: ObservableObject {
             }
             teardownCall()
         case "candidate":
-            guard let active = activeCallIdHex, active == signal.call_id,
-                  !signal.payload.isEmpty else { return }
-            if let engine = callEngine, callPhase.isActive {
-                if case .incoming = callPhase {
-                    queuedCandidates.append(signal.payload)
-                } else {
-                    await engine.addCandidate(json: signal.payload)
-                }
+            guard !signal.payload.isEmpty else {
+                Self.callsLog.error("Remote candidate for call \(String(signal.call_id.prefix(8)), privacy: .public) was empty and was dropped")
+                return
+            }
+            remoteCandidatesReceived += 1
+            let receivedCount = remoteCandidatesReceived
+            let candidateType = Calls.candidateType(fromJSON: signal.payload)
+            guard let active = activeCallIdHex, active == signal.call_id else {
+                earlyRemoteCandidates[signal.call_id, default: []].append(signal.payload)
+                Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived before its invite; queued")
+                return
+            }
+            guard callPhase.isActive else {
+                Self.callsLog.error("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived for an idle call and was dropped")
+                return
+            }
+            Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) received")
+            if case .incoming = callPhase {
+                // No peer connection yet (it is made when we
+                // answer); queue and apply after answering.
+                queuedCandidates.append(signal.payload)
+                Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) queued until the call is answered (\(self.queuedCandidates.count, privacy: .public) waiting)")
+            } else if let engine = callEngine {
+                await engine.addCandidate(json: signal.payload)
+            } else {
+                queuedCandidates.append(signal.payload)
+                Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) queued until the peer connection exists (\(self.queuedCandidates.count, privacy: .public) waiting)")
             }
         default:
             break

@@ -180,6 +180,24 @@ public enum Calls {
         return (candidate, dict["sdpMid"] as? String, index, dict["usernameFragment"] as? String)
     }
 
+    /// The candidate type (`host`, `srflx`, `relay`, …) from a
+    /// candidate string, for plain-word logs; "unknown" when the
+    /// string carries no `typ` token.
+    public static func candidateType(fromCandidate candidate: String) -> String {
+        let tokens = candidate.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        for index in tokens.indices where tokens[index] == "typ" {
+            let next = tokens.index(after: index)
+            if next < tokens.endIndex { return String(tokens[next]) }
+        }
+        return "unknown"
+    }
+
+    /// The candidate type from a candidate JSON payload.
+    public static func candidateType(fromJSON json: String) -> String {
+        guard let parsed = parseCandidateJSON(json) else { return "unknown" }
+        return candidateType(fromCandidate: parsed.candidate)
+    }
+
     // MARK: Busy / missed decisions (pure, unit-tested)
 
     /// A new invite while any call is ringing or connected is
