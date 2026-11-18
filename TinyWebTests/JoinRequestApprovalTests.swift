@@ -243,4 +243,57 @@ final class JoinRequestApprovalTests: XCTestCase {
             signature: signature, message: digest, publicKey: parent.member.publicKey))
     }
 
+    // MARK: Allow button is the only approval path
+
+    @MainActor
+    func testRememberingJoinerApprovesNobodyAndAllowFailureStaysOnRow() async throws {
+        let store = InMemoryEnrollmentStore()
+        _ = try makeParent(store: store)
+        var paths: [String] = []
+        let client = stubClient { request in
+            let path = request.url?.path ?? ""
+            paths.append(path)
+            if path.hasSuffix("/enroll/presence-challenge") {
+                return (200, Data("""
+                    {"nonce":"\(String(repeating: "ab", count: 32))","expires_at":4102444800}
+                    """.utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let model = makeModel(store: store, client: client)
+        let code = "00112233445566778899aabbccddeeff"
+        let pending = PendingJoiner(
+            code: code,
+            displayName: "Alex",
+            deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            certHash: String(repeating: "c", count: 64),
+            expiresAt: 4_102_444_800
+        )
+        let nearby = NearbyJoiner(
+            pending: pending, peripheralId: UUID(), displayName: "Alex", rssi: -50)
+
+        // Remembering/showing the joiner must not run any
+        // presence exchange or approval.
+        model.rememberPendingJoiner(pending)
+        XCTAssertFalse(paths.contains { $0.hasSuffix("/enroll/presence-challenge") })
+        XCTAssertFalse(paths.contains { $0.hasSuffix("/enroll/approve") })
+        XCTAssertNil(model.joinApprovalError(for: nearby))
+
+        // The Allow action is the one approval path: it mints
+        // the server challenge, then the exchange fails here
+        // (no Bluetooth central in tests), so no approval is
+        // submitted and the plain failure lands on this
+        // joiner's row with the button left available to retry.
+        await model.approveNearbyJoin(nearby)
+
+        XCTAssertTrue(paths.contains { $0.hasSuffix("/enroll/presence-challenge") })
+        XCTAssertFalse(paths.contains { $0.hasSuffix("/enroll/approve") })
+        let rowError = try XCTUnwrap(model.joinApprovalError(for: nearby))
+        XCTAssertFalse(rowError.isEmpty)
+        XCTAssertFalse(model.isPresenceApproving)
+        XCTAssertEqual(model.knownPendingJoiners.map(\.code), [code])
+    }
+
 }

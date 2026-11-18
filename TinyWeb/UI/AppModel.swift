@@ -54,11 +54,6 @@ public struct NearbyJoiner: Identifiable, Equatable {
 
     public var id: String { pending.code }
     public var band: RSSIBand { RSSIBand(rssi: rssi) }
-    /// This joiner's 6-digit comparison code, from the one
-    /// shared `ComparisonCode` derivation over the pending
-    /// entry's pairing code — the same digits the joining
-    /// phone shows on its waiting screen.
-    public var comparisonCode: String? { pending.comparisonCode }
 
     public init(pending: PendingJoiner, peripheralId: UUID, displayName: String, rssi: Int) {
         self.pending = pending
@@ -454,14 +449,6 @@ public final class AppModel: ObservableObject {
     }
 
     public var pairingCode: String? { meta?.code }
-    /// Joiner side: the 6-digit comparison code for this
-    /// phone's own pending enrollment, from the one shared
-    /// `ComparisonCode` derivation. Nil when not pending or
-    /// the pairing code is not a 16-byte hex code.
-    public var joinerComparisonCode: String? {
-        guard let code = meta?.code else { return nil }
-        return ComparisonCode.digits(forPairingCodeHex: code)
-    }
 
     /// Plain-words failure of the last Allow attempt for one
     /// nearby joiner, shown on their row; nil when none.
@@ -1132,8 +1119,7 @@ public final class AppModel: ObservableObject {
 
     /// The Allow button on one nearby joiner's row: challenge,
     /// GATT exchange, approve with the proof. This is the one
-    /// action that approves — showing the comparison code
-    /// approves nobody. A challenge that expired on the way
+    /// action that approves. A challenge that expired on the way
     /// gets one fresh retry; after that the failure is said in
     /// plain words on that joiner's row, their entry stays, and
     /// the button is available to retry.
