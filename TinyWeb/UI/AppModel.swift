@@ -2313,6 +2313,8 @@ public final class AppModel: ObservableObject {
         // the fingerprint inside their SDP before we answer.
         if let signed = pendingOfferFingerprint,
            !Calls.fingerprintMatchesSDP(signed, sdp: offerSDP) {
+            let sdpFingerprint = Calls.fingerprint(fromSDP: offerSDP) ?? ""
+            VoIPPushManager.log.error("Fingerprint mismatch auto-decline call \(String(callIdHex.prefix(8)), privacy: .public): signed \(Calls.fingerprintPrefix(signed), privacy: .public) vs SDP \(Calls.fingerprintPrefix(sdpFingerprint), privacy: .public) — signed fingerprint does not match SDP fingerprint")
             await declineCallInternal()
             errorMessage = "That call could not be verified, so it was declined."
             return
@@ -2520,6 +2522,8 @@ public final class AppModel: ObservableObject {
                   case .outgoing = callPhase else { return }
             guard !signal.payload.isEmpty else { return }
             guard Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
+                let sdpFingerprint = Calls.fingerprint(fromSDP: signal.payload) ?? ""
+                VoIPPushManager.log.error("Fingerprint mismatch ending call \(String(signal.call_id.prefix(8)), privacy: .public): signed \(Calls.fingerprintPrefix(signal.media_fingerprint), privacy: .public) vs SDP \(Calls.fingerprintPrefix(sdpFingerprint), privacy: .public) — signed fingerprint does not match SDP fingerprint")
                 await sendSignalToPeer(kind: "end")
                 teardownCall()
                 errorMessage = "That call could not be verified, so it ended."

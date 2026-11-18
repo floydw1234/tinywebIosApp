@@ -48,7 +48,7 @@ public enum Calls {
             fromDevicePubkey: identity.device.publicKey,
             toMemberPubkey: toMemberPubkey,
             toDevicePubkey: toDevicePubkey,
-            mediaFingerprint: mediaFingerprint,
+            mediaFingerprint: fingerprintValue(mediaFingerprint),
             payload: payload,
             createdAt: now
         )
@@ -106,23 +106,49 @@ public enum Calls {
             let value = line.dropFirst("a=fingerprint:".count)
                 .trimmingCharacters(in: .whitespaces)
                 .uppercased()
-            let parts = value.split(separator: " ")
+            let parts = value.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            if parts.count == 1, !parts[0].isEmpty {
+                return String(parts[0])
+            }
             guard parts.count == 2, !parts[1].isEmpty else { return nil }
             return "\(parts[0]) \(parts[1])"
         }
         return nil
     }
 
-    /// Fingerprints match when algorithm + hash match,
-    /// case/whitespace-insensitively.
-    public static func fingerprintsMatch(_ a: String, _ b: String) -> Bool {
-        func norm(_ s: String) -> String {
-            s.uppercased().split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
-        }
-        return !a.isEmpty && norm(a) == norm(b)
+    /// The fingerprint value only: the last whitespace-separated
+    /// token, uppercased (any "SHA-256" algorithm prefix dropped).
+    /// Empty or whitespace-only input gives "".
+    public static func fingerprintValue(_ fingerprint: String) -> String {
+        let tokens = fingerprint.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+        guard let last = tokens.last else { return "" }
+        return String(last).uppercased()
     }
 
-    /// True when the signed fingerprint equals the one in the SDP.
+    /// The fingerprint value only from an SDP, or nil when the
+    /// SDP has no fingerprint line.
+    public static func fingerprintValue(fromSDP sdp: String) -> String? {
+        guard let full = fingerprint(fromSDP: sdp) else { return nil }
+        let value = fingerprintValue(full)
+        return value.isEmpty ? nil : value
+    }
+
+    /// First 8 hex characters of the fingerprint value, for logs.
+    public static func fingerprintPrefix(_ fingerprint: String) -> String {
+        let hex = fingerprintValue(fingerprint).filter { $0.isHexDigit }
+        return hex.isEmpty ? "none" : String(hex.prefix(8))
+    }
+
+    /// Fingerprints match when their values match (algorithm
+    /// prefix ignored), case-insensitively. Empty never matches.
+    public static func fingerprintsMatch(_ a: String, _ b: String) -> Bool {
+        let valueA = fingerprintValue(a)
+        let valueB = fingerprintValue(b)
+        return !valueA.isEmpty && valueA == valueB
+    }
+
+    /// True when the signed fingerprint value equals the value
+    /// in the SDP. Empty signed or missing SDP line never matches.
     public static func fingerprintMatchesSDP(_ fingerprint: String, sdp: String) -> Bool {
         guard let inSDP = Self.fingerprint(fromSDP: sdp) else { return false }
         return fingerprintsMatch(fingerprint, inSDP)

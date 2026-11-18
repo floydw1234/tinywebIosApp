@@ -228,6 +228,71 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(Calls.fingerprintMatchesSDP(Self.fingerprint, sdp: "v=0\r\n"))
     }
 
+    // MARK: Fingerprint format interop (iOS "SHA-256 AA:.." vs Android hex-only)
+
+    private static let fingerprintHexOnly = "D2:FA:0E:C3:22:59:5E:14:95:69:92:3D:13:B4:84:24:2C:C2:19:C4:8F:36:E6:2F:28:FE:DB:BB:7E:32:81:25"
+
+    func testFingerprintInteropSignedPrefixedVsSDPSameValueMatches() {
+        XCTAssertTrue(Calls.fingerprintMatchesSDP(Self.fingerprint, sdp: audioSDP))
+        XCTAssertTrue(Calls.fingerprintsMatch(Self.fingerprint, Self.fingerprint.lowercased()))
+        XCTAssertTrue(Calls.fingerprintsMatch("sha-256 \(Self.fingerprintHexOnly.lowercased())", Self.fingerprint))
+    }
+
+    func testFingerprintInteropSignedHexOnlyVsSDPMatches() {
+        XCTAssertTrue(Calls.fingerprintMatchesSDP(Self.fingerprintHexOnly, sdp: audioSDP))
+        XCTAssertTrue(Calls.fingerprintMatchesSDP(Self.fingerprintHexOnly.lowercased(), sdp: audioSDP))
+        XCTAssertTrue(Calls.fingerprintsMatch(Self.fingerprintHexOnly, Self.fingerprint))
+        XCTAssertTrue(Calls.fingerprintsMatch(Self.fingerprint, Self.fingerprintHexOnly.lowercased()))
+    }
+
+    func testFingerprintInteropDifferentHexDoesNotMatch() {
+        let other = "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+        XCTAssertFalse(Calls.fingerprintMatchesSDP("SHA-256 \(other)", sdp: audioSDP))
+        XCTAssertFalse(Calls.fingerprintMatchesSDP(other, sdp: audioSDP))
+        XCTAssertFalse(Calls.fingerprintsMatch(Self.fingerprint, "SHA-256 \(other)"))
+        XCTAssertFalse(Calls.fingerprintsMatch(Self.fingerprintHexOnly, other))
+    }
+
+    func testFingerprintInteropEmptySignedNeverMatches() {
+        XCTAssertFalse(Calls.fingerprintMatchesSDP("", sdp: audioSDP))
+        XCTAssertFalse(Calls.fingerprintMatchesSDP("   ", sdp: audioSDP))
+        XCTAssertFalse(Calls.fingerprintsMatch("", Self.fingerprint))
+        XCTAssertFalse(Calls.fingerprintsMatch(Self.fingerprintHexOnly, ""))
+        XCTAssertFalse(Calls.fingerprintMatchesSDP(Self.fingerprint, sdp: "v=0\r\n"))
+    }
+
+    func testFingerprintValueStripsAlgorithmPrefix() {
+        XCTAssertEqual(Calls.fingerprintValue(Self.fingerprint), Self.fingerprintHexOnly)
+        XCTAssertEqual(Calls.fingerprintValue(Self.fingerprintHexOnly.lowercased()), Self.fingerprintHexOnly)
+        XCTAssertEqual(Calls.fingerprintValue("sha-256 \(Self.fingerprintHexOnly)"), Self.fingerprintHexOnly)
+        XCTAssertEqual(Calls.fingerprintValue(""), "")
+        XCTAssertEqual(Calls.fingerprintValue(fromSDP: audioSDP), Self.fingerprintHexOnly)
+    }
+
+    func testSendSideNormalizationBuiltInviteCarriesHexOnly() throws {
+        let (identity, _, _) = try identity()
+        let bytes = try Calls.buildSignalEnvelope(
+            callId: twFill(0x33, 16), kind: "invite",
+            toMemberPubkey: twFill(0x41, 32), toDevicePubkey: twFill(0x42, 32),
+            mediaFingerprint: Self.fingerprint, payload: audioSDP,
+            identity: identity, now: 1_700_000_500
+        )
+        let record = try Calls.signal(inEnvelopeBytes: bytes)
+        XCTAssertEqual(record.mediaFingerprint, Self.fingerprintHexOnly)
+        XCTAssertFalse(record.mediaFingerprint.contains("SHA-256"))
+        XCTAssertTrue(Calls.verify(record))
+        // Hex-only input stays hex-only.
+        let bytes2 = try Calls.buildSignalEnvelope(
+            callId: twFill(0x33, 16), kind: "accept",
+            toMemberPubkey: twFill(0x41, 32), toDevicePubkey: twFill(0x42, 32),
+            mediaFingerprint: Self.fingerprintHexOnly.lowercased(), payload: audioSDP,
+            identity: identity, now: 1_700_000_500
+        )
+        let record2 = try Calls.signal(inEnvelopeBytes: bytes2)
+        XCTAssertEqual(record2.mediaFingerprint, Self.fingerprintHexOnly)
+        XCTAssertTrue(Calls.verify(record2))
+    }
+
     func testMediaDetectionFromSDP() {
         XCTAssertEqual(CallMedia.fromSDP(audioSDP), .voice)
         XCTAssertEqual(CallMedia.fromSDP(videoSDP), .video)

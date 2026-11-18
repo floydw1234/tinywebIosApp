@@ -103,7 +103,7 @@ public final class CallEngine: NSObject {
             }
         }
         try await setLocal(offer)
-        return (offer.sdp, Calls.fingerprint(fromSDP: offer.sdp) ?? "")
+        return (offer.sdp, Calls.fingerprintValue(fromSDP: offer.sdp) ?? "")
     }
 
     public func setRemoteOffer(_ sdp: String) async throws {
@@ -125,7 +125,7 @@ public final class CallEngine: NSObject {
             }
         }
         try await setLocal(answer)
-        return (answer.sdp, Calls.fingerprint(fromSDP: answer.sdp) ?? "")
+        return (answer.sdp, Calls.fingerprintValue(fromSDP: answer.sdp) ?? "")
     }
 
     public func setRemoteAnswer(_ sdp: String) async throws {
@@ -155,14 +155,16 @@ public final class CallEngine: NSObject {
         }
     }
 
-    /// My DTLS fingerprint from the current local description.
+    /// My DTLS fingerprint value (hex only) from the current
+    /// local description.
     public var localFingerprint: String? {
-        peerConnection?.localDescription.flatMap { Calls.fingerprint(fromSDP: $0.sdp) }
+        peerConnection?.localDescription.flatMap { Calls.fingerprintValue(fromSDP: $0.sdp) }
     }
 
-    /// The remote side's DTLS fingerprint from their SDP, when set.
+    /// The remote side's DTLS fingerprint value (hex only) from
+    /// their SDP, when set.
     public var remoteFingerprint: String? {
-        peerConnection?.remoteDescription.flatMap { Calls.fingerprint(fromSDP: $0.sdp) }
+        peerConnection?.remoteDescription.flatMap { Calls.fingerprintValue(fromSDP: $0.sdp) }
     }
 
     // MARK: In-call controls
