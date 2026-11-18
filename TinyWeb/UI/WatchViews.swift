@@ -409,8 +409,10 @@ struct TVCardView: View {
                 Text("Living Room TV").font(.headline)
                 Spacer()
                 if model.tvIsOn {
-                    Text(model.tvState?.status == "playing" ? "Playing" : "Paused")
-                        .font(.caption).bold().foregroundStyle(.secondary)
+                    TimelineView(.periodic(from: Date(), by: 1)) { context in
+                        Text(model.tvIsStandingBy(now: context.date) ? "Standing by" : (model.tvState?.status == "playing" ? "Playing" : "Paused"))
+                            .font(.caption).bold().foregroundStyle(.secondary)
+                    }
                 }
             }
             if model.tvIsOn, let state = model.tvState {
@@ -429,9 +431,14 @@ struct TVCardView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(model.tvItem?.title ?? "On TV").font(.subheadline).bold().lineLimit(2)
-                            TimelineView(.periodic(from: Date(), by: 1)) { _ in
-                                Text(formatTVPosition(model.tvLivePosition()))
-                                    .font(.caption).foregroundStyle(.secondary)
+                            TimelineView(.periodic(from: Date(), by: 1)) { context in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    if let standby = model.tvStandingByText(now: context.date) {
+                                        Text(standby).font(.caption).bold().foregroundStyle(.secondary)
+                                    }
+                                    Text(formatTVPosition(model.tvDisplayPosition(now: context.date)))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -552,6 +559,7 @@ struct TVPlayerView: View {
     @State private var lastSavedAt: Date = .distantPast
     @State private var timeObserver: Any?
     @State private var statusObserver: AnyCancellable?
+    @State private var endObserver: NSObjectProtocol?
 
     private var item: NodeWatchItem? { model.tvItem }
 
@@ -639,8 +647,16 @@ struct TVPlayerView: View {
                 HStack(spacing: 6) {
                     Text(item?.title ?? "On TV").font(.subheadline).bold().foregroundStyle(.white).lineLimit(1)
                     Spacer()
-                    Text(state.status == "playing" ? "Playing" : "Paused").font(.caption).foregroundStyle(.white.opacity(0.7))
-                    Text(formatTVPosition(model.tvLivePosition())).font(.caption).foregroundStyle(.white.opacity(0.7))
+                    TimelineView(.periodic(from: Date(), by: 1)) { context in
+                        HStack(spacing: 6) {
+                            if let standby = model.tvStandingByText(now: context.date) {
+                                Text(standby).font(.caption).bold().foregroundStyle(.white.opacity(0.7))
+                            } else {
+                                Text(state.status == "playing" ? "Playing" : "Paused").font(.caption).foregroundStyle(.white.opacity(0.7))
+                            }
+                            Text(formatTVPosition(model.tvDisplayPosition(now: context.date))).font(.caption).foregroundStyle(.white.opacity(0.7))
+                        }
+                    }
                 }
                 if model.iHoldTVRemote {
                     HStack(spacing: 12) {
@@ -733,6 +749,14 @@ struct TVPlayerView: View {
             let playerItem = AVPlayerItem(url: url)
             let newPlayer = AVPlayer(playerItem: playerItem)
             player = newPlayer
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    newPlayer.pause()
+                    model.reevaluateTVStandbyAutoOff()
+                }
+            }
             statusObserver = playerItem.publisher(for: \.status)
                 .sink { status in
                     if status == .readyToPlay { Task { @MainActor in seekToLiveAndMatch() } }
@@ -762,12 +786,13 @@ struct TVPlayerView: View {
 
     private func seekToLiveAndMatch() {
         guard let player, let state = model.tvState else { return }
-        let live = model.tvLivePosition()
+        let live = model.tvDisplayPosition()
         didSeek = true
         player.seek(to: CMTime(seconds: Double(live), preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             Task { @MainActor in
-                if state.status == "playing" { player.play() } else { player.pause() }
+                if model.tvIsStandingBy() { player.pause() }
+                else if state.status == "playing" { player.play() } else { player.pause() }
             }
         }
     }
@@ -777,6 +802,7 @@ struct TVPlayerView: View {
         guard let player, let state = model.tvState, didSeek else { return }
         guard model.tvIsOn else { player.pause(); return }
         guard state.item_id == currentItemId else { return }
+        if model.tvIsStandingBy() { player.pause(); return }
         let live = Double(model.tvLivePosition())
         let current = player.currentTime().seconds
         if TV.driftExceedsTolerance(playerSeconds: current, liveSeconds: UInt64(live)) {
@@ -825,6 +851,8 @@ struct TVPlayerView: View {
 
     private func tearDownPlayerOnly() {
         statusObserver?.cancel(); statusObserver = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
         if let player, let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         player?.pause(); player = nil

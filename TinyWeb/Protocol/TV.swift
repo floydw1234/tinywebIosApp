@@ -14,6 +14,8 @@ public enum TV {
     public static let seatFreshnessSeconds: UInt64 = 120
     /// Max couch-chat text length (server contract).
     public static let maxChatTextLength = 500
+    /// Seconds after the end of an item before standby turns the TV off.
+    public static let standbyAutoOffDelaySeconds: UInt64 = 60
 
     // MARK: Live position (pure)
 
@@ -38,6 +40,62 @@ public enum TV {
 
     public static func livePositionSeconds(state: NodeTVState, now: Date = Date()) -> UInt64 {
         livePositionSeconds(state: state, now: UInt64(max(now.timeIntervalSince1970, 0)))
+    }
+
+    // MARK: Standing by (pure)
+
+    /// When playback reaches the end: `stamped_at + (runtime - position_seconds)`.
+    /// Nil unless playing with a known runtime. A stamped position
+    /// at/past the runtime ends at `stamped_at`.
+    public static func endTimeSeconds(state: NodeTVState, runtimeSeconds: UInt64) -> UInt64? {
+        guard runtimeSeconds > 0, state.status == "playing" else { return nil }
+        if state.position_seconds >= runtimeSeconds { return state.stamped_at }
+        return state.stamped_at + (runtimeSeconds - state.position_seconds)
+    }
+
+    /// True when playing and the live position has reached the runtime.
+    public static func isStandingBy(state: NodeTVState, runtimeSeconds: UInt64, now: UInt64) -> Bool {
+        guard runtimeSeconds > 0, state.status == "playing" else { return false }
+        return livePositionSeconds(state: state, now: now) >= runtimeSeconds
+    }
+
+    public static func isStandingBy(state: NodeTVState, runtimeSeconds: UInt64, now: Date = Date()) -> Bool {
+        isStandingBy(state: state, runtimeSeconds: runtimeSeconds, now: UInt64(max(now.timeIntervalSince1970, 0)))
+    }
+
+    /// Live position clamped at the runtime so a finished item stops at the end.
+    public static func displayPositionSeconds(state: NodeTVState, runtimeSeconds: UInt64, now: UInt64) -> UInt64 {
+        let live = livePositionSeconds(state: state, now: now)
+        guard runtimeSeconds > 0 else { return live }
+        return min(live, runtimeSeconds)
+    }
+
+    public static func displayPositionSeconds(state: NodeTVState, runtimeSeconds: UInt64, now: Date = Date()) -> UInt64 {
+        displayPositionSeconds(state: state, runtimeSeconds: runtimeSeconds, now: UInt64(max(now.timeIntervalSince1970, 0)))
+    }
+
+    /// `endTime + 60s`, when the remote is released and the TV turns off.
+    public static func autoOffDeadlineSeconds(state: NodeTVState, runtimeSeconds: UInt64) -> UInt64? {
+        guard let end = endTimeSeconds(state: state, runtimeSeconds: runtimeSeconds) else { return nil }
+        return end + standbyAutoOffDelaySeconds
+    }
+
+    /// Plain label, e.g. "Standing by — Goldilocks finished".
+    public static func standingByText(itemTitle: String?) -> String {
+        guard let itemTitle, !itemTitle.isEmpty else { return "Standing by" }
+        return "Standing by — \(itemTitle) finished"
+    }
+
+    /// Remote keys for an off record: the current holder's 32-byte keys,
+    /// falling back to our own identity keys when the current keys are
+    /// missing or malformed. The node rejects empty remote keys.
+    public static func offRemoteKeys(state: NodeTVState, identity: TinyWebIdentity) -> (member: Data, device: Data) {
+        let member = (try? TinyWebHex.decode(state.remote_member_pubkey)) ?? Data()
+        let device = (try? TinyWebHex.decode(state.remote_device_pubkey)) ?? Data()
+        return (
+            member: member.count == 32 ? member : identity.member.publicKey,
+            device: device.count == 32 ? device : identity.device.publicKey
+        )
     }
 
     /// True when the TV has nothing on it.

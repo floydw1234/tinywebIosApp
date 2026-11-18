@@ -186,6 +186,9 @@ public final class AppModel: ObservableObject {
     /// as raw noise. Poll failures never touch it.
     @Published public var tvNotice: String?
     private var couchChatCursor: UInt64 = 0
+    /// Pending standby auto-off, keyed to the TV state it was scheduled for.
+    private var tvAutoOffTask: Task<Void, Never>?
+    private var tvAutoOffKey: String?
     /// Progress saves are best-effort: failures are logged here,
     /// never shown in the user-facing banner.
     private static let watchProgressLog = Logger(
@@ -309,7 +312,7 @@ public final class AppModel: ObservableObject {
             configuration: activeConfiguration, familyStore: families)
     }
 
-    deinit { pollTask?.cancel() }
+    deinit { pollTask?.cancel(); tvAutoOffTask?.cancel() }
 
     // MARK: Derived state
 
@@ -585,6 +588,7 @@ public final class AppModel: ObservableObject {
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
         tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
+        cancelTVStandbyAutoOff()
         locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         knownPendingJoiners = []
@@ -1076,6 +1080,7 @@ public final class AppModel: ObservableObject {
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
         tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
+        cancelTVStandbyAutoOff()
         locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         entryRoute = nil; scanMessage = nil
@@ -1330,6 +1335,7 @@ public final class AppModel: ObservableObject {
         do {
             watchItems = try await client.getWatchItems()
             watchProgress = try await client.getWatchProgress()
+            reevaluateTVStandbyAutoOff()
         } catch {
             warningMessage = "Could not load Watch (\(Self.describe(error)))."
         }
@@ -1418,6 +1424,65 @@ public final class AppModel: ObservableObject {
         return TV.livePositionSeconds(state: tvState, now: now)
     }
 
+    public var tvRuntimeSeconds: UInt64 { tvItem?.runtime_seconds ?? 0 }
+
+    public func tvIsStandingBy(now: Date = Date()) -> Bool {
+        guard let tvState else { return false }
+        return TV.isStandingBy(state: tvState, runtimeSeconds: tvRuntimeSeconds, now: now)
+    }
+
+    /// Display position clamped at the runtime while standing by.
+    public func tvDisplayPosition(now: Date = Date()) -> UInt64 {
+        guard let tvState else { return 0 }
+        return TV.displayPositionSeconds(state: tvState, runtimeSeconds: tvRuntimeSeconds, now: now)
+    }
+
+    public func tvStandingByText(now: Date = Date()) -> String? {
+        guard tvIsStandingBy(now: now) else { return nil }
+        return TV.standingByText(itemTitle: tvItem?.title)
+    }
+
+    private func cancelTVStandbyAutoOff() {
+        tvAutoOffTask?.cancel()
+        tvAutoOffTask = nil
+        tvAutoOffKey = nil
+    }
+
+    /// Schedules (or cancels) the standby auto-off for the current
+    /// TV state. Only the remote holder publishes the off state.
+    /// Re-evaluated on every TV state change and poll; a state whose
+    /// live position is back under the runtime cancels the pending off.
+    public func reevaluateTVStandbyAutoOff(now: Date = Date()) {
+        guard let state = tvState, let item = tvItem, iHoldTVRemote,
+              let deadline = TV.autoOffDeadlineSeconds(state: state, runtimeSeconds: item.runtime_seconds)
+        else {
+            cancelTVStandbyAutoOff()
+            return
+        }
+        let key = "\(state.session_id)|\(state.updated_at)|\(deadline)"
+        if tvAutoOffKey == key, tvAutoOffTask != nil { return }
+        tvAutoOffTask?.cancel()
+        tvAutoOffKey = key
+        let deadlineDate = Date(timeIntervalSince1970: TimeInterval(deadline))
+        let delay = deadlineDate.timeIntervalSince(now)
+        tvAutoOffTask = Task { [weak self] in
+            if delay > 0 {
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            await self?.fireTVStandbyAutoOff(key: key)
+        }
+    }
+
+    private func fireTVStandbyAutoOff(key: String) async {
+        guard tvAutoOffKey == key, let state = tvState, let item = tvItem, iHoldTVRemote,
+              TV.isStandingBy(state: state, runtimeSeconds: item.runtime_seconds)
+        else { return }
+        tvAutoOffTask = nil
+        tvAutoOffKey = nil
+        await turnOffTV()
+    }
+
     public func couchMemberNames() -> [String] {
         couchSeats.map { userName(forPubkeyHex: $0.member_pubkey) }
     }
@@ -1454,6 +1519,7 @@ public final class AppModel: ObservableObject {
         guard let client = signedClient else { return }
         if let state = try? await client.getTVState() { tvState = state }
         if let seats = try? await client.getCouch() { couchSeats = seats }
+        reevaluateTVStandbyAutoOff()
     }
 
     public func loadCouchChat(reset: Bool = false) async {
@@ -1497,6 +1563,7 @@ public final class AppModel: ObservableObject {
                 actor_device_pubkey: record.actorDevicePubkey.twHex
             )
             if TV.isOff(tvState) { couchChatLines = []; couchChatCursor = 0 }
+            reevaluateTVStandbyAutoOff()
             return true
         } catch {
             surfaceTVError(error)
@@ -1521,12 +1588,17 @@ public final class AppModel: ObservableObject {
     }
 
     /// Turns the TV off (remote holder only; server enforces).
+    /// The off record keeps the current holder's 32-byte remote
+    /// keys (or our own when those are missing): the node rejects
+    /// empty remote keys.
     public func turnOffTV() async {
         guard let state = tvState else { return }
+        guard let me = try? enrollmentManager.identity() else { tvNotice = "Not enrolled."; return }
+        let remote = TV.offRemoteKeys(state: state, identity: me)
         await publishTVState(
             itemId: Data(), status: "off", positionSeconds: 0,
-            remoteMember: Data(), remoteDevice: Data(),
-            sessionId: (try? TinyWebHex.decode(state.session_id)) ?? Data()
+            remoteMember: remote.member, remoteDevice: remote.device,
+            sessionId: hexData(state.session_id)
         )
     }
 

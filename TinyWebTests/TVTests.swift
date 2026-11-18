@@ -155,6 +155,92 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(TV.livePositionSeconds(status: "playing", positionSeconds: 5, stampedAt: 10, now: 25), 20)
     }
 
+    // MARK: Off record remote keys (Bug A regression)
+
+    func testOffEnvelopeCarriesCurrentHolderRemoteKeys() throws {
+        let (identity, member, device) = try identity()
+        // Current holder is someone else (distinct 32-byte keys).
+        let holderMember = twFill(0x61, 32), holderDevice = twFill(0x62, 32)
+        let state = NodeTVState(
+            item_id: "aa", status: "playing", position_seconds: 10, stamped_at: 1000,
+            remote_member_pubkey: holderMember.twHex, remote_device_pubkey: holderDevice.twHex,
+            session_id: twFill(0x22, 16).twHex, updated_at: 1001)
+        let remote = TV.offRemoteKeys(state: state, identity: identity)
+        XCTAssertEqual(remote.member.count, 32)
+        XCTAssertEqual(remote.device.count, 32)
+        XCTAssertEqual(remote.member, holderMember)
+        XCTAssertEqual(remote.device, holderDevice)
+        let bytes = try TV.buildTVStateEnvelope(
+            itemId: Data(), status: "off", positionSeconds: 0, stampedAt: 1002,
+            remoteMemberPubkey: remote.member, remoteDevicePubkey: remote.device,
+            sessionId: twFill(0x22, 16), identity: identity, updatedAt: 1002)
+        let record = try TV.state(inEnvelopeBytes: bytes)
+        XCTAssertEqual(record.status, "off")
+        XCTAssertEqual(record.remoteMemberPubkey.count, 32)
+        XCTAssertEqual(record.remoteDevicePubkey.count, 32)
+        XCTAssertEqual(record.remoteMemberPubkey, holderMember)
+        XCTAssertEqual(record.remoteDevicePubkey, holderDevice)
+        // Missing/malformed current keys fall back to our own identity keys.
+        var empty = state; empty.remote_member_pubkey = ""; empty.remote_device_pubkey = ""
+        let fallback = TV.offRemoteKeys(state: empty, identity: identity)
+        XCTAssertEqual(fallback.member, member.publicKey)
+        XCTAssertEqual(fallback.device, device.publicKey)
+        XCTAssertEqual(fallback.member.count, 32)
+        XCTAssertEqual(fallback.device.count, 32)
+        var malformed = state; malformed.remote_member_pubkey = "zz"; malformed.remote_device_pubkey = "abcd"
+        let malformedFallback = TV.offRemoteKeys(state: malformed, identity: identity)
+        XCTAssertEqual(malformedFallback.member, member.publicKey)
+        XCTAssertEqual(malformedFallback.device, device.publicKey)
+    }
+
+    // MARK: Standing by
+
+    func testStandingByDetectionDisplayClampAndDeadline() {
+        // position 100 at t=1000, runtime 300 -> ends at t=1200.
+        let playing = NodeTVState(item_id: "aa", status: "playing", position_seconds: 100, stamped_at: 1000, session_id: "s", updated_at: 1000)
+        XCTAssertEqual(TV.endTimeSeconds(state: playing, runtimeSeconds: 300), 1200)
+        XCTAssertFalse(TV.isStandingBy(state: playing, runtimeSeconds: 300, now: 1199))
+        XCTAssertTrue(TV.isStandingBy(state: playing, runtimeSeconds: 300, now: 1200))
+        XCTAssertTrue(TV.isStandingBy(state: playing, runtimeSeconds: 300, now: 5000))
+        // Display clamps at the runtime; before the end it follows live position.
+        XCTAssertEqual(TV.displayPositionSeconds(state: playing, runtimeSeconds: 300, now: 1100), 200)
+        XCTAssertEqual(TV.displayPositionSeconds(state: playing, runtimeSeconds: 300, now: 1200), 300)
+        XCTAssertEqual(TV.displayPositionSeconds(state: playing, runtimeSeconds: 300, now: 5000), 300)
+        XCTAssertEqual(TV.displayPositionSeconds(state: playing, runtimeSeconds: 0, now: 1100), 200)
+        // Deadline is endTime + 60, and is already expired well past it.
+        XCTAssertEqual(TV.autoOffDeadlineSeconds(state: playing, runtimeSeconds: 300), 1260)
+        XCTAssertLessThan(TV.autoOffDeadlineSeconds(state: playing, runtimeSeconds: 300)!, 2000)
+        XCTAssertEqual(TV.standingByText(itemTitle: "Goldilocks"), "Standing by — Goldilocks finished")
+        XCTAssertEqual(TV.standingByText(itemTitle: nil), "Standing by")
+        XCTAssertEqual(TV.standingByText(itemTitle: ""), "Standing by")
+        // Unknown runtime, paused and off never stand by and have no deadline.
+        XCTAssertFalse(TV.isStandingBy(state: playing, runtimeSeconds: 0, now: 5000))
+        XCTAssertNil(TV.endTimeSeconds(state: playing, runtimeSeconds: 0))
+        XCTAssertNil(TV.autoOffDeadlineSeconds(state: playing, runtimeSeconds: 0))
+        var paused = playing; paused.status = "paused"
+        XCTAssertFalse(TV.isStandingBy(state: paused, runtimeSeconds: 300, now: 5000))
+        XCTAssertEqual(TV.displayPositionSeconds(state: paused, runtimeSeconds: 300, now: 5000), 100)
+        XCTAssertNil(TV.autoOffDeadlineSeconds(state: paused, runtimeSeconds: 300))
+        var off = playing; off.status = "off"
+        XCTAssertFalse(TV.isStandingBy(state: off, runtimeSeconds: 300, now: 5000))
+        XCTAssertNil(TV.autoOffDeadlineSeconds(state: off, runtimeSeconds: 300))
+        // Stamped at/past the runtime ends at stamped_at.
+        var atEnd = playing; atEnd.position_seconds = 300
+        XCTAssertEqual(TV.endTimeSeconds(state: atEnd, runtimeSeconds: 300), 1000)
+        XCTAssertTrue(TV.isStandingBy(state: atEnd, runtimeSeconds: 300, now: 1000))
+    }
+
+    func testStandingByCancelledWhenPositionBackUnderRuntime() {
+        // Seek back / replay: a new state stamped at t=1300 from position 10.
+        let seekedBack = NodeTVState(item_id: "aa", status: "playing", position_seconds: 10, stamped_at: 1300, session_id: "s", updated_at: 1300)
+        XCTAssertFalse(TV.isStandingBy(state: seekedBack, runtimeSeconds: 300, now: 1310))
+        XCTAssertEqual(TV.displayPositionSeconds(state: seekedBack, runtimeSeconds: 300, now: 1310), 20)
+        XCTAssertEqual(TV.endTimeSeconds(state: seekedBack, runtimeSeconds: 300), 1590)
+        // A different item / manual pause also leaves standby.
+        var otherItem = seekedBack; otherItem.item_id = "bb"; otherItem.position_seconds = 0; otherItem.stamped_at = 1300
+        XCTAssertFalse(TV.isStandingBy(state: otherItem, runtimeSeconds: 300, now: 1310))
+    }
+
     func testRemoteHolderAndDriftHelpers() {
         let state = NodeTVState(item_id: "aa", status: "playing", remote_member_pubkey: "mm", remote_device_pubkey: "dd", session_id: "s", updated_at: 5)
         XCTAssertTrue(TV.holdsRemote(state: state, memberHex: "mm", deviceHex: "dd"))
