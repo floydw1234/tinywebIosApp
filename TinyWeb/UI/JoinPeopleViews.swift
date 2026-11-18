@@ -58,7 +58,7 @@ struct EntryCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Scan a code to get started").font(.title3).bold()
-                Text("Scan the code inside your family box to set up your family. To join a family that is already set up, a parent lets you in when you are together.")
+                Text("Scan the code inside your family box to set up your family, or scan the invite a parent shows you to join their family.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let scanMessage = model.scanMessage {
                     Text(scanMessage)
@@ -87,6 +87,10 @@ struct NameCard: View {
                     Text("Set up your family").font(.title3).bold()
                     Text("This phone will look after your family. You can add everyone else next.")
                         .font(.subheadline).foregroundStyle(.secondary)
+                case .invite:
+                    Text("Join your family").font(.title3).bold()
+                    Text("You scanned a parent's invite. Enter your name and this phone will ask that family to let you in.")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 case nil:
                     EmptyView()
                 }
@@ -114,6 +118,7 @@ struct NameCard: View {
     private var nameButtonTitle: String {
         switch model.entryRoute {
         case .setup: return "Set up my family"
+        case .invite: return "Join my family"
         case nil: return "Continue"
         }
     }
@@ -122,17 +127,16 @@ struct NameCard: View {
 struct PendingCard: View {
     @ObservedObject var model: AppModel
 
-    /// An expired request (or one whose join payload is gone) can
-    /// never be approved: Start over replaces Check now as the
-    /// primary action, so the card is never a dead end whose only
-    /// action re-checks a dead request.
+    /// An expired request can never be approved: Start over
+    /// replaces Check now as the primary action, so the card is
+    /// never a dead end whose only action re-checks a dead request.
     private var needsStartOver: Bool { model.isPendingExpired }
 
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Waiting to join").font(.title3).bold()
-                Text("Waiting for a parent nearby to approve you — keep this screen open.")
+                Text("Waiting for a parent to let you in — keep this screen open.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let bluetoothMessage = model.presenceAdvertiser.bluetoothState.joinerMessage {
                     Text(bluetoothMessage)
@@ -143,18 +147,10 @@ struct PendingCard: View {
                         .font(.subheadline).foregroundStyle(.red)
                 }
                 if needsStartOver {
-                    Text("This join request can no longer be used. Start over to make a fresh one, then show the new code to a parent.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                } else if let joinText = model.joinPayloadString {
-                    JoinQRCodeView(text: joinText, size: 240)
-                        .frame(maxWidth: .infinity)
-                    Text("Show this to a parent")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                    Text("A parent scans this with their app to find you, then lets you in while you are together. Keep this open — we will check now and then for you.")
+                    Text("This join request can no longer be used. Start over to make a fresh one.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else {
-                    Text("Ask to join again to refresh your code, then show the new code to a parent.")
+                    Text("The parent who showed you the invite will see you appear on their phone while you are together. Keep this open — we will check now and then for you.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
@@ -193,12 +189,17 @@ struct PendingCard: View {
 
 struct ApproveJoinCard: View {
     @ObservedObject var model: AppModel
-    let onScan: () -> Void
 
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Join requests").font(.title3).bold()
+                Text("Let someone in").font(.title3).bold()
+                Text("Ask the person joining to scan this with their app.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let invitePayload = model.parentInvitePayload {
+                    JoinQRCodeView(text: invitePayload, size: 240)
+                        .frame(maxWidth: .infinity)
+                }
                 Text("When someone nearby wants to join, tap their name here to let them in. Their phone needs to stay on its waiting screen.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let bluetoothMessage = model.presenceScanner.bluetoothState.parentMessage {
@@ -238,19 +239,6 @@ struct ApproveJoinCard: View {
                         .disabled(model.isPresenceApproving)
                     }
                 }
-                Text("or scan their code to find them")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Button {
-                    onScan()
-                } label: {
-                    Label(
-                        model.isCheckingJoin ? "Looking…" : "Scan their code",
-                        systemImage: "qrcode.viewfinder"
-                    )
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(model.isCheckingJoin)
                 if let joiner = model.pendingJoiner {
                     Text("\(joiner.displayName) — \(joiner.deviceLabel)")
                         .font(.headline)
@@ -267,8 +255,14 @@ struct ApproveJoinCard: View {
                 }
             }
         }
-        .onAppear { model.startNearbyPresenceScan() }
-        .onDisappear { model.stopNearbyPresenceScan() }
+        .onAppear {
+            model.startParentInvite()
+            model.startNearbyPresenceScan()
+        }
+        .onDisappear {
+            model.stopParentInvite()
+            model.stopNearbyPresenceScan()
+        }
     }
 }
 
@@ -360,7 +354,6 @@ struct JoinQRCodeView: View {
 /// the cards for letting someone in. GET /users, tap → chat.
 struct PeopleView: View {
     @ObservedObject var model: AppModel
-    @State private var showJoinerScanner = false
 
     var body: some View {
         NavigationStack {
@@ -371,7 +364,7 @@ struct PeopleView: View {
                     ScrollView {
                         VStack(spacing: 16) {
                             EnrollmentStatusCard(model: model)
-                            ApproveJoinCard(model: model, onScan: { showJoinerScanner = true })
+                            ApproveJoinCard(model: model)
                             peopleCard
                         }
                         .padding()
@@ -381,13 +374,6 @@ struct PeopleView: View {
             }
             .navigationTitle("People")
             .task { if model.users.isEmpty { await model.loadUsers() } }
-            .sheet(isPresented: $showJoinerScanner) {
-                CodeScannerSheet(
-                    title: "Scan their code",
-                    onCode: { value in Task { await model.handleScannedJoinerCode(value) } },
-                    onUnavailable: { model.showError($0) }
-                )
-            }
         }
     }
 

@@ -110,7 +110,7 @@ public enum PresenceBluetoothState: Equatable {
         case .permissionDenied:
             return "Bluetooth is off for TinyWeb. Open Settings, tap TinyWeb, and turn on Bluetooth, then come back here."
         case .unsupported:
-            return "This phone cannot use Bluetooth to approve in person. Scan their code instead."
+            return "This phone cannot use Bluetooth to approve in person."
         case .failed(let detail):
             return detail
         case .unknown, .ready:

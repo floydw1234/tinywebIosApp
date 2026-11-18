@@ -14,15 +14,17 @@ public enum EnrollmentError: Error, Equatable {
     case keysNotLoaded
     case noPendingPairing
     case missingDeviceCert
+    case invalidInviteId
 }
 
 // MARK: - Join payload (joiner -> parent, out of band)
 
-/// What the joining phone shows a parent phone so the parent
-/// can find this join request on the family box (the signed
-/// `GET /enroll/pending` lookup). It only identifies the
-/// request: approving always needs the in-person Bluetooth
-/// presence proof (see `EnrollmentManager.approvePendingJoin`).
+/// The joining phone's pending-enrollment record, built from
+/// its meta. It only identifies the request: approving always
+/// needs the in-person Bluetooth presence proof (see
+/// `EnrollmentManager.approvePendingJoin`). It is no longer
+/// shown as a QR code — the parent's invite identifies the
+/// expected joiner instead.
 public struct JoinPayload: Codable, Equatable {
     public var code: String
     public var displayName: String
@@ -51,8 +53,7 @@ public struct JoinPayload: Codable, Equatable {
         case code, displayName, deviceLabel, memberPubkey, devicePubkey, deviceCertHex
     }
 
-    /// The payload as one JSON string, as shown as a QR code and
-    /// copied by the "Copy join info" button.
+    /// The payload as one JSON string.
     public func encodedString() throws -> String {
         let data = try JSONEncoder().encode(self)
         guard let text = String(data: data, encoding: .utf8) else {
@@ -143,8 +144,10 @@ public enum ApproveJoinError: Error, Equatable {
 }
 
 /// Who is asking to join, as the signed `GET /enroll/pending`
-/// lookup returns them for a still-pending code. Everything a
-/// parent needs to check the person and sign the approval.
+/// lookup returns them for a still-pending enrollment. Everything
+/// a parent needs to check the person and sign the approval.
+/// `inviteId` is present when they began with this parent's
+/// invite; it only identifies the request.
 public struct PendingJoiner: Equatable {
     public var code: String
     public var displayName: String
@@ -153,6 +156,7 @@ public struct PendingJoiner: Equatable {
     public var devicePubkey: String // hex, 32 bytes
     public var certHash: String // hex, 32 bytes
     public var expiresAt: UInt64?
+    public var inviteId: String?
 
     public init(
         code: String,
@@ -161,7 +165,8 @@ public struct PendingJoiner: Equatable {
         memberPubkey: String,
         devicePubkey: String,
         certHash: String,
-        expiresAt: UInt64? = nil
+        expiresAt: UInt64? = nil,
+        inviteId: String? = nil
     ) {
         self.code = code
         self.displayName = displayName
@@ -170,6 +175,7 @@ public struct PendingJoiner: Equatable {
         self.devicePubkey = devicePubkey
         self.certHash = certHash
         self.expiresAt = expiresAt
+        self.inviteId = inviteId
     }
 }
 
@@ -374,38 +380,55 @@ public final class EnrollmentManager {
 
     /// POST /enroll/begin with the member-signed device cert
     /// (`beginEnrollment`). On success the meta moves to `pending`
-    /// with the pairing code to show an approver. Re-beginning is
-    /// also the retry path after an expiry.
+    /// with the pairing code the polling already uses. When the
+    /// joiner scanned a parent's invite, `inviteId` rides along
+    /// so the parent can key its pending list on it; the plain
+    /// path omits it. Re-beginning is also the retry path after
+    /// an expiry.
     @discardableResult
-    public func begin() async throws -> EnrollBeginResult {
+    public func begin(inviteId: String? = nil) async throws -> EnrollBeginResult {
         guard let meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
         _ = try identity() // fail loudly if the seeds are gone
+        let normalizedInvite: String?
+        if let inviteId {
+            let trimmed = inviteId.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard EntryCode.isWellFormedInviteId(trimmed) else {
+                throw EnrollmentError.invalidInviteId
+            }
+            normalizedInvite = trimmed
+        } else {
+            normalizedInvite = nil
+        }
         let cert = try buildDeviceCertificate()
         let certHex = cert.encoded().twHex
         let result = try await client.enrollBegin(
             memberPubkeyHex: meta.memberPubkey,
             devicePubkeyHex: meta.devicePubkey,
             displayName: meta.displayName,
-            deviceCertHex: certHex
+            deviceCertHex: certHex,
+            inviteId: normalizedInvite
         )
         var updated = meta
         updated.phase = .pending
         updated.code = result.code
         updated.expiresAt = result.expires_at
         updated.deviceCertHex = certHex
+        updated.inviteId = normalizedInvite
         try store.saveMeta(updated)
         return result
     }
 
-    /// The live pairing code to display, while pending.
+    /// The live pairing code the enrollment polling uses, while
+    /// pending. Internal identification only — it is not shown.
     public func pendingCode() throws -> String? {
         try store.loadMeta()?.code
     }
 
-    /// The join payload this (joining) phone shows a parent, built
-    /// from the pending meta. Throws `missingDeviceCert` when the
-    /// pending pairing predates certificate retention — a rebuilt
-    /// certificate would not match what the node holds.
+    /// The join payload built from the pending meta. Throws
+    /// `missingDeviceCert` when the pending pairing predates
+    /// certificate retention — a rebuilt certificate would not
+    /// match what the node holds.
     public func joinPayload() throws -> JoinPayload {
         guard let meta = try store.loadMeta(), let code = meta.code else {
             throw EnrollmentError.noPendingPairing
@@ -423,6 +446,41 @@ public final class EnrollmentManager {
         )
     }
 
+    private func approverIdentity() throws -> TinyWebIdentity {
+        do {
+            return try identity()
+        } catch is EnrollmentError {
+            throw ApproveJoinError.notEnrolled
+        }
+    }
+
+    private func pendingJoiner(
+        from result: EnrollPendingResult, fallbackCode: String
+    ) throws -> PendingJoiner {
+        guard let name = result.display_name, !name.isEmpty,
+              let label = result.device_label, !label.isEmpty,
+              let member = result.member_pubkey,
+              let device = result.device_pubkey,
+              let certHash = result.cert_hash,
+              (try? TinyWebHex.decode(member))?.count == 32,
+              (try? TinyWebHex.decode(device))?.count == 32,
+              (try? TinyWebHex.decode(certHash))?.count == 32 else {
+            throw TinyWebClientError.decoding(
+                "The family box sent an incomplete join request. Ask them to try again.")
+        }
+        let code = (result.code?.isEmpty == false ? result.code! : fallbackCode)
+        return PendingJoiner(
+            code: code,
+            displayName: name,
+            deviceLabel: label,
+            memberPubkey: member,
+            devicePubkey: device,
+            certHash: certHash,
+            expiresAt: result.expires_at,
+            inviteId: result.invite_id
+        )
+    }
+
     /// Looks up who is asking to join by pairing code, WITHOUT
     /// approving: a signed `GET /enroll/pending` as this enrolled
     /// parent. Wrong, expired and already-used codes throw plain
@@ -434,35 +492,11 @@ public final class EnrollmentManager {
             throw ApproveJoinError.codeUnknownOrExpired(
                 "Enter the code shown on their phone, then look them up.")
         }
-        let approver: TinyWebIdentity
-        do {
-            approver = try identity()
-        } catch is EnrollmentError {
-            throw ApproveJoinError.notEnrolled
-        }
+        let approver = try approverIdentity()
         let result = try await client.withIdentity(approver).enrollPending(code: code)
         switch result.status {
         case "pending":
-            guard let name = result.display_name, !name.isEmpty,
-                  let label = result.device_label, !label.isEmpty,
-                  let member = result.member_pubkey,
-                  let device = result.device_pubkey,
-                  let certHash = result.cert_hash,
-                  (try? TinyWebHex.decode(member))?.count == 32,
-                  (try? TinyWebHex.decode(device))?.count == 32,
-                  (try? TinyWebHex.decode(certHash))?.count == 32 else {
-                throw TinyWebClientError.decoding(
-                    "The family box sent an incomplete join request. Ask them to try again.")
-            }
-            return PendingJoiner(
-                code: code,
-                displayName: name,
-                deviceLabel: label,
-                memberPubkey: member,
-                devicePubkey: device,
-                certHash: certHash,
-                expiresAt: result.expires_at
-            )
+            return try pendingJoiner(from: result, fallbackCode: code)
         case "approved":
             throw ApproveJoinError.codeAlreadyUsed
         case "expired":
@@ -475,6 +509,46 @@ public final class EnrollmentManager {
             throw ApproveJoinError.codeUnknownOrExpired(
                 "We could not find that join request. Ask them to try again.")
         }
+    }
+
+    /// Every still-pending enrollment whose `invite_id` equals
+    /// `inviteId`, as this enrolled parent. This is how the
+    /// parent finds the person who scanned its invite — no code
+    /// is scanned back. Entries without a code cannot be matched
+    /// to a Bluetooth sighting and are skipped.
+    public func lookupPendingJoins(inviteId rawInviteId: String) async throws -> [PendingJoiner] {
+        let inviteId = rawInviteId.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard EntryCode.isWellFormedInviteId(inviteId) else {
+            throw EnrollmentError.invalidInviteId
+        }
+        let approver = try approverIdentity()
+        let signed = client.withIdentity(approver)
+        var results: [EnrollPendingResult]
+        do {
+            results = try await signed.enrollPending(inviteId: inviteId)
+        } catch let error as TinyWebClientError {
+            // A box that only serves the list shape answers the
+            // invite query with a refusal; fall back to listing
+            // and filtering here. Other refusals surface.
+            guard error.status != nil else { throw error }
+            results = try await signed.enrollPendingList()
+        }
+        if results.isEmpty {
+            // The box may ignore the invite filter and only
+            // serve the full list; filtering below still keys
+            // strictly on the shown invite.
+            if let listed = try? await signed.enrollPendingList(), !listed.isEmpty {
+                results = listed
+            }
+        }
+        var joiners: [PendingJoiner] = []
+        for result in results where result.status == "pending"
+            && result.invite_id?.lowercased() == inviteId {
+            guard let code = result.code, !code.isEmpty else { continue }
+            joiners.append(try pendingJoiner(from: result, fallbackCode: code))
+        }
+        return joiners
     }
 
     /// Mints the Bluetooth presence challenge for a pending
@@ -584,6 +658,7 @@ public final class EnrollmentManager {
             updated.phase = .enrolled
             updated.code = nil
             updated.expiresAt = nil
+            updated.inviteId = nil
             updated.enrolledAt = nowProvider()
             try store.saveMeta(updated)
             return .approved
@@ -603,6 +678,7 @@ public final class EnrollmentManager {
         updated.phase = .keys
         updated.code = nil
         updated.expiresAt = nil
+        updated.inviteId = nil
         try store.saveMeta(updated)
     }
 

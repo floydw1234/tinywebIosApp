@@ -1,13 +1,16 @@
 import Foundation
 
 /// Where a scanned entry code leads: setting up a new family on
-/// a fresh family box. The node URL travels with the code so
+/// a fresh family box, or joining an existing family via a
+/// parent's invite. The node URL travels with the code so
 /// the phone talks to the family box that issued it, not to
-/// whatever node the build happened to point at. Joining an
-/// existing family has no scanned entry code: it happens in
-/// person, with a Bluetooth presence proof (see `Presence`).
+/// whatever node the build happened to point at. Joining still
+/// needs the in-person Bluetooth presence proof (see
+/// `Presence`); the invite only identifies which pending
+/// enrollment the parent expects.
 public enum EntryRoute: Equatable {
     case setup(nodeURL: URL)
+    case invite(nodeURL: URL, inviteId: String)
 }
 
 /// Plain failures for a scanned code that is not one of ours.
@@ -18,6 +21,8 @@ public enum EntryCodeError: Error, Equatable {
     case notOurCode
     case missingNode
     case badNode
+    case missingInvite
+    case badInvite
 
     /// Short, warm wording for the person holding the phone.
     public var plainMessage: String {
@@ -26,21 +31,55 @@ public enum EntryCodeError: Error, Equatable {
             return "That code is not for this app. Try scanning the code again."
         case .missingNode, .badNode:
             return "That code does not say where your family box is. Ask for a fresh code and try again."
+        case .missingInvite, .badInvite:
+            return "That invite code is not complete. Ask the parent to show a fresh invite and try again."
         }
     }
 }
 
 /// Builds and reads the `tinyweb://v1/...` strings shown as QR
-/// codes. The only entry code is setup:
-/// `tinyweb://v1/setup?node=<base-url>`. The node value is a
-/// full base URL (it may itself contain a path such as `/api`),
-/// so it always rides URL-encoded.
+/// codes. Entry codes are setup:
+/// `tinyweb://v1/setup?node=<base-url>` and invite:
+/// `tinyweb://v1/invite?node=<base-url>&inv=<invite-id-hex>`.
+/// The node value is a full base URL (it may itself contain a
+/// path such as `/api`), so it always rides URL-encoded. An
+/// invite id is 16 random bytes as 32 lowercase hex chars; it
+/// only identifies a pending enrollment — approving always
+/// needs the in-person Bluetooth presence proof.
 public enum EntryCode {
     public static let scheme = "tinyweb"
     public static let versionHost = "v1"
+    public static let inviteIdByteCount = 16
+    public static let inviteIdHexCount = 32
 
     public static func setupString(nodeBase: String) -> String {
         "\(scheme)://\(versionHost)/setup?node=\(encoded(nodeBase))"
+    }
+
+    public static func inviteString(nodeBase: String, inviteId: String) -> String {
+        "\(scheme)://\(versionHost)/invite?node=\(encoded(nodeBase))&inv=\(encoded(inviteId))"
+    }
+
+    public static func inviteString(nodeURL: URL, inviteId: String) -> String {
+        inviteString(nodeBase: nodeURL.absoluteString, inviteId: inviteId)
+    }
+
+    /// A fresh invite id: 16 random bytes, lowercase hex.
+    public static func makeInviteId() -> String {
+        var bytes = [UInt8](repeating: 0, count: inviteIdByteCount)
+        for index in bytes.indices {
+            bytes[index] = UInt8.random(in: UInt8.min...UInt8.max)
+        }
+        return Data(bytes).twHex
+    }
+
+    /// True for a well-formed invite id (32 lowercase hex chars).
+    public static func isWellFormedInviteId(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == inviteIdHexCount else { return false }
+        return trimmed.allSatisfy { char in
+            ("0"..."9").contains(char) || ("a"..."f").contains(char)
+        }
     }
 
     /// Strict query encoding: everything but letters, digits and
@@ -62,22 +101,37 @@ public enum EntryCode {
               components.host?.lowercased() == versionHost else {
             throw EntryCodeError.notOurCode
         }
-        guard components.path == "/setup" else { throw EntryCodeError.notOurCode }
-
         let items = components.queryItems ?? []
         func value(_ name: String) -> String? {
             items.first { $0.name == name }?.value?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard let nodeText = value("node"), !nodeText.isEmpty else {
-            throw EntryCodeError.missingNode
+        func nodeURL() throws -> URL {
+            guard let nodeText = value("node"), !nodeText.isEmpty else {
+                throw EntryCodeError.missingNode
+            }
+            guard let url = URL(string: nodeText),
+                  let nodeScheme = url.scheme?.lowercased(),
+                  nodeScheme == "http" || nodeScheme == "https",
+                  let host = url.host, !host.isEmpty else {
+                throw EntryCodeError.badNode
+            }
+            return url
         }
-        guard let nodeURL = URL(string: nodeText),
-              let nodeScheme = nodeURL.scheme?.lowercased(),
-              nodeScheme == "http" || nodeScheme == "https",
-              let host = nodeURL.host, !host.isEmpty else {
-            throw EntryCodeError.badNode
+        switch components.path {
+        case "/setup":
+            return .setup(nodeURL: try nodeURL())
+        case "/invite":
+            let url = try nodeURL()
+            guard let inviteId = value("inv"), !inviteId.isEmpty else {
+                throw EntryCodeError.missingInvite
+            }
+            guard isWellFormedInviteId(inviteId) else {
+                throw EntryCodeError.badInvite
+            }
+            return .invite(nodeURL: url, inviteId: inviteId)
+        default:
+            throw EntryCodeError.notOurCode
         }
-        return .setup(nodeURL: nodeURL)
     }
 }

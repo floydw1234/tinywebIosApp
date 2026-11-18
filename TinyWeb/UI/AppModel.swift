@@ -106,6 +106,12 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var pendingJoiner: PendingJoiner?
     @Published public private(set) var joinApprovalStatus: String?
     @Published public private(set) var isCheckingJoin: Bool = false
+    /// Invite this parent is showing (Front Door): a fresh id
+    /// generated when the card opens, discarded when it closes.
+    /// The QR payload built from it encodes this family's box.
+    @Published public private(set) var parentInviteId: String?
+    @Published public private(set) var parentInvitePayload: String?
+    private var parentInviteTask: Task<Void, Never>?
 
     // Bluetooth presence-proof joining
     /// Joiner side: advertises this phone while it waits.
@@ -457,7 +463,7 @@ public final class AppModel: ObservableObject {
         } else if let joinError = error as? ApproveJoinError {
             errorMessage = Self.joinApprovalMessage(joinError)
         } else if let enrollmentError = error as? EnrollmentError, enrollmentError == .missingDeviceCert {
-            errorMessage = "Ask to join again to refresh your code, then show the new code to a parent."
+            errorMessage = "Ask to join again to try again."
         } else if let groupError = error as? GroupSessionError, case .sessionRetired = groupError {
             errorMessage = "group keys rotated — press Send again"
         } else if let exchangeError = error as? PresenceExchangeError {
@@ -594,6 +600,8 @@ public final class AppModel: ObservableObject {
         knownPendingJoiners = []
         isCheckingJoin = false
         isPresenceApproving = false
+        parentInviteTask?.cancel(); parentInviteTask = nil
+        parentInviteId = nil; parentInvitePayload = nil
         familyConfig = .unrestricted; configWarning = nil
         setupStatus = nil
         entryRoute = nil; scanMessage = nil; settingsScanMessage = nil
@@ -776,16 +784,15 @@ public final class AppModel: ObservableObject {
         )
     }
 
-    /// The one action on the name step: sets up a new family,
-    /// following the scanned setup code. Only a name is asked;
-    /// this phone's label comes from the phone itself. The flow
-    /// runs on a throwaway store with the new family's own fresh
-    /// keys, so a failure (a 409) stores nothing and leaves
-    /// every existing family untouched. On success the new
-    /// record is added and switched to, landing in its House —
-    /// in Settings when the phone already holds a family, never
-    /// leaving that context. Joining an existing family is
-    /// not a scanned-entry flow: it happens in person.
+    /// The one action on the name step: sets up a new family
+    /// (setup code) or begins joining an existing one (parent
+    /// invite). Only a name is asked; this phone's label comes
+    /// from the phone itself. The flow runs on a throwaway store
+    /// with the new family's own fresh keys, so a failure stores
+    /// nothing and leaves every existing family untouched. On
+    /// success the new record is added and switched to — enrolled
+    /// for setup, pending (waiting for the parent's in-person
+    /// approval) for an invite.
     public func submitScannedEntry() async {
         guard let route = entryRoute else { return }
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -809,10 +816,27 @@ public final class AppModel: ObservableObject {
             } catch {
                 surface(error)
             }
+        case .invite(let nodeURL, let inviteId):
+            let tempStore = InMemoryEnrollmentStore()
+            let tempManager = enrollmentManager.managerForFamily(
+                store: tempStore, nodeURL: nodeURL)
+            do {
+                _ = try tempManager.createIdentity(
+                    displayName: name, deviceLabel: label
+                )
+                _ = try await tempManager.begin(inviteId: inviteId)
+                let record = try newFamilyRecord(
+                    nodeURL: nodeURL, tempStore: tempStore)
+                try familyStore.addFamily(record, makeActive: false)
+                entryRoute = nil
+                await switchFamily(id: record.id)
+            } catch {
+                surface(error)
+            }
         }
     }
 
-    public func createIdentityAndBegin() async {
+    public func createIdentityAndBegin(inviteId: String? = nil) async {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
@@ -821,7 +845,7 @@ public final class AppModel: ObservableObject {
             _ = try enrollmentManager.createIdentity(
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
             )
-            _ = try await enrollmentManager.begin()
+            _ = try await enrollmentManager.begin(inviteId: inviteId)
             meta = try enrollmentManager.meta()
             syncActiveRecordFromManager()
             statusText = "Waiting for approval…"
@@ -858,15 +882,15 @@ public final class AppModel: ObservableObject {
     }
 
     /// True when the pending join request can no longer be
-    /// approved: its pairing-code expiry has passed, or the join
-    /// payload this phone should show a parent is gone. The
+    /// approved: its pairing-code expiry has passed, or the
+    /// internal pairing code the polling uses is gone. The
     /// waiting screen turns its primary action into Start over
     /// in this state, so an expired request — including one
     /// restored on relaunch, before any re-check runs — never
     /// leaves Check now as the only action.
     public var isPendingExpired: Bool {
         guard isPending else { return false }
-        if joinPayloadString == nil { return true }
+        guard let code = meta?.code, !code.isEmpty else { return true }
         guard let expiresAt = meta?.expiresAt else { return false }
         return expiresAt <= UInt64(Date().timeIntervalSince1970)
     }
@@ -905,47 +929,61 @@ public final class AppModel: ObservableObject {
 
     // MARK: Parent-side join approval
 
-    /// The join info this phone shows a parent while waiting to
-    /// be approved, or nil when there is nothing to show yet.
-    public var joinPayloadString: String? {
-        (try? enrollmentManager.joinPayload().encodedString()) ?? nil
+    /// Generates a fresh invite for the Front Door card and
+    /// starts watching for the person who scans it. The payload
+    /// encodes this family's node base URL. A fresh invite
+    /// replaces any previous one and its remembered joiners.
+    public func startParentInvite() {
+        parentInviteTask?.cancel()
+        let inviteId = EntryCode.makeInviteId()
+        parentInviteId = inviteId
+        parentInvitePayload = EntryCode.inviteString(
+            nodeBase: configuration.baseURL.absoluteString, inviteId: inviteId)
+        knownPendingJoiners = []
+        pendingJoiner = nil
+        parentInviteTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshParentInvitePending()
+                do {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                } catch { return }
+            }
+        }
     }
 
-    /// Looks up one pairing code — the code read from the QR code
-    /// on the joining phone, never typed by hand.
-    public func lookupJoinRequest(code rawCode: String) async {
-        joinApprovalStatus = nil
+    /// Discards the shown invite (the card went away): the id,
+    /// its payload and the joiners keyed to it are forgotten.
+    public func stopParentInvite() {
+        parentInviteTask?.cancel()
+        parentInviteTask = nil
+        parentInviteId = nil
+        parentInvitePayload = nil
+        knownPendingJoiners = []
         pendingJoiner = nil
+    }
+
+    /// One refresh of the pending list for the shown invite:
+    /// remembers every entry whose `invite_id` equals it, so
+    /// Bluetooth sightings can be matched as before. Polling
+    /// failures are silent here — approving surfaces its own
+    /// errors, and a failed refresh simply tries again.
+    public func refreshParentInvitePending() async {
+        guard let inviteId = parentInviteId else { return }
         isCheckingJoin = true; defer { isCheckingJoin = false }
         do {
-            let found = try await enrollmentManager.lookupPendingJoin(code: rawCode)
-            pendingJoiner = found
-            rememberPendingJoiner(found)
-        } catch { surface(error) }
+            let found = try await enrollmentManager.lookupPendingJoins(inviteId: inviteId)
+            for joiner in found { rememberPendingJoiner(joiner) }
+            pendingJoiner = found.first ?? pendingJoiner
+        } catch {
+            // Keep watching: the next poll retries.
+        }
     }
 
-    /// Remembers one looked-up pending enrollment so Bluetooth
-    /// sightings can be matched to it by service-data.
+    /// Remembers one pending enrollment so Bluetooth sightings
+    /// can be matched to it by service-data.
     public func rememberPendingJoiner(_ pending: PendingJoiner) {
         knownPendingJoiners.removeAll { $0.code == pending.code }
         knownPendingJoiners.append(pending)
-    }
-
-    /// Handles the QR code on a joining phone: reads who they are
-    /// from it and looks them up with the family box, so their
-    /// Bluetooth sighting can be matched for an in-person
-    /// approval. Scanning only identifies them — nothing is
-    /// approved until the presence proof completes. A code that
-    /// cannot be read is a short message, never a crash.
-    public func handleScannedJoinerCode(_ raw: String) async {
-        let scanned: JoinPayload
-        do {
-            scanned = try JoinPayload.decoded(from: raw)
-        } catch {
-            errorMessage = "That code could not be read. Ask them to show it again and hold it steady."
-            return
-        }
-        await lookupJoinRequest(code: scanned.code)
     }
 
     // MARK: Bluetooth presence-proof joining
@@ -955,7 +993,10 @@ public final class AppModel: ObservableObject {
     public var nearbyJoiners: [NearbyJoiner] {
         let matched: [NearbyJoiner] = presenceScanner.discoveries.compactMap { discovery -> NearbyJoiner? in
             guard let pending = knownPendingJoiners.first(where: { candidate in
-                Presence.serviceData(forPairingCode: candidate.code) == discovery.serviceData
+                if let parentInviteId, candidate.inviteId != parentInviteId {
+                    return false
+                }
+                return Presence.serviceData(forPairingCode: candidate.code) == discovery.serviceData
             }) else { return nil }
             return NearbyJoiner(
                 pending: pending,
@@ -1075,6 +1116,7 @@ public final class AppModel: ObservableObject {
         cancelPolling()
         stopJoinerPresence()
         stopNearbyPresenceScan()
+        stopParentInvite()
         knownPendingJoiners = []
         do {
             if let activeId = familyStore.activeFamilyId {

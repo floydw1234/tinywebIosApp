@@ -360,8 +360,12 @@ public struct EnrollStatusResult: Codable, Equatable {
 
 /// Signed approver lookup reply from `GET /enroll/pending`.
 /// Joiner details are present only when `status == "pending"`.
+/// `invite_id` is present when the joiner began with a parent's
+/// invite; `code` names the entry in list replies.
 public struct EnrollPendingResult: Codable, Equatable {
     public var status: String // pending | approved | expired | unknown
+    public var code: String?
+    public var invite_id: String?
     public var display_name: String?
     public var device_label: String?
     public var member_pubkey: String?
@@ -371,6 +375,8 @@ public struct EnrollPendingResult: Codable, Equatable {
 
     public init(
         status: String,
+        code: String? = nil,
+        invite_id: String? = nil,
         display_name: String? = nil,
         device_label: String? = nil,
         member_pubkey: String? = nil,
@@ -379,12 +385,48 @@ public struct EnrollPendingResult: Codable, Equatable {
         expires_at: UInt64? = nil
     ) {
         self.status = status
+        self.code = code
+        self.invite_id = invite_id
         self.display_name = display_name
         self.device_label = device_label
         self.member_pubkey = member_pubkey
         self.device_pubkey = device_pubkey
         self.cert_hash = cert_hash
         self.expires_at = expires_at
+    }
+}
+
+/// List reply from `GET /enroll/pending` (signed): every entry
+/// still pending. Accepts `pending` or `entries` wrappers and a
+/// bare array, so the filter by invite id works whichever shape
+/// the box sends.
+public struct EnrollPendingListResult: Decodable, Equatable {
+    public var entries: [EnrollPendingResult]
+
+    public init(entries: [EnrollPendingResult]) {
+        self.entries = entries
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pending, entries
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let bare = try? [EnrollPendingResult](from: decoder) {
+            entries = bare
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let pending = try container.decodeIfPresent([EnrollPendingResult].self, forKey: .pending) {
+            entries = pending
+        } else if let listed = try container.decodeIfPresent([EnrollPendingResult].self, forKey: .entries) {
+            entries = listed
+        } else if let single = try? EnrollPendingResult(from: decoder),
+                  single.status == "pending" {
+            entries = [single]
+        } else {
+            entries = []
+        }
     }
 }
 
@@ -763,14 +805,19 @@ public extension TinyWebClient {
         memberPubkeyHex: String,
         devicePubkeyHex: String,
         displayName: String,
-        deviceCertHex: String
+        deviceCertHex: String,
+        inviteId: String? = nil
     ) async throws -> EnrollBeginResult {
-        let body = try jsonBody([
+        var fields: [String: Any] = [
             "member_pubkey": memberPubkeyHex,
             "device_pubkey": devicePubkeyHex,
             "display_name": displayName,
             "device_cert": deviceCertHex,
-        ])
+        ]
+        if let inviteId, !inviteId.isEmpty {
+            fields["invite_id"] = inviteId
+        }
+        let body = try jsonBody(fields)
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/begin",
             body: body, contentType: "application/json", signed: false
@@ -864,6 +911,26 @@ public extension TinyWebClient {
         return try await performJSON(makeRequest(
             method: "GET", nodePath: "/enroll/pending", query: "code=\(encoded)", signed: true
         ))
+    }
+
+    /// GET /enroll/pending (signed; enrolled members only).
+    /// Lists every still-pending enrollment; entries carry
+    /// `invite_id` when the joiner began with an invite.
+    func enrollPendingList() async throws -> [EnrollPendingResult] {
+        let reply: EnrollPendingListResult = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/enroll/pending", signed: true
+        ))
+        return reply.entries
+    }
+
+    /// GET /enroll/pending?invite_id= (signed; enrolled members
+    /// only). The pending entries for one parent invite.
+    func enrollPending(inviteId: String) async throws -> [EnrollPendingResult] {
+        let encoded = inviteId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? inviteId
+        let reply: EnrollPendingListResult = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/enroll/pending", query: "invite_id=\(encoded)", signed: true
+        ))
+        return reply.entries
     }
 
     /// GET /enroll/status?code= (unsigned).

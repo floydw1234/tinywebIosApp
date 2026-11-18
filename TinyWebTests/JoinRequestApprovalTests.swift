@@ -2,9 +2,11 @@ import XCTest
 @testable import TinyWeb
 
 /// Parent-side join flow: signed `GET /enroll/pending` lookup
-/// plus the AppModel (view-model) flow around it. The lookup
-/// only identifies a joiner; approving needs the Bluetooth
-/// presence proof and is covered in `PresenceBluetoothTests`.
+/// by pairing code (the manager seam the invite-keyed lookup is
+/// built on). The lookup only identifies a joiner; approving
+/// needs the Bluetooth presence proof and is covered in
+/// `PresenceBluetoothTests`. The invite-keyed AppModel flow is
+/// covered in `InviteJoinFlowTests`.
 /// No network, no Keychain — same style as `SetupTests`.
 final class JoinRequestApprovalTests: XCTestCase {
 
@@ -241,38 +243,4 @@ final class JoinRequestApprovalTests: XCTestCase {
             signature: signature, message: digest, publicKey: parent.member.publicKey))
     }
 
-    // MARK: AppModel (view model)
-
-    @MainActor
-    func testModelLookupShowsJoinerAndRemembersThemForPresence() async throws {
-        let store = InMemoryEnrollmentStore()
-        _ = try makeParent(store: store)
-        let joiner = try makeJoiner()
-        let client = stubClient { _ in (200, self.pendingBody(joiner: joiner, code: "abc123")) }
-        let model = makeModel(store: store, client: client)
-
-        await model.lookupJoinRequest(code: "abc123")
-
-        XCTAssertNil(model.errorMessage)
-        XCTAssertEqual(model.pendingJoiner?.displayName, "Alex")
-        XCTAssertEqual(model.pendingJoiner?.deviceLabel, "Kid iPhone")
-        // The lookup only identifies: remembered for the
-        // Bluetooth match, with no approval sent.
-        XCTAssertEqual(model.knownPendingJoiners.map(\.code), ["abc123"])
-        XCTAssertNil(model.joinApprovalStatus)
-    }
-
-    @MainActor
-    func testModelWrongCodeNeverFailsSilently() async throws {
-        let store = InMemoryEnrollmentStore()
-        _ = try makeParent(store: store)
-        // Wrong code: lookup surfaces a plain reason, nobody shown.
-        let unknown = stubClient { _ in (200, Data(#"{"status":"unknown"}"#.utf8)) }
-        let model = makeModel(store: store, client: unknown)
-        await model.lookupJoinRequest(code: "wrong")
-        XCTAssertNil(model.pendingJoiner)
-        XCTAssertTrue(model.knownPendingJoiners.isEmpty)
-        XCTAssertEqual(model.errorMessage,
-                       "We could not find that join request. Check the code and try again — it may have expired.")
-    }
 }

@@ -420,7 +420,6 @@ struct KitchenView: View {
 struct FrontDoorView: View {
     @ObservedObject var model: AppModel
     @State private var showEntryScanner = false
-    @State private var showJoinerScanner = false
 
     var body: some View {
         ZStack {
@@ -433,7 +432,7 @@ struct FrontDoorView: View {
                     if model.entryRoute != nil {
                         NameCard(model: model)
                     }
-                    ApproveJoinCard(model: model, onScan: { showJoinerScanner = true })
+                    ApproveJoinCard(model: model)
                     if model.isPending {
                         PendingCard(model: model)
                     }
@@ -447,13 +446,6 @@ struct FrontDoorView: View {
             CodeScannerSheet(
                 title: "Scan a code",
                 onCode: { model.handleSettingsScannedCode($0) },
-                onUnavailable: { model.showError($0) }
-            )
-        }
-        .sheet(isPresented: $showJoinerScanner) {
-            CodeScannerSheet(
-                title: "Scan their code",
-                onCode: { value in Task { await model.handleScannedJoinerCode(value) } },
                 onUnavailable: { model.showError($0) }
             )
         }

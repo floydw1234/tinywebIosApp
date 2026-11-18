@@ -3,11 +3,13 @@ import XCTest
 
 /// The joiner's waiting screen must never be a dead end: while a
 /// join request is live it offers Cancel, and once the request has
-/// expired (or its join payload is gone) its primary action is
-/// Start over. Both run `AppModel.abandonPendingJoin()`, which
-/// clears the pending enrollment and returns to the entry (scan)
-/// screen — including after relaunch into a restored pending state.
-/// No network, no Keychain — same style as `SetupTests`.
+/// expired its primary action is Start over. Both run
+/// `AppModel.abandonPendingJoin()`, which clears the pending
+/// enrollment and returns to the entry (scan) screen — including
+/// after relaunch into a restored pending state. The waiting
+/// screen shows no QR code: the parent already knows who to
+/// expect from its invite. No network, no Keychain — same style
+/// as `SetupTests`.
 final class JoinWaitingEscapeTests: XCTestCase {
 
     override func setUp() {
@@ -121,10 +123,12 @@ final class JoinWaitingEscapeTests: XCTestCase {
     }
 
     @MainActor
-    func testPendingWithGonePayloadExposesStartOver() async throws {
+    func testPendingWithGoneCertDoesNotExposeStartOver() async throws {
         let store = InMemoryEnrollmentStore()
-        // Far-future expiry, but the retained device certificate is
-        // gone, so there is no join payload to show a parent.
+        // Far-future expiry and the retained device certificate is
+        // gone. Nothing is shown to a parent any more, so this no
+        // longer makes the request unusable — Cancel is the escape
+        // while it is live.
         try saveRestoredPending(
             store: store, expiresAt: 4_102_444_800, deviceCertHex: nil)
         let model = makeModel(store: store, client: stubJoinNode(expiresAt: 4_102_444_800))
@@ -132,8 +136,9 @@ final class JoinWaitingEscapeTests: XCTestCase {
         await model.bootstrap()
 
         XCTAssertTrue(model.isPending)
-        XCTAssertNil(model.joinPayloadString)
-        XCTAssertTrue(model.isPendingExpired)
+        XCTAssertEqual(model.pairingCode, "pair42")
+        XCTAssertFalse(model.isPendingExpired)
+        model.abandonPendingJoin()
     }
 
     @MainActor
@@ -146,7 +151,7 @@ final class JoinWaitingEscapeTests: XCTestCase {
         await model.createIdentityAndBegin()
 
         XCTAssertTrue(model.isPending)
-        XCTAssertNotNil(model.joinPayloadString)
+        XCTAssertEqual(model.pairingCode, "pair42")
         XCTAssertFalse(model.isPendingExpired)
         XCTAssertEqual(model.shellRoute, .pendingGate)
         model.abandonPendingJoin()

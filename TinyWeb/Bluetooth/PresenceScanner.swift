@@ -50,7 +50,7 @@ public enum PresenceExchangeError: Error, Equatable {
         case .permissionDenied:
             return "Bluetooth is off for TinyWeb. Open Settings, tap TinyWeb, and turn on Bluetooth, then try again."
         case .unsupported:
-            return "This phone cannot use Bluetooth to approve in person. Scan their code instead."
+            return "This phone cannot use Bluetooth to approve in person."
         case .notFoundNearby:
             return "We could not find them nearby anymore. Ask them to keep their waiting screen open and try again."
         case .disconnected, .missingCharacteristics, .writeFailed:
