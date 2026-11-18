@@ -209,7 +209,12 @@ struct ApproveJoinCard: View {
                 if model.nearbyJoiners.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView()
-                        Text("Looking for people nearby…")
+                        // Unverified sightings are only "nearby":
+                        // no name is claimed until identity is
+                        // read over GATT and matched.
+                        Text(model.nearbyCandidateCount > 0
+                            ? "Nearby — checking who this is…"
+                            : "Looking for people nearby…")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 } else {

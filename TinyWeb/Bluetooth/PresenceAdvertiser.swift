@@ -3,11 +3,13 @@ import Foundation
 
 /// Joiner side of Bluetooth presence-proof joining: while the
 /// waiting screen is open this phone advertises the presence
-/// service (service-data matching its pending enrollment),
-/// serves its display name, answers a parent's CHALLENGE write
-/// with a signature from the device key, and provides that
-/// signature on the RESPONSE characteristic. Advertising stops
-/// when the screen goes away or approval lands.
+/// service UUID only (iOS peripherals cannot advertise service
+/// data), serves its identity (enrollment token + display name)
+/// on the IDENTITY characteristic for a parent to read after
+/// connecting, answers a parent's CHALLENGE write with a
+/// signature from the device key, and provides that signature
+/// on the RESPONSE characteristic. Advertising stops when the
+/// screen goes away or approval lands.
 public final class PresenceAdvertiser: NSObject, ObservableObject {
     @Published public private(set) var bluetoothState: PresenceBluetoothState = .unknown
     @Published public private(set) var isAdvertising = false
@@ -18,7 +20,7 @@ public final class PresenceAdvertiser: NSObject, ObservableObject {
     private var responseCharacteristic: CBMutableCharacteristic?
     private var currentSignature: Data?
     private var displayName = ""
-    private var serviceData = Data()
+    private var identityToken = Data()
     private var signer: ((Data, Data) throws -> Data)?
     private var wantsAdvertising = false
 
@@ -32,11 +34,11 @@ public final class PresenceAdvertiser: NSObject, ObservableObject {
     ///   transcript (see `EnrollmentManager.signPresenceProof`).
     public func start(
         displayName: String,
-        serviceData: Data,
+        identityToken: Data,
         signer: @escaping (Data, Data) throws -> Data
     ) {
         self.displayName = displayName
-        self.serviceData = serviceData
+        self.identityToken = identityToken
         self.signer = signer
         wantsAdvertising = true
         lastError = nil
@@ -63,8 +65,11 @@ public final class PresenceAdvertiser: NSObject, ObservableObject {
             beginAdvertising(manager)
             return
         }
-        let nameCharacteristic = CBMutableCharacteristic(
-            type: Presence.nameCharacteristicUUID,
+        // Dynamic value (nil): every read is answered fresh in
+        // `didReceiveRead` from the current token + name, so a
+        // restarted session never serves a stale identity.
+        let identityCharacteristic = CBMutableCharacteristic(
+            type: Presence.identityCharacteristicUUID,
             properties: [.read], value: nil, permissions: [.readable]
         )
         let challengeCharacteristic = CBMutableCharacteristic(
@@ -77,16 +82,18 @@ public final class PresenceAdvertiser: NSObject, ObservableObject {
         )
         self.responseCharacteristic = responseCharacteristic
         let service = CBMutableService(type: Presence.serviceUUID, primary: true)
-        service.characteristics = [nameCharacteristic, challengeCharacteristic, responseCharacteristic]
+        service.characteristics = [identityCharacteristic, challengeCharacteristic, responseCharacteristic]
         manager.add(service)
     }
 
     private func beginAdvertising(_ manager: CBPeripheralManager) {
         guard wantsAdvertising else { return }
         if manager.isAdvertising { manager.stopAdvertising() }
+        // Only the service UUID: CBPeripheralManager cannot
+        // advertise service data on iOS, and identity is read
+        // over GATT after connecting instead.
         manager.startAdvertising([
             CBAdvertisementDataServiceUUIDsKey: [Presence.serviceUUID],
-            CBAdvertisementDataServiceDataKey: [Presence.serviceUUID: serviceData],
         ])
         isAdvertising = true
     }
@@ -144,19 +151,28 @@ extension PresenceAdvertiser: CBPeripheralManagerDelegate {
         _ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest
     ) {
         let value: Data
-        if request.characteristic.uuid == Presence.nameCharacteristicUUID {
-            value = Data(displayName.utf8)
+        if request.characteristic.uuid == Presence.identityCharacteristicUUID {
+            // Built fresh on every read from the current session's
+            // token + name (the characteristic holds no cached value).
+            guard let identity = Presence.identityValue(
+                token: identityToken, displayName: displayName) else {
+                peripheral.respond(to: request, withResult: .unlikelyError)
+                return
+            }
+            value = identity
         } else if request.characteristic.uuid == Presence.responseCharacteristicUUID {
             value = currentSignature ?? Data()
         } else {
             peripheral.respond(to: request, withResult: .attributeNotFound)
             return
         }
-        if request.offset > value.count {
+        // Honour the request offset so a 64-byte-class identity
+        // (or the 64-byte signature) survives long reads.
+        guard let slice = Presence.readSlice(value, offset: request.offset) else {
             peripheral.respond(to: request, withResult: .invalidOffset)
             return
         }
-        request.value = value.subdata(in: request.offset..<value.count)
+        request.value = slice
         peripheral.respond(to: request, withResult: .success)
     }
 

@@ -567,13 +567,19 @@ public final class EnrollmentManager {
 
     // MARK: Joiner-side presence proof
 
-    /// What this joining phone advertises while it waits: the
-    /// service-data a parent matches against this enrollment.
-    public func presenceServiceData() throws -> Data {
+    /// Enrollment token this joining phone serves as the first
+    /// 8 bytes of its identity characteristic value while it waits.
+    public func presenceIdentityToken() throws -> Data {
         guard let meta = try store.loadMeta(), let code = meta.code else {
             throw EnrollmentError.noPendingPairing
         }
-        return Presence.serviceData(forPairingCode: code)
+        return Presence.token(forPairingCode: code)
+    }
+
+    /// Full identity characteristic value for this joining phone:
+    /// token bytes followed by the UTF-8 display name.
+    public func presenceIdentityValue() throws -> Data {
+        Presence.identityValue(token: try presenceIdentityToken(), displayName: try presenceDisplayName()) ?? Data()
     }
 
     /// The display name this joining phone serves over Bluetooth.

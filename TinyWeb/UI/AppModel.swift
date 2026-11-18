@@ -119,8 +119,8 @@ public final class AppModel: ObservableObject {
     /// Parent side: scans for joining phones while approving.
     public let presenceScanner = PresenceScanner()
     /// Pending enrollments this parent can see (each came from a
-    /// signed `GET /enroll/pending` lookup), matched against
-    /// Bluetooth sightings by service-data.
+    /// signed `GET /enroll/pending` lookup), matched against the
+    /// identity read over GATT from each nearby joining phone.
     @Published public private(set) var knownPendingJoiners: [PendingJoiner] = []
     @Published public private(set) var isPresenceApproving: Bool = false
     private var presenceCancellables: Set<AnyCancellable> = []
@@ -941,6 +941,7 @@ public final class AppModel: ObservableObject {
             nodeBase: configuration.baseURL.absoluteString, inviteId: inviteId)
         knownPendingJoiners = []
         pendingJoiner = nil
+        presenceScanner.updateWatchedPending([], inviteId: inviteId)
         parentInviteTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshParentInvitePending()
@@ -960,11 +961,12 @@ public final class AppModel: ObservableObject {
         parentInvitePayload = nil
         knownPendingJoiners = []
         pendingJoiner = nil
+        presenceScanner.updateWatchedPending([], inviteId: nil)
     }
 
     /// One refresh of the pending list for the shown invite:
-    /// remembers every entry whose `invite_id` equals it, so
-    /// Bluetooth sightings can be matched as before. Polling
+    /// remembers every entry whose `invite_id` equals it, so the
+    /// identity read over GATT can be matched to it. Polling
     /// failures are silent here — approving surfaces its own
     /// errors, and a failed refresh simply tries again.
     public func refreshParentInvitePending() async {
@@ -979,25 +981,26 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Remembers one pending enrollment so Bluetooth sightings
-    /// can be matched to it by service-data.
+    /// Remembers one pending enrollment so the identity read
+    /// over GATT from a nearby phone can be matched to it.
     public func rememberPendingJoiner(_ pending: PendingJoiner) {
         knownPendingJoiners.removeAll { $0.code == pending.code }
         knownPendingJoiners.append(pending)
+        presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
     }
 
     // MARK: Bluetooth presence-proof joining
 
-    /// People nearby whose Bluetooth sighting matches a pending
-    /// enrollment this parent can see, strongest signal first.
+    /// People nearby whose identity, read over GATT after
+    /// connecting, matches a pending enrollment this parent can
+    /// see, strongest signal first. Only verified discoveries
+    /// (token read + matched) appear here.
     public var nearbyJoiners: [NearbyJoiner] {
         let matched: [NearbyJoiner] = presenceScanner.discoveries.compactMap { discovery -> NearbyJoiner? in
-            guard let pending = knownPendingJoiners.first(where: { candidate in
-                if let parentInviteId, candidate.inviteId != parentInviteId {
-                    return false
-                }
-                return Presence.serviceData(forPairingCode: candidate.code) == discovery.serviceData
-            }) else { return nil }
+            guard let token = discovery.identityToken,
+                  let pending = Presence.matchPending(
+                    token: token, pending: knownPendingJoiners, inviteId: parentInviteId)
+            else { return nil }
             return NearbyJoiner(
                 pending: pending,
                 peripheralId: discovery.id,
@@ -1008,14 +1011,21 @@ public final class AppModel: ObservableObject {
         return matched.sorted { $0.rssi > $1.rssi }
     }
 
+    /// Nearby joining phones seen on the radio but not yet
+    /// identity-verified. They are shown only as nearby, with no
+    /// name or identity claim.
+    public var nearbyCandidateCount: Int {
+        presenceScanner.discoveries.filter { !$0.isIdentityVerified }.count
+    }
+
     /// Joiner side: advertise while the waiting screen is open.
     public func startJoinerPresence() {
         do {
-            let serviceData = try enrollmentManager.presenceServiceData()
+            let identityToken = try enrollmentManager.presenceIdentityToken()
             let displayName = try enrollmentManager.presenceDisplayName()
             let manager = enrollmentManager
             presenceAdvertiser.start(
-                displayName: displayName, serviceData: serviceData
+                displayName: displayName, identityToken: identityToken
             ) { nonce, parentDevicePubkey in
                 try manager.signPresenceProof(
                     nonce: nonce, parentDevicePubkey: parentDevicePubkey)
@@ -1031,6 +1041,7 @@ public final class AppModel: ObservableObject {
 
     /// Parent side: scan while the approve screen is open.
     public func startNearbyPresenceScan() {
+        presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
         presenceScanner.startScanning()
     }
 
@@ -1055,7 +1066,8 @@ public final class AppModel: ObservableObject {
                 "This phone could not start the in-person check. Try again.")
         }
         let exchange = try await presenceScanner.runPresenceExchange(
-            peripheralId: nearby.peripheralId, challengeValue: challengeValue)
+            peripheralId: nearby.peripheralId, challengeValue: challengeValue,
+            expectedToken: Presence.expectedToken(for: nearby.pending))
         _ = try await enrollmentManager.approvePendingJoin(
             nearby.pending,
             presenceNonceHex: challenge.nonce,

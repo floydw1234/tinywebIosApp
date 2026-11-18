@@ -379,12 +379,12 @@ final class InviteJoinFlowTests: XCTestCase {
         // The waiting screen's view tree must not contain a QR
         // code view (the parent already knows who to expect),
         // while the internal pairing code still drives polling
-        // and the identical Bluetooth service data.
+        // and the identical Bluetooth identity token.
         let card = PendingCard(model: model)
         let bodyType = String(reflecting: type(of: card.body))
         XCTAssertFalse(bodyType.contains("JoinQRCodeView"), bodyType)
-        let serviceData = try model.enrollmentManager.presenceServiceData()
-        XCTAssertEqual(serviceData, Presence.serviceData(forPairingCode: "pair42"))
+        let identity = try model.enrollmentManager.presenceIdentityValue()
+        XCTAssertEqual(identity, Presence.identityValue(forPairingCode: "pair42", displayName: "Alex"))
         model.abandonPendingJoin()
     }
 }

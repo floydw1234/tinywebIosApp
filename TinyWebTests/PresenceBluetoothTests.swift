@@ -3,9 +3,10 @@ import XCTest
 
 /// Bluetooth presence-proof joining: transcript known-answer
 /// vectors (byte-identical to the Rust server's
-/// `identity::presence_digest`), service-data derivation, RSSI
-/// bands, and the presence-challenge / approve field shapes
-/// against a stub transport. No network, no Keychain, no radio.
+/// `identity::presence_digest`), identity token + value layout,
+/// the pending-enrollment matcher, RSSI bands, and the
+/// presence-challenge / approve field shapes against a stub
+/// transport. No network, no Keychain, no radio.
 final class PresenceBluetoothTests: XCTestCase {
 
     private let fixedNow: UInt64 = 1_700_000_000
@@ -136,22 +137,113 @@ final class PresenceBluetoothTests: XCTestCase {
         )) { XCTAssertEqual($0 as? DigestError, .invalidDevicePubkeyLength) }
     }
 
-    // MARK: Service-data derivation
+    // MARK: Identity token derivation (formerly advertisement service-data)
 
-    func testServiceDataKnownAnswer() {
+    func testTokenKnownAnswer() {
         let enrollmentId = Data((32..<64).map { UInt8($0) })
-        let serviceData = Presence.serviceData(enrollmentId: enrollmentId)
-        XCTAssertEqual(serviceData.count, 8)
-        XCTAssertEqual(serviceData.twHex, "72dbb7336c767800")
-        let fillData = Presence.serviceData(
+        let token = Presence.token(enrollmentId: enrollmentId)
+        XCTAssertEqual(token.count, 8)
+        XCTAssertEqual(token.twHex, "72dbb7336c767800")
+        let fillData = Presence.token(
             enrollmentId: Data(repeating: 0xBB, count: 32))
         XCTAssertEqual(fillData.twHex, "4ca14526b2751b64")
     }
 
-    func testServiceDataFromPairingCodeKnownAnswer() {
-        let serviceData = Presence.serviceData(
+    func testTokenFromPairingCodeKnownAnswer() {
+        let token = Presence.token(
             forPairingCode: "0123456789ABCDEF0123456789ABCDEF")
-        XCTAssertEqual(serviceData.twHex, "ed11014c1d5b43f1")
+        XCTAssertEqual(token.twHex, "ed11014c1d5b43f1")
+    }
+
+    // MARK: Identity characteristic value layout
+
+    func testIdentityValueLayoutTokenPlusNameRoundTrip() {
+        let enrollmentId = Data((32..<64).map { UInt8($0) })
+        let value = Presence.identityValue(enrollmentId: enrollmentId, displayName: "Alex")
+        XCTAssertEqual(value.count, 8 + 4)
+        XCTAssertEqual(value.prefix(8).twHex, "72dbb7336c767800")
+        XCTAssertEqual(String(decoding: value.suffix(4), as: UTF8.self), "Alex")
+        let parsed = Presence.parseIdentityValue(value)
+        XCTAssertEqual(parsed?.token.twHex, "72dbb7336c767800")
+        XCTAssertEqual(parsed?.displayName, "Alex")
+        // Empty name and short values.
+        let tokenOnly = Presence.identityValue(enrollmentId: enrollmentId, displayName: "")
+        XCTAssertEqual(tokenOnly.count, 8)
+        XCTAssertEqual(Presence.parseIdentityValue(tokenOnly)?.displayName, "")
+        XCTAssertNil(Presence.parseIdentityValue(Data(repeating: 0x01, count: 7)))
+        XCTAssertNil(Presence.identityValue(token: Data(repeating: 0x01, count: 7), displayName: "Alex"))
+    }
+
+    func testIdentityValueLongNameSurvivesOffsetReads() {
+        let longName = String(repeating: "A", count: 56) // 8 + 56 = 64-byte value
+        let value = Presence.identityValue(
+            token: Data(repeating: 0xAB, count: 8), displayName: longName) ?? Data()
+        XCTAssertEqual(value.count, 64)
+        XCTAssertEqual(Presence.readSlice(value, offset: 0), value)
+        XCTAssertEqual(Presence.readSlice(value, offset: 8), Data(longName.utf8))
+        XCTAssertEqual(Presence.readSlice(value, offset: 63), Data([0x41]))
+        XCTAssertEqual(Presence.readSlice(value, offset: 64), Data())
+        XCTAssertNil(Presence.readSlice(value, offset: 65))
+        // Reassembling slices yields the original value.
+        var joined = Data()
+        var offset = 0
+        while let slice = Presence.readSlice(value, offset: offset), !slice.isEmpty {
+            joined.append(slice.prefix(20)); offset += min(20, slice.count)
+            if slice.count <= 20 { break }
+        }
+        XCTAssertEqual(joined, value)
+    }
+
+    // MARK: Matcher against pending enrollments
+
+    private func matcherPending(code: String, inviteId: String?, name: String) -> PendingJoiner {
+        PendingJoiner(
+            code: code, displayName: name, deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            certHash: String(repeating: "c", count: 64),
+            expiresAt: 1_700_000_600, inviteId: inviteId)
+    }
+
+    func testMatcherMatchesTokenAndRejectsMismatch() {
+        let invite = "0123456789abcdef0123456789abcdef"
+        let alex = matcherPending(code: "pair-alex", inviteId: invite, name: "Alex")
+        let sam = matcherPending(code: "pair-sam", inviteId: invite, name: "Sam")
+        let identity = Presence.identityValue(forPairingCode: "pair-alex", displayName: "Alex")
+        XCTAssertEqual(
+            Presence.matchPending(identityValue: identity, pending: [alex, sam], inviteId: invite)?.code,
+            "pair-alex")
+        XCTAssertEqual(
+            Presence.matchPending(identityValue: identity, pending: [alex, sam], inviteId: nil)?.code,
+            "pair-alex")
+        var flipped = identity; flipped[0] ^= 0xFF
+        XCTAssertNil(Presence.matchPending(identityValue: flipped, pending: [alex, sam], inviteId: invite))
+        XCTAssertNil(Presence.matchPending(identityValue: Data(repeating: 0, count: 4), pending: [alex], inviteId: invite))
+    }
+
+    func testMatcherHonoursInviteFilter() {
+        let invite = "0123456789abcdef0123456789abcdef"
+        let other = "fedcba9876543210fedcba9876543210"
+        let alex = matcherPending(code: "pair-alex", inviteId: invite, name: "Alex")
+        let identity = Presence.identityValue(forPairingCode: "pair-alex", displayName: "Alex")
+        XCTAssertNil(Presence.matchPending(identityValue: identity, pending: [alex], inviteId: other))
+        XCTAssertEqual(
+            Presence.matchPending(identityValue: identity, pending: [alex], inviteId: invite)?.code,
+            "pair-alex")
+    }
+
+    // MARK: Scanner candidate does not need advertisement service data
+
+    func testScannerCandidateIgnoresAdvertisementServiceData() {
+        let id = UUID()
+        // A discovery is created from id + RSSI alone; there is no
+        // service-data field to consult.
+        let candidate = PresenceScanner.candidate(id: id, rssi: -55)
+        XCTAssertEqual(candidate.id, id)
+        XCTAssertEqual(candidate.rssi, -55)
+        XCTAssertNil(candidate.name)
+        XCTAssertNil(candidate.identityToken)
+        XCTAssertFalse(candidate.isIdentityVerified)
     }
 
     // MARK: RSSI bands
@@ -363,8 +455,9 @@ final class PresenceBluetoothTests: XCTestCase {
         let manager = EnrollmentManager(
             store: store, client: client, now: { self.fixedNow })
 
-        let advertised = try manager.presenceServiceData()
-        XCTAssertEqual(advertised, Presence.serviceData(forPairingCode: pairingCode))
+        let advertised = try manager.presenceIdentityValue()
+        XCTAssertEqual(advertised, Presence.identityValue(forPairingCode: pairingCode, displayName: "Alex"))
+        XCTAssertEqual(try manager.presenceIdentityToken(), Presence.token(forPairingCode: pairingCode))
         let servedName = try manager.presenceDisplayName()
         XCTAssertEqual(servedName, "Alex")
 
