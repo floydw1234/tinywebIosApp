@@ -43,7 +43,7 @@ struct WatchView: View {
                         ContentUnavailableView(
                             "Nothing to Watch Yet",
                             systemImage: "tv.slash",
-                            description: Text("Movies and shows added to the family box will appear here.")
+                            description: Text(Watch.emptyShelfMessage)
                         )
                     } else {
                         continueSection
