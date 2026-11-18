@@ -1,0 +1,205 @@
+import XCTest
+@testable import TinyWeb
+
+/// The joiner's waiting screen must never be a dead end: while a
+/// join request is live it offers Cancel, and once the request has
+/// expired (or its join payload is gone) its primary action is
+/// Start over. Both run `AppModel.abandonPendingJoin()`, which
+/// clears the pending enrollment and returns to the entry (scan)
+/// screen — including after relaunch into a restored pending state.
+/// No network, no Keychain — same style as `SetupTests`.
+final class JoinWaitingEscapeTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        SodiumKit.initialize()
+    }
+
+    // MARK: Fixtures
+
+    private func stubClient(
+        handler: @escaping (URLRequest) -> (status: Int, body: Data)
+    ) -> TinyWebClient {
+        TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node.test/api")!,
+                apiKey: "unit-test-key"
+            ),
+            transport: { request in
+                let reply = handler(request)
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (reply.body, response)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) }
+        )
+    }
+
+    @MainActor
+    private func makeModel(
+        store: InMemoryEnrollmentStore,
+        client: TinyWebClient
+    ) -> AppModel {
+        let manager = EnrollmentManager(store: store, client: client, now: { 1_700_000_000 })
+        let sessions = GroupSessionManager(
+            identityProvider: { try manager.identity() },
+            stateFileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("tw-escape-\(UUID().uuidString).json")
+        )
+        return AppModel(
+            enrollmentManager: manager,
+            groupSessions: sessions,
+            configuration: client.configuration
+        )
+    }
+
+    /// A stub node whose /enroll/begin lands pending with the given
+    /// expiry and whose /enroll/status keeps reporting pending (the
+    /// server has not been re-asked yet, as on a fresh relaunch).
+    private func stubJoinNode(expiresAt: UInt64) -> TinyWebClient {
+        stubClient { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/enroll/begin") {
+                return (200, Data("""
+                    {"status":"pending","code":"pair42","expires_at":\(expiresAt),\
+                    "member_pubkey":"\(String(repeating: "a", count: 64))",\
+                    "device_pubkey":"\(String(repeating: "b", count: 64))"}
+                    """.utf8))
+            }
+            if path.hasSuffix("/enroll/status") {
+                return (200, Data("{\"status\":\"pending\",\"expires_at\":\(expiresAt)}".utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+    }
+
+    /// Saves a restored pending enrollment straight into the store,
+    /// as a relaunch after quitting while waiting would find it.
+    private func saveRestoredPending(
+        store: InMemoryEnrollmentStore,
+        expiresAt: UInt64?,
+        deviceCertHex: String?
+    ) throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        try store.saveMemberSeed(member.seed)
+        try store.saveDeviceSeed(device.seed)
+        try store.saveMeta(EnrollmentMeta(
+            displayName: "Alex",
+            deviceLabel: "Kid iPhone",
+            memberPubkey: member.publicKey.twHex,
+            devicePubkey: device.publicKey.twHex,
+            phase: .pending,
+            code: "pair42",
+            expiresAt: expiresAt,
+            deviceCertHex: deviceCertHex
+        ))
+    }
+
+    // MARK: Expired state exposes the escape
+
+    @MainActor
+    func testRestoredExpiredPendingExposesStartOver() async throws {
+        let store = InMemoryEnrollmentStore()
+        // Expiry in the past relative to any real clock: the request
+        // died while the app was quit, before any re-check could run.
+        try saveRestoredPending(
+            store: store, expiresAt: 1_700_000_600, deviceCertHex: "abcd")
+        let model = makeModel(store: store, client: stubJoinNode(expiresAt: 1_700_000_600))
+
+        await model.bootstrap()
+
+        XCTAssertTrue(model.isPending)
+        XCTAssertEqual(model.shellRoute, .pendingGate)
+        // The waiting screen must offer Start over, not only a
+        // re-check of the dead request.
+        XCTAssertTrue(model.isPendingExpired)
+    }
+
+    @MainActor
+    func testPendingWithGonePayloadExposesStartOver() async throws {
+        let store = InMemoryEnrollmentStore()
+        // Far-future expiry, but the retained device certificate is
+        // gone, so there is no join payload to show a parent.
+        try saveRestoredPending(
+            store: store, expiresAt: 4_102_444_800, deviceCertHex: nil)
+        let model = makeModel(store: store, client: stubJoinNode(expiresAt: 4_102_444_800))
+
+        await model.bootstrap()
+
+        XCTAssertTrue(model.isPending)
+        XCTAssertNil(model.joinPayloadString)
+        XCTAssertTrue(model.isPendingExpired)
+    }
+
+    @MainActor
+    func testLivePendingDoesNotExposeStartOver() async throws {
+        let store = InMemoryEnrollmentStore()
+        let model = makeModel(store: store, client: stubJoinNode(expiresAt: 4_102_444_800))
+        model.displayNameDraft = "Alex"
+        model.deviceLabelDraft = "Kid iPhone"
+
+        await model.createIdentityAndBegin()
+
+        XCTAssertTrue(model.isPending)
+        XCTAssertNotNil(model.joinPayloadString)
+        XCTAssertFalse(model.isPendingExpired)
+        XCTAssertEqual(model.shellRoute, .pendingGate)
+        model.abandonPendingJoin()
+    }
+
+    // MARK: The abandon action
+
+    @MainActor
+    func testAbandonClearsPendingStateAndReturnsToEntry() async throws {
+        let store = InMemoryEnrollmentStore()
+        let model = makeModel(store: store, client: stubJoinNode(expiresAt: 4_102_444_800))
+        model.displayNameDraft = "Alex"
+        model.deviceLabelDraft = "Kid iPhone"
+        await model.createIdentityAndBegin()
+        XCTAssertTrue(model.isPending)
+        XCTAssertEqual(model.pairingCode, "pair42")
+
+        model.abandonPendingJoin()
+
+        XCTAssertFalse(model.isPending)
+        XCTAssertNil(model.meta)
+        XCTAssertNil(model.pairingCode)
+        XCTAssertNil(try store.loadMeta())
+        XCTAssertEqual(model.shellRoute, .startGate)
+        XCTAssertTrue(model.showsEnrollmentGate)
+        XCTAssertNil(model.entryRoute)
+    }
+
+    @MainActor
+    func testAbandonExpiredRestoredPendingReturnsToEntry() async throws {
+        let store = InMemoryEnrollmentStore()
+        try saveRestoredPending(
+            store: store, expiresAt: 1_700_000_600, deviceCertHex: "abcd")
+        let model = makeModel(store: store, client: stubJoinNode(expiresAt: 1_700_000_600))
+        await model.bootstrap()
+        XCTAssertTrue(model.isPendingExpired)
+
+        model.abandonPendingJoin()
+
+        XCTAssertFalse(model.isPending)
+        XCTAssertNil(try store.loadMeta())
+        XCTAssertEqual(model.shellRoute, .startGate)
+    }
+
+    @MainActor
+    func testAbandonWithoutPendingJoinIsHarmless() {
+        let model = makeModel(
+            store: InMemoryEnrollmentStore(), client: stubJoinNode(expiresAt: 4_102_444_800))
+
+        model.abandonPendingJoin()
+
+        XCTAssertFalse(model.isPending)
+        XCTAssertEqual(model.shellRoute, .startGate)
+        XCTAssertNil(model.errorMessage)
+    }
+}

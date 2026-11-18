@@ -857,6 +857,33 @@ public final class AppModel: ObservableObject {
         } catch { surface(error) }
     }
 
+    /// True when the pending join request can no longer be
+    /// approved: its pairing-code expiry has passed, or the join
+    /// payload this phone should show a parent is gone. The
+    /// waiting screen turns its primary action into Start over
+    /// in this state, so an expired request — including one
+    /// restored on relaunch, before any re-check runs — never
+    /// leaves Check now as the only action.
+    public var isPendingExpired: Bool {
+        guard isPending else { return false }
+        if joinPayloadString == nil { return true }
+        guard let expiresAt = meta?.expiresAt else { return false }
+        return expiresAt <= UInt64(Date().timeIntervalSince1970)
+    }
+
+    /// Abandons the pending join request: stops waiting (polling
+    /// and the joiner presence advertiser), clears the pending
+    /// enrollment from the store, and returns to the entry (scan)
+    /// screen. Reuses the existing reset machinery, scoped by the
+    /// `isPending` guard so an enrolled family is never touched.
+    /// Safe to call when not pending (a no-op then).
+    public func abandonPendingJoin() {
+        guard isPending else { return }
+        cancelPolling()
+        stopJoinerPresence()
+        resetEnrollment()
+    }
+
     private func handleEnrollmentCheck(_ result: EnrollmentCheck) async {
         do { meta = try enrollmentManager.meta() } catch { surface(error) }
         syncActiveRecordFromManager()

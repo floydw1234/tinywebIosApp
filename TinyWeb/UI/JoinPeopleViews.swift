@@ -122,6 +122,12 @@ struct NameCard: View {
 struct PendingCard: View {
     @ObservedObject var model: AppModel
 
+    /// An expired request (or one whose join payload is gone) can
+    /// never be approved: Start over replaces Check now as the
+    /// primary action, so the card is never a dead end whose only
+    /// action re-checks a dead request.
+    private var needsStartOver: Bool { model.isPendingExpired }
+
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
@@ -136,7 +142,10 @@ struct PendingCard: View {
                     Text(advertiserError)
                         .font(.subheadline).foregroundStyle(.red)
                 }
-                if let joinText = model.joinPayloadString {
+                if needsStartOver {
+                    Text("This join request can no longer be used. Start over to make a fresh one, then show the new code to a parent.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else if let joinText = model.joinPayloadString {
                     JoinQRCodeView(text: joinText, size: 240)
                         .frame(maxWidth: .infinity)
                     Text("Show this to a parent")
@@ -149,15 +158,32 @@ struct PendingCard: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
-                    ProgressView()
+                    if !needsStartOver {
+                        ProgressView()
+                    }
                     Text(model.statusText).font(.subheadline)
                 }
-                Button {
-                    Task { await model.checkNow() }
-                } label: {
-                    Text("Check now").frame(maxWidth: .infinity)
+                if needsStartOver {
+                    Button {
+                        model.abandonPendingJoin()
+                    } label: {
+                        Text("Start over").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                } else {
+                    Button {
+                        Task { await model.checkNow() }
+                    } label: {
+                        Text("Check now").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                    Button {
+                        model.abandonPendingJoin()
+                    } label: {
+                        Text("Cancel").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
                 }
-                .buttonStyle(.glass)
             }
         }
         .onAppear { model.startJoinerPresence() }
