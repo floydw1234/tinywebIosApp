@@ -54,6 +54,11 @@ public struct NearbyJoiner: Identifiable, Equatable {
 
     public var id: String { pending.code }
     public var band: RSSIBand { RSSIBand(rssi: rssi) }
+    /// This joiner's 6-digit comparison code, from the one
+    /// shared `ComparisonCode` derivation over the pending
+    /// entry's pairing code — the same digits the joining
+    /// phone shows on its waiting screen.
+    public var comparisonCode: String? { pending.comparisonCode }
 
     public init(pending: PendingJoiner, peripheralId: UUID, displayName: String, rssi: Int) {
         self.pending = pending
@@ -123,6 +128,13 @@ public final class AppModel: ObservableObject {
     /// identity read over GATT from each nearby joining phone.
     @Published public private(set) var knownPendingJoiners: [PendingJoiner] = []
     @Published public private(set) var isPresenceApproving: Bool = false
+    /// Code of the joiner whose Allow button is running the
+    /// presence exchange, so only that row shows progress.
+    @Published public private(set) var approvingJoinerCode: String?
+    /// Plain-words failure of the last Allow attempt, keyed by
+    /// pending code, so it is said on that joiner's own row
+    /// and their button stays available to retry.
+    @Published public private(set) var joinApprovalErrors: [String: String] = [:]
     private var presenceCancellables: Set<AnyCancellable> = []
 
     // Family configuration
@@ -442,6 +454,20 @@ public final class AppModel: ObservableObject {
     }
 
     public var pairingCode: String? { meta?.code }
+    /// Joiner side: the 6-digit comparison code for this
+    /// phone's own pending enrollment, from the one shared
+    /// `ComparisonCode` derivation. Nil when not pending or
+    /// the pairing code is not a 16-byte hex code.
+    public var joinerComparisonCode: String? {
+        guard let code = meta?.code else { return nil }
+        return ComparisonCode.digits(forPairingCodeHex: code)
+    }
+
+    /// Plain-words failure of the last Allow attempt for one
+    /// nearby joiner, shown on their row; nil when none.
+    public func joinApprovalError(for nearby: NearbyJoiner) -> String? {
+        joinApprovalErrors[nearby.pending.code]
+    }
     public var myPubkeyHex: String? { meta?.memberPubkey }
     public var hostServices: FeatureHostServices { FeatureHostServices(model: self) }
     public var visibleFeatures: [TinyWebFeature] {
@@ -598,6 +624,7 @@ public final class AppModel: ObservableObject {
         locationPublisher.stop()
         pendingJoiner = nil; joinApprovalStatus = nil
         knownPendingJoiners = []
+        joinApprovalErrors = [:]; approvingJoinerCode = nil
         isCheckingJoin = false
         isPresenceApproving = false
         parentInviteTask?.cancel(); parentInviteTask = nil
@@ -940,6 +967,7 @@ public final class AppModel: ObservableObject {
         parentInvitePayload = EntryCode.inviteString(
             nodeBase: configuration.baseURL.absoluteString, inviteId: inviteId)
         knownPendingJoiners = []
+        joinApprovalErrors = [:]
         pendingJoiner = nil
         presenceScanner.updateWatchedPending([], inviteId: inviteId)
         parentInviteTask = Task { [weak self] in
@@ -960,6 +988,7 @@ public final class AppModel: ObservableObject {
         parentInviteId = nil
         parentInvitePayload = nil
         knownPendingJoiners = []
+        joinApprovalErrors = [:]
         pendingJoiner = nil
         presenceScanner.updateWatchedPending([], inviteId: nil)
     }
@@ -1081,38 +1110,57 @@ public final class AppModel: ObservableObject {
         return PresenceFailure.isStaleChallenge(nodeMessage: message)
     }
 
-    /// Shows a presence approval failure in plain words.
-    private func surfacePresenceError(_ error: Error) {
+    /// A presence approval failure in plain words, for the
+    /// row of the joiner whose Allow button ran it.
+    private func plainPresenceFailure(_ error: Error) -> String {
         if let clientError = error as? TinyWebClientError,
            case .node(_, let message) = clientError,
            let plain = PresenceFailure.message(nodeMessage: message) {
-            errorMessage = plain
-        } else {
-            surface(error)
+            return plain
         }
+        if let exchangeError = error as? PresenceExchangeError {
+            return exchangeError.plainMessage
+        }
+        if let clientError = error as? TinyWebClientError {
+            return clientError.message
+        }
+        if let joinError = error as? ApproveJoinError {
+            return Self.joinApprovalMessage(joinError)
+        }
+        return error.localizedDescription
     }
 
-    /// Parent taps a nearby person: challenge, GATT exchange,
-    /// approve with the proof. A challenge that expired on the
-    /// way gets one fresh retry; after that the failure is
-    /// shown in plain words, never silently.
+    /// The Allow button on one nearby joiner's row: challenge,
+    /// GATT exchange, approve with the proof. This is the one
+    /// action that approves — showing the comparison code
+    /// approves nobody. A challenge that expired on the way
+    /// gets one fresh retry; after that the failure is said in
+    /// plain words on that joiner's row, their entry stays, and
+    /// the button is available to retry.
     public func approveNearbyJoin(_ nearby: NearbyJoiner) async {
         guard !isPresenceApproving else { return }
-        isPresenceApproving = true; defer { isPresenceApproving = false }
+        isPresenceApproving = true
+        approvingJoinerCode = nearby.pending.code
+        joinApprovalErrors[nearby.pending.code] = nil
+        defer {
+            isPresenceApproving = false
+            approvingJoinerCode = nil
+        }
         do {
             try await presenceApproveAttempt(nearby)
         } catch {
             guard isStaleChallengeError(error) else {
-                surfacePresenceError(error)
+                joinApprovalErrors[nearby.pending.code] = plainPresenceFailure(error)
                 return
             }
             do {
                 try await presenceApproveAttempt(nearby)
             } catch {
-                surfacePresenceError(error)
+                joinApprovalErrors[nearby.pending.code] = plainPresenceFailure(error)
                 return
             }
         }
+        joinApprovalErrors[nearby.pending.code] = nil
         knownPendingJoiners.removeAll { $0.code == nearby.pending.code }
         if pendingJoiner?.code == nearby.pending.code { pendingJoiner = nil }
         joinApprovalStatus =

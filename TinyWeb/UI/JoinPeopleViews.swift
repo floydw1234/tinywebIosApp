@@ -153,6 +153,16 @@ struct PendingCard: View {
                     Text("The parent who showed you the invite will see you appear on their phone while you are together. Keep this open — we will check now and then for you.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
+                if let comparisonCode = model.joinerComparisonCode {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Show this code to the person letting you in")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Text(comparisonCode)
+                            .font(.system(size: 40, weight: .bold, design: .monospaced))
+                            .tracking(4)
+                            .accessibilityLabel("Your code is \(comparisonCode)")
+                    }
+                }
                 HStack(spacing: 8) {
                     if !needsStartOver {
                         ProgressView()
@@ -200,7 +210,7 @@ struct ApproveJoinCard: View {
                     JoinQRCodeView(text: invitePayload, size: 240)
                         .frame(maxWidth: .infinity)
                 }
-                Text("When someone nearby wants to join, tap their name here to let them in. Their phone needs to stay on its waiting screen.")
+                Text("Check the code by their name matches the code on their screen, then press Allow to let them in. Their phone needs to stay on its waiting screen.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let bluetoothMessage = model.presenceScanner.bluetoothState.parentMessage {
                     Text(bluetoothMessage)
@@ -219,9 +229,7 @@ struct ApproveJoinCard: View {
                     }
                 } else {
                     ForEach(model.nearbyJoiners) { nearby in
-                        Button {
-                            Task { await model.approveNearbyJoin(nearby) }
-                        } label: {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(nearby.displayName)
@@ -231,23 +239,37 @@ struct ApproveJoinCard: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                if model.isPresenceApproving {
-                                    ProgressView()
-                                } else {
-                                    Text("Let them in")
-                                        .font(.subheadline)
+                                if let comparisonCode = nearby.comparisonCode {
+                                    Text(comparisonCode)
+                                        .font(.system(size: 28, weight: .bold, design: .monospaced))
+                                        .tracking(2)
+                                        .accessibilityLabel("Code for \(nearby.displayName) is \(comparisonCode)")
                                 }
                             }
-                            .frame(maxWidth: .infinity)
+                            if let rowError = model.joinApprovalError(for: nearby) {
+                                Text(rowError)
+                                    .font(.subheadline).foregroundStyle(.red)
+                            }
+                            Button {
+                                Task { await model.approveNearbyJoin(nearby) }
+                            } label: {
+                                HStack {
+                                    if model.approvingJoinerCode == nearby.pending.code {
+                                        ProgressView()
+                                    }
+                                    Text("Allow \(nearby.displayName) to join")
+                                        .frame(maxWidth: .infinity)
+                                }
+                            }
+                            .buttonStyle(.glassProminent)
+                            .disabled(model.isPresenceApproving)
                         }
-                        .buttonStyle(.glass)
-                        .disabled(model.isPresenceApproving)
                     }
                 }
                 if let joiner = model.pendingJoiner {
                     Text("\(joiner.displayName) — \(joiner.deviceLabel)")
                         .font(.headline)
-                    Text("is asking to join. When they are next to you, they will appear above — tap their name there to let them in.")
+                    Text("is asking to join. When they are next to you, they will appear above — check the code there matches theirs, then press Allow to let them in.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     if let expires = joiner.expiresAt {
                         Text("Ask them to hurry — this request expires \(AppModel.formatTime(expires)).")

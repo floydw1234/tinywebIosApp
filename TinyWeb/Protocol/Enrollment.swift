@@ -576,6 +576,18 @@ public final class EnrollmentManager {
         return Presence.token(forPairingCode: code)
     }
 
+    /// Joiner side of the comparison code: the 6 digits this
+    /// waiting phone shows, derived by the one shared
+    /// `ComparisonCode` from its own pending pairing code, so
+    /// it matches the parent side's `PendingJoiner.comparisonCode`
+    /// for the same enrollment. Nil when not pending.
+    public func joinerComparisonCode() throws -> String? {
+        guard let meta = try store.loadMeta(), let code = meta.code else {
+            throw EnrollmentError.noPendingPairing
+        }
+        return ComparisonCode.digits(forPairingCodeHex: code)
+    }
+
     /// Full identity characteristic value for this joining phone:
     /// token bytes followed by the UTF-8 display name.
     public func presenceIdentityValue() throws -> Data {

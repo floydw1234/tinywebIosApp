@@ -75,7 +75,7 @@ public enum PresenceExchangeError: Error, Equatable {
 /// its IDENTITY characteristic, and matches the token prefix
 /// against the pending enrollments the screen is watching. A
 /// mismatch disconnects and scanning continues; a match is
-/// published as a verified discovery for the tap-to-approve flow,
+/// published as a verified discovery for the Allow-button flow,
 /// which then runs the challenge/response exchange on a fresh
 /// connection. Advertisement service data is never consulted —
 /// iOS peripherals cannot send it. GATT operations are
