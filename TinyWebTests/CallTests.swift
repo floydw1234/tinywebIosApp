@@ -579,6 +579,49 @@ final class CallTests: XCTestCase {
         XCTAssertNotEqual(muted.first?.systemImage, unmuted.first?.systemImage)
     }
 
+    // MARK: Call audio path (session config + mute seam)
+
+    func testCallAudioSessionConfigVoiceIsPlayAndRecordVoiceChat() {
+        let config = CallAudioSessionConfig.forCall(video: false)
+        XCTAssertEqual(config.category, .playAndRecord)
+        XCTAssertEqual(config.mode, .voiceChat)
+        XCTAssertTrue(config.options.contains(.allowBluetooth))
+        XCTAssertFalse(config.options.contains(.defaultToSpeaker))
+    }
+
+    func testCallAudioSessionConfigVideoIsVideoChatAndDefaultsToSpeaker() {
+        let config = CallAudioSessionConfig.forCall(video: true)
+        XCTAssertEqual(config.category, .playAndRecord)
+        XCTAssertEqual(config.mode, .videoChat)
+        XCTAssertTrue(config.options.contains(.allowBluetooth))
+        XCTAssertTrue(config.options.contains(.defaultToSpeaker))
+    }
+
+    func testMuteStateStartsUnmutedAndToggleFlipsTrackEnabled() {
+        var state = CallMuteState()
+        XCTAssertFalse(state.isMuted)
+        XCTAssertTrue(state.trackEnabled)
+        state.toggle()
+        XCTAssertTrue(state.isMuted)
+        XCTAssertFalse(state.trackEnabled)
+        state.toggle()
+        XCTAssertFalse(state.isMuted)
+        XCTAssertTrue(state.trackEnabled)
+        state.setMuted(true)
+        XCTAssertFalse(state.trackEnabled)
+        state.setMuted(false)
+        XCTAssertTrue(state.trackEnabled)
+    }
+
+    func testCallEngineMuteToggleFlipsMutedState() {
+        let engine = CallEngine()
+        XCTAssertFalse(engine.isMuted)
+        engine.setMuted(true)
+        XCTAssertTrue(engine.isMuted)
+        engine.setMuted(false)
+        XCTAssertFalse(engine.isMuted)
+    }
+
     @MainActor
     func testInviteWithMismatchedFingerprintStillRings() async {
         // Ringing must not gate on media: the fingerprint-vs-SDP

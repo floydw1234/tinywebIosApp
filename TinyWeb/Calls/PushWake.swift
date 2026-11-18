@@ -463,12 +463,14 @@ extension VoIPPushManager: CXProviderDelegate {
     }
 
     public func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        // The call engine configures the session when it prepares
-        // media on answer; CallKit activation is only noted here.
         Self.log.info("CallKit activated the audio session")
+        // CallKit owns activation here: WebRTC must be told, or
+        // its audio unit never starts and the call is silent.
+        CallEngine.handleCallKitAudioActivated(audioSession)
     }
 
     public func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         Self.log.info("CallKit deactivated the audio session")
+        CallEngine.handleCallKitAudioDeactivated(audioSession)
     }
 }

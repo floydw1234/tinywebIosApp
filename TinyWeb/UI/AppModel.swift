@@ -2324,6 +2324,8 @@ public final class AppModel: ObservableObject {
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
         callPhase = .outgoing(callId: callIdHex, partnerHex: partnerHex, media: media)
+        isMuted = false
+        isSpeakerOn = media == .video
         let engine = makeEngine()
         callEngine = engine
         engine.prepare(wantsVideo: media == .video)
@@ -2381,6 +2383,8 @@ public final class AppModel: ObservableObject {
         }
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
+        isMuted = false
+        isSpeakerOn = media == .video
         let engine = makeEngine()
         callEngine = engine
         engine.prepare(wantsVideo: media == .video)
@@ -2535,6 +2539,7 @@ public final class AppModel: ObservableObject {
         activePeerDeviceHex = nil
         callConnected = false
         isMuted = false
+        isSpeakerOn = false
         isCameraOn = true
         callPhase = .idle
     }
