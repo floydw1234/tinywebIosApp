@@ -438,15 +438,19 @@ final class CallTests: XCTestCase {
     }
 
     @MainActor
-    func testInviteWithMismatchedFingerprintIsDeclined() async throws {
+    func testInviteWithMismatchedFingerprintStillRings() async {
+        // Ringing must not gate on media: the fingerprint-vs-SDP
+        // check runs in answerCall when the call is answered,
+        // so an unverifiable invite still rings first.
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
         var signal = inviteSignal(createdAt: now)
         signal.media_fingerprint = "SHA-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
         await model.handleCallSignal(signal)
-        XCTAssertEqual(model.callPhase, .idle)
-        let records = try capture.submitBodies.map { try Calls.signal(inEnvelopeBytes: $0) }
-        XCTAssertEqual(records.last?.kind, "decline")
+        guard case .incoming = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        XCTAssertTrue(capture.submitBodies.isEmpty)
     }
 }

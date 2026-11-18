@@ -38,6 +38,19 @@ final class PushWakeTests: XCTestCase {
         )
     }
 
+    private func followUp(
+        kind: String,
+        callId: String = "00112233445566778899aabbccddeeff",
+        fromMember: String = "aa",
+        createdAt: UInt64 = 1_700_000_005
+    ) -> NodeCallSignal {
+        NodeCallSignal(
+            call_id: callId, kind: kind,
+            from_member_pubkey: fromMember, from_device_pubkey: "bb",
+            created_at: createdAt
+        )
+    }
+
     // MARK: Token hex encoding
 
     func testTokenHexIsLowercase() {
@@ -200,10 +213,98 @@ final class PushWakeTests: XCTestCase {
         )
     }
 
-    func testWakeWithEmptyPayloadInviteReportsPlaceholder() {
+    func testWakeWithEmptyPayloadInviteStillRings() {
+        // Ringing needs no media: SDP/fingerprint are checked
+        // when the call is answered, not before it may ring.
         XCTAssertEqual(
             PushWake.decide(signals: [invite(payload: "")], users: [], now: 1_700_000_010, ringingCallId: nil),
+            .reportInvite(
+                callId: "00112233445566778899aabbccddeeff",
+                callerName: "TinyWeb call", hasVideo: false
+            )
+        )
+    }
+
+    func testWakeInviteWithLaterDeclineReportsPlaceholder() {
+        let users = [NodeUser(pubkey: "aa", username: "Mum")]
+        XCTAssertEqual(
+            PushWake.decide(
+                signals: [invite(), followUp(kind: "decline")],
+                users: users, now: 1_700_000_010, ringingCallId: nil
+            ),
             .reportPlaceholder
+        )
+    }
+
+    func testWakeInviteAlreadyAnsweredReportsPlaceholder() {
+        let users = [NodeUser(pubkey: "aa", username: "Mum")]
+        XCTAssertEqual(
+            PushWake.decide(
+                signals: [invite(), followUp(kind: "accept")],
+                users: users, now: 1_700_000_010, ringingCallId: nil
+            ),
+            .reportPlaceholder
+        )
+    }
+
+    func testWakeInviteWithLaterEndReportsPlaceholder() {
+        XCTAssertEqual(
+            PushWake.decide(
+                signals: [invite(), followUp(kind: "end")],
+                users: [], now: 1_700_000_010, ringingCallId: nil
+            ),
+            .reportPlaceholder
+        )
+    }
+
+    func testWakeResolvedNewestFallsBackToOlderLiveInvite() {
+        let older = invite(callId: "11111111111111111111111111111111", createdAt: 1_700_000_000)
+        let newer = invite(callId: "22222222222222222222222222222222", createdAt: 1_700_000_005)
+        let end = followUp(kind: "end", callId: "22222222222222222222222222222222", createdAt: 1_700_000_006)
+        let decision = PushWake.decide(
+            signals: [older, newer, end], users: [], now: 1_700_000_010, ringingCallId: nil
+        )
+        XCTAssertEqual(decision, .reportInvite(
+            callId: "11111111111111111111111111111111",
+            callerName: "TinyWeb call", hasVideo: false
+        ))
+    }
+
+    func testWakeWrongMemberInviteReportsPlaceholder() {
+        let users = [NodeUser(pubkey: "aa", username: "Mum")]
+        XCTAssertEqual(
+            PushWake.decide(
+                signals: [invite(fromMember: "zz")],
+                users: users, now: 1_700_000_010, ringingCallId: nil
+            ),
+            .reportPlaceholder
+        )
+    }
+
+    func testWakeSelfInviteReportsPlaceholder() {
+        XCTAssertEqual(
+            PushWake.decide(
+                signals: [invite(fromMember: "aa")],
+                users: [], now: 1_700_000_010, ringingCallId: nil,
+                myMemberHex: "aa"
+            ),
+            .reportPlaceholder
+        )
+    }
+
+    func testWakeMismatchedFingerprintStillRingsRealCall() {
+        var signal = invite()
+        signal.media_fingerprint = "SHA-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+        let users = [NodeUser(pubkey: "aa", username: "Mum")]
+        XCTAssertEqual(
+            PushWake.decide(
+                signals: [signal], users: users,
+                now: 1_700_000_010, ringingCallId: nil
+            ),
+            .reportInvite(
+                callId: "00112233445566778899aabbccddeeff",
+                callerName: "Mum", hasVideo: false
+            )
         )
     }
 
@@ -258,6 +359,9 @@ final class PushWakeTests: XCTestCase {
 
     private final class WakeCapture {
         var signalCalls = 0
+        var signalQueries: [String] = []
+        var honorSince = false
+        var inviteCreatedAt: UInt64 = 0
     }
 
     @MainActor
@@ -284,6 +388,16 @@ final class PushWakeTests: XCTestCase {
             }
             if path.hasSuffix("/calls/signals") {
                 capture.signalCalls += 1
+                capture.signalQueries.append(request.url?.query ?? "")
+                if capture.honorSince {
+                    let query = request.url?.query ?? ""
+                    let since = query.split(separator: "&")
+                        .first { $0.hasPrefix("since=") }
+                        .flatMap { UInt64($0.dropFirst("since=".count)) } ?? 0
+                    if since > capture.inviteCreatedAt {
+                        return (200, Data(#"{"signals":[],"count":0}"#.utf8))
+                    }
+                }
                 return (200, Data(signalsJSON.utf8))
             }
             if path.hasSuffix("/users") || path.hasSuffix("/household/users") {
@@ -309,7 +423,7 @@ final class PushWakeTests: XCTestCase {
         return model
     }
 
-    private func inviteJSON(createdAt: UInt64) -> String {
+    private func inviteJSON(createdAt: UInt64, fingerprint: String? = nil) -> String {
         let callId = twFill(0x51, 16).twHex
         let member = twFill(0x61, 32).twHex
         let device = twFill(0x62, 32).twHex
@@ -319,7 +433,7 @@ final class PushWakeTests: XCTestCase {
             .replacingOccurrences(of: "\n", with: "\\n")
         return "{\"signals\":[{\"call_id\":\"\(callId)\",\"kind\":\"invite\","
             + "\"from_member_pubkey\":\"\(member)\",\"from_device_pubkey\":\"\(device)\","
-            + "\"media_fingerprint\":\"\(Self.fingerprint)\",\"payload\":\"\(payload)\","
+            + "\"media_fingerprint\":\"\(fingerprint ?? Self.fingerprint)\",\"payload\":\"\(payload)\","
             + "\"created_at\":\(createdAt)}],\"count\":1}"
     }
 
@@ -344,6 +458,53 @@ final class PushWakeTests: XCTestCase {
         // A second wake for the same call must not double-ring.
         let again = await model.handleVoIPWake()
         XCTAssertEqual(again, .suppressDuplicate(callId: callId))
+    }
+
+    @MainActor
+    func testModelWakeWithMismatchedFingerprintStillRingsRealCall() async {
+        // The live bug: a real invite whose fingerprint does not
+        // validate in this build's format must still ring; the
+        // fingerprint check runs when the call is answered.
+        let capture = WakeCapture()
+        let now = UInt64(Date().timeIntervalSince1970)
+        let bad = "SHA-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+        let model = await enrolledWakeModel(
+            capture: capture, signalsJSON: inviteJSON(createdAt: now, fingerprint: bad))
+        let decision = await model.handleVoIPWake()
+        guard case .reportInvite(let callId, _, _) = decision else {
+            return XCTFail("expected reportInvite, got \(decision)")
+        }
+        guard case .incoming(let ringing, _, _) = model.callPhase else {
+            return XCTFail("expected incoming phase, got \(model.callPhase)")
+        }
+        XCTAssertEqual(ringing, callId)
+    }
+
+    @MainActor
+    func testModelWakeStillRingsWhenPollCursorAdvancedPastInvite() async {
+        // The launch/foreground poll sets its cursor to launch
+        // time, past this invite; the wake must fetch the full
+        // pending list (since=0), not the poll cursor's window.
+        let capture = WakeCapture()
+        capture.honorSince = true
+        let now = UInt64(Date().timeIntervalSince1970)
+        capture.inviteCreatedAt = now - 10
+        let model = await enrolledWakeModel(
+            capture: capture, signalsJSON: inviteJSON(createdAt: now - 10))
+        await model.pollCallSignalsOnce()
+        XCTAssertEqual(model.callPhase, .idle)
+        let decision = await model.handleVoIPWake()
+        guard case .reportInvite(let callId, _, _) = decision else {
+            return XCTFail("expected reportInvite, got \(decision)")
+        }
+        guard case .incoming(let ringing, _, _) = model.callPhase else {
+            return XCTFail("expected incoming phase, got \(model.callPhase)")
+        }
+        XCTAssertEqual(ringing, callId)
+        XCTAssertTrue(
+            capture.signalQueries.contains("since=0"),
+            "wake must fetch with since=0, saw \(capture.signalQueries)"
+        )
     }
 
     @MainActor

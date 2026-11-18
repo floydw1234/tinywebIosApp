@@ -47,17 +47,147 @@ public enum PushWake {
         ["platform": apnsPlatform]
     }
 
-    /// The newest still-live invite in a fetched signal batch,
-    /// or nil when the wake found no ringable call.
+    /// Signal kinds that close a call: a later one of these for
+    /// the same call means its invite was already answered,
+    /// declined, or ended and must not ring.
+    private static let resolvingKinds: Set<String> = ["accept", "decline", "end"]
+
+    /// True when a later signal in the same list resolves the
+    /// invite at `index` (answered, declined, or ended). List
+    /// order is the box's order (oldest first); a resolving
+    /// signal also counts when its timestamp is not older.
+    private static func isResolved(
+        invite: NodeCallSignal, index: Int, in signals: [NodeCallSignal]
+    ) -> Bool {
+        for (otherIndex, other) in signals.enumerated() {
+            guard other.call_id == invite.call_id,
+                  resolvingKinds.contains(other.kind) else { continue }
+            if otherIndex > index || other.created_at > invite.created_at {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isExpired(_ invite: NodeCallSignal, now: UInt64) -> Bool {
+        // A future timestamp is clock skew, not age.
+        guard invite.created_at <= now else { return false }
+        return now - invite.created_at > liveInviteWindow
+    }
+
+    private static func isWrongMember(
+        _ invite: NodeCallSignal, users: [NodeUser], myMemberHex: String?
+    ) -> Bool {
+        if let myMemberHex, invite.from_member_pubkey == myMemberHex {
+            return true
+        }
+        // With no household list loaded there is nobody to check
+        // against; the fetch itself is scoped to this member.
+        guard !users.isEmpty else { return false }
+        return !users.contains { $0.pubkey == invite.from_member_pubkey }
+    }
+
+    /// The full wake decision over one fetched signal list,
+    /// with the counts and reason the Push log records.
+    public static func evaluate(
+        signals: [NodeCallSignal],
+        users: [NodeUser],
+        now: UInt64,
+        ringingCallId: String?,
+        myMemberHex: String? = nil
+    ) -> WakeEvaluation {
+        let invites = signals.enumerated().filter { $0.element.kind == "invite" }
+        func rejected(
+            _ reason: WakeRejection, _ invite: NodeCallSignal
+        ) -> WakeEvaluation {
+            WakeEvaluation(
+                decision: .reportPlaceholder,
+                signalCount: signals.count,
+                inviteCount: invites.count,
+                chosenCallId: nil,
+                rejection: reason,
+                rejectedCallId: invite.call_id,
+                rejectedFromMemberHex: invite.from_member_pubkey
+            )
+        }
+        // A call already ringing in-app is ringable by
+        // definition: attach to it, never re-ring or replace it
+        // with a placeholder.
+        if let ringingCallId,
+           let ringing = invites.first(where: { $0.element.call_id == ringingCallId }),
+           !isResolved(invite: ringing.element, index: ringing.offset, in: signals) {
+            return WakeEvaluation(
+                decision: .suppressDuplicate(callId: ringingCallId),
+                signalCount: signals.count,
+                inviteCount: invites.count,
+                chosenCallId: ringingCallId,
+                rejection: nil,
+                rejectedCallId: nil,
+                rejectedFromMemberHex: nil
+            )
+        }
+        // Newest first: later list position wins ties, as the
+        // box returns signals oldest first.
+        let newestFirst = invites.sorted {
+            if $0.element.created_at != $1.element.created_at {
+                return $0.element.created_at > $1.element.created_at
+            }
+            return $0.offset > $1.offset
+        }
+        var newestRejection: WakeEvaluation?
+        for candidate in newestFirst {
+            let invite = candidate.element
+            if isExpired(invite, now: now) {
+                if newestRejection == nil { newestRejection = rejected(.expired, invite) }
+                continue
+            }
+            if isResolved(invite: invite, index: candidate.offset, in: signals) {
+                if newestRejection == nil { newestRejection = rejected(.resolved, invite) }
+                continue
+            }
+            if isWrongMember(invite, users: users, myMemberHex: myMemberHex) {
+                if newestRejection == nil { newestRejection = rejected(.wrongMember, invite) }
+                continue
+            }
+            // Ringing needs no media: SDP and fingerprint are
+            // validated when the call is answered, not here.
+            let callerName = users.first { $0.pubkey == invite.from_member_pubkey }?
+                .username ?? "TinyWeb call"
+            return WakeEvaluation(
+                decision: .reportInvite(
+                    callId: invite.call_id,
+                    callerName: callerName,
+                    hasVideo: CallMedia.fromSDP(invite.payload) == .video
+                ),
+                signalCount: signals.count,
+                inviteCount: invites.count,
+                chosenCallId: invite.call_id,
+                rejection: nil,
+                rejectedCallId: nil,
+                rejectedFromMemberHex: nil
+            )
+        }
+        if let newestRejection { return newestRejection }
+        return WakeEvaluation(
+            decision: .reportPlaceholder,
+            signalCount: signals.count,
+            inviteCount: invites.count,
+            chosenCallId: nil,
+            rejection: .noneInList,
+            rejectedCallId: nil,
+            rejectedFromMemberHex: nil
+        )
+    }
+
+    /// The newest still-live, unresolved invite in a fetched
+    /// signal batch, or nil when the wake found no ringable call.
     public static func liveInvite(
         in signals: [NodeCallSignal], now: UInt64
     ) -> NodeCallSignal? {
-        signals.last { signal in
-            guard signal.kind == "invite", !signal.payload.isEmpty else { return false }
-            // A future timestamp is clock skew, not age.
-            guard signal.created_at <= now else { return true }
-            return now - signal.created_at <= liveInviteWindow
-        }
+        let evaluation = evaluate(
+            signals: signals, users: [], now: now, ringingCallId: nil)
+        guard let callId = evaluation.chosenCallId else { return nil }
+        return signals.last { $0.call_id == callId && $0.kind == "invite" }
     }
 
     /// What CallKit must do for one wake. Every wake that is not
@@ -66,21 +196,13 @@ public enum PushWake {
         signals: [NodeCallSignal],
         users: [NodeUser],
         now: UInt64,
-        ringingCallId: String?
+        ringingCallId: String?,
+        myMemberHex: String? = nil
     ) -> WakeDecision {
-        guard let invite = liveInvite(in: signals, now: now) else {
-            return .reportPlaceholder
-        }
-        if ringingCallId == invite.call_id {
-            return .suppressDuplicate(callId: invite.call_id)
-        }
-        let callerName = users.first { $0.pubkey == invite.from_member_pubkey }?
-            .username ?? "TinyWeb call"
-        return .reportInvite(
-            callId: invite.call_id,
-            callerName: callerName,
-            hasVideo: CallMedia.fromSDP(invite.payload) == .video
-        )
+        evaluate(
+            signals: signals, users: users, now: now,
+            ringingCallId: ringingCallId, myMemberHex: myMemberHex
+        ).decision
     }
 
     /// The CallKit call UUID for a 16-byte call id (hex), so the
@@ -95,6 +217,44 @@ public enum PushWake {
             bytes[8], bytes[9], bytes[10], bytes[11],
             bytes[12], bytes[13], bytes[14], bytes[15]
         ))
+    }
+}
+
+/// Why the newest invite in a wake fetch was not picked.
+public enum WakeRejection: String, Equatable {
+    case noneInList = "none in list"
+    case expired
+    case resolved
+    case wrongMember = "wrong member"
+}
+
+/// One wake decision plus the counts and reason behind it,
+/// so the handler can log exactly what it saw and chose.
+public struct WakeEvaluation: Equatable {
+    public var decision: WakeDecision
+    public var signalCount: Int
+    public var inviteCount: Int
+    public var chosenCallId: String?
+    public var rejection: WakeRejection?
+    public var rejectedCallId: String?
+    public var rejectedFromMemberHex: String?
+
+    /// One-line, log-safe summary: counts and 8-char id
+    /// prefixes only, never a full id or token.
+    public var logSummary: String {
+        if let chosenCallId {
+            return "fetched \(signalCount) signals, \(inviteCount) invites; "
+                + "picked call \(String(chosenCallId.prefix(8)))"
+        }
+        if let rejection {
+            var summary = "fetched \(signalCount) signals, \(inviteCount) invites; "
+                + "no ringable invite: \(rejection.rawValue)"
+            if let rejectedCallId {
+                summary += " (newest rejected call \(String(rejectedCallId.prefix(8))))"
+            }
+            return summary
+        }
+        return "fetched \(signalCount) signals, \(inviteCount) invites"
     }
 }
 

@@ -2121,7 +2121,7 @@ public final class AppModel: ObservableObject {
     /// tests; the PushKit delegate calls it through the manager.
     public func handleVoIPWake() async -> WakeDecision {
         guard let client = signedClient else {
-            VoIPPushManager.log.info("Wake arrived before enrollment; reporting a placeholder call")
+            VoIPPushManager.log.info("Wake arrived before enrollment; fetched 0 signals, 0 invites; reporting a placeholder call")
             return .reportPlaceholder
         }
         let ringingCallId: String? = {
@@ -2129,39 +2129,57 @@ public final class AppModel: ObservableObject {
             return nil
         }()
         let now = UInt64(Date().timeIntervalSince1970)
-        // Look back past the poll cursor: an invite that woke a
-        // killed app predates this launch's cursor.
-        let since: UInt64 = now > 120 ? now - 120 : 0
+        // Full pending list, never the poll cursor: the launch
+        // or foreground poll may already have advanced its
+        // cursor past the invite that caused this wake.
         let signals: [NodeCallSignal]
         do {
-            signals = try await client.getCallSignals(since: since)
+            signals = try await client.getCallSignals(since: 0)
         } catch {
-            VoIPPushManager.log.error("Wake signal fetch failed: \(error.localizedDescription, privacy: .public)")
+            VoIPPushManager.log.error("Wake signal fetch failed: fetched 0 signals, 0 invites; \(error.localizedDescription, privacy: .public)")
             return .reportPlaceholder
         }
         if users.isEmpty, let fetched = try? await client.getUsers() {
             users = fetched
         }
-        let decision = PushWake.decide(
-            signals: signals, users: users, now: now, ringingCallId: ringingCallId)
+        let evaluation = PushWake.evaluate(
+            signals: signals, users: users, now: now,
+            ringingCallId: ringingCallId, myMemberHex: myPubkeyHex)
+        VoIPPushManager.log.info("Wake decision: \(evaluation.logSummary, privacy: .public)")
+        let decision = evaluation.decision
         switch decision {
         case .suppressDuplicate(let callId):
-            VoIPPushManager.log.info("Wake duplicates the in-app ring for call \(callId, privacy: .public)")
+            // Already ringing in-app is ringable by definition:
+            // that call is the wake's call, so leave the engine
+            // and its ring exactly as they are.
+            VoIPPushManager.log.info("Wake duplicates the in-app ring for call \(String(callId.prefix(8)), privacy: .public); attaching to the ringing call")
             return decision
         case .reportPlaceholder:
-            VoIPPushManager.log.info("Wake found no live call waiting")
+            VoIPPushManager.log.info("Wake found no live call waiting; reporting a placeholder call")
             return decision
         case .reportInvite(let callId, _, _):
-            for signal in signals {
+            // Feed only the chosen call's own signals, its
+            // invite first: signals for other calls (or a later
+            // resolver, which the decision already excluded)
+            // must not tear down or busy-decline this ring.
+            var fedInvite = false
+            for signal in signals where signal.call_id == callId {
+                if signal.kind == "invite" {
+                    if fedInvite { continue }
+                    fedInvite = true
+                } else if signal.kind != "candidate" {
+                    continue
+                }
                 if signal.created_at > callCursor { callCursor = signal.created_at }
                 await handleCallSignal(signal)
             }
-            // The engine declines unverifiable or busy invites;
-            // only a call it actually rings may go to CallKit.
+            // Only a call the engine actually rings may go to
+            // CallKit with the caller's name on it.
             if case .incoming(let id, _, _) = callPhase, id == callId {
                 return decision
             }
-            VoIPPushManager.log.info("Wake invite was not ringable; reporting a placeholder call")
+            let phaseName = String(describing: callPhase)
+            VoIPPushManager.log.info("Wake invite was not ringable; reporting a placeholder call (call \(String(callId.prefix(8)), privacy: .public), phase \(phaseName, privacy: .public))")
             return .reportPlaceholder
         }
     }
@@ -2452,12 +2470,20 @@ public final class AppModel: ObservableObject {
     }
 
     /// Handles one polled signal. Busy calls auto-decline new
-    /// invites; fingerprints on invite/accept are checked against
-    /// the SDP they arrived with.
+    /// invites (a repeat of the ringing invite is ignored, not
+    /// declined); the fingerprint on an accept is checked here,
+    /// and an invite's fingerprint is checked in `answerCall`
+    /// when the call is answered, never before it rings.
     public func handleCallSignal(_ signal: NodeCallSignal) async {
         let now = UInt64(Date().timeIntervalSince1970)
         switch signal.kind {
         case "invite":
+            // A second copy of the invite already ringing here
+            // (the poll and a wake can both deliver it) is that
+            // same ring, never a busy decline of it.
+            if signal.call_id == activeCallIdHex, case .incoming = callPhase {
+                return
+            }
             if Calls.shouldAutoDeclineInvite(hasActiveCall: callPhase.isActive) {
                 if let callId = try? TinyWebHex.decode(signal.call_id),
                    let toMember = try? TinyWebHex.decode(signal.from_member_pubkey),
@@ -2466,21 +2492,16 @@ public final class AppModel: ObservableObject {
                 }
                 return
             }
-            guard !signal.payload.isEmpty else { return }
             // A ring that already expired while we were away is a
             // missed call, not a fresh ring.
             if now > signal.created_at, now - signal.created_at > 45 {
                 markMissedCall(from: signal.from_member_pubkey)
                 return
             }
-            guard Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
-                if let callId = try? TinyWebHex.decode(signal.call_id),
-                   let toMember = try? TinyWebHex.decode(signal.from_member_pubkey),
-                   let toDevice = try? TinyWebHex.decode(signal.from_device_pubkey) {
-                    await sendSignal(kind: "decline", callId: callId, toMember: toMember, toDevice: toDevice)
-                }
-                return
-            }
+            // No media gate on ringing: SDP/fingerprint are
+            // validated in answerCall when the call is answered,
+            // so an invite whose media does not validate yet
+            // still rings with the caller's name.
             activeCallIdHex = signal.call_id
             activePeerMemberHex = signal.from_member_pubkey
             activePeerDeviceHex = signal.from_device_pubkey
