@@ -140,11 +140,28 @@ struct CallControlItem: Identifiable, Equatable {
 }
 
 /// The in-call control bar's contents and metrics. Every
-/// control is the same fixed square, so the glass buttons
-/// render as equal round pills and the panel hugs the row.
+/// control is the same square, sized from the container width
+/// so five controls plus spacing and padding always fit.
 enum CallControls {
     static let controlWidth: CGFloat = 60
     static let controlHeight: CGFloat = 60
+    static let maxButtonSize: CGFloat = 60
+    static let minButtonSize: CGFloat = 44
+    static let interButtonSpacing: CGFloat = 8
+    static let panelHorizontalPadding: CGFloat = 12
+    static let screenHorizontalInset: CGFloat = 16
+
+    /// Button size that fits `count` controls in `containerWidth`:
+    /// size*count + spacing*(count-1) + panel padding + screen
+    /// insets <= containerWidth, clamped to [44, 60].
+    static func buttonSize(forContainerWidth containerWidth: CGFloat, count: Int) -> CGFloat {
+        guard count > 0 else { return maxButtonSize }
+        let reserved = screenHorizontalInset * 2
+            + panelHorizontalPadding * 2
+            + interButtonSpacing * CGFloat(count - 1)
+        let raw = (containerWidth - reserved) / CGFloat(count)
+        return min(maxButtonSize, max(minButtonSize, raw.rounded(.down)))
+    }
 
     static func items(
         isMuted: Bool, isSpeakerOn: Bool, isCameraOn: Bool, media: CallMedia
@@ -210,10 +227,13 @@ struct InCallView: View {
                         RTCVideoViewWrapper(track: local)
                             .frame(width: 96, height: 128)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .padding()
+                            .clipped()
+                            .padding(.top, 12)
+                            .padding(.trailing, 16)
                     }
                     Spacer()
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             VStack {
                 Spacer()
@@ -223,56 +243,64 @@ struct InCallView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 10) {
-            ForEach(CallControls.items(
-                isMuted: model.isMuted,
-                isSpeakerOn: model.isSpeakerOn,
-                isCameraOn: model.isCameraOn,
-                media: media
-            )) { item in
-                controlButton(item: item)
+        let items = CallControls.items(
+            isMuted: model.isMuted,
+            isSpeakerOn: model.isSpeakerOn,
+            isCameraOn: model.isCameraOn,
+            media: media
+        )
+        return GeometryReader { geo in
+            let size = CallControls.buttonSize(
+                forContainerWidth: geo.size.width, count: items.count
+            )
+            HStack(spacing: CallControls.interButtonSpacing) {
+                ForEach(items) { item in
+                    controlButton(item: item, size: size)
+                }
             }
+            .padding(.horizontal, CallControls.panelHorizontalPadding)
+            .padding(.vertical, 10)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+            .frame(width: geo.size.width, alignment: .center)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .fixedSize(horizontal: false, vertical: true)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
-        .padding(.horizontal)
+        .frame(height: CallControls.maxButtonSize + 36)
         .padding(.bottom, 8)
     }
 
     @ViewBuilder
-    private func controlButton(item: CallControlItem) -> some View {
+    private func controlButton(item: CallControlItem, size: CGFloat) -> some View {
         if item.isDestructive {
             Button(role: .destructive) { perform(item.kind) } label: {
-                controlLabel(item: item)
+                controlLabel(item: item, size: size)
             }
             .buttonStyle(.glassProminent)
             .tint(.red)
+            .frame(width: size, height: size)
             .accessibilityIdentifier("call.control.\(item.id)")
             .accessibilityLabel(item.title)
         } else {
             Button { perform(item.kind) } label: {
-                controlLabel(item: item)
+                controlLabel(item: item, size: size)
             }
             .buttonStyle(.glass)
+            .frame(width: size, height: size)
             .accessibilityIdentifier("call.control.\(item.id)")
             .accessibilityLabel(item.title)
         }
     }
 
-    /// Icon above a short single-line label in a fixed square:
-    /// the label can truncate but never wrap per-character, and
-    /// every control keeps the same width and height.
-    private func controlLabel(item: CallControlItem) -> some View {
-        VStack(spacing: 3) {
+    /// Icon above a short single-line label in a square sized to
+    /// fit the container: the label never wraps or clips.
+    private func controlLabel(item: CallControlItem, size: CGFloat) -> some View {
+        VStack(spacing: 2) {
             Image(systemName: item.systemImage)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
             Text(item.title)
-                .font(.caption2.weight(.medium))
+                .font(.system(size: 10, weight: .medium))
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
-        .frame(width: CallControls.controlWidth, height: CallControls.controlHeight)
+        .frame(width: size, height: size)
     }
 
     private func perform(_ kind: CallControlItem.Kind) {

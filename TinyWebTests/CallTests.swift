@@ -682,6 +682,28 @@ final class CallTests: XCTestCase {
         XCTAssertGreaterThan(CallControls.controlWidth, 0)
     }
 
+    func testControlBarButtonSizeFits375PointContainer() {
+        let size = CallControls.buttonSize(forContainerWidth: 375, count: 5)
+        let total = size * 5
+            + CallControls.interButtonSpacing * 4
+            + CallControls.panelHorizontalPadding * 2
+            + CallControls.screenHorizontalInset * 2
+        XCTAssertLessThanOrEqual(total, 375)
+        XCTAssertGreaterThanOrEqual(size, 56)
+        XCTAssertLessThanOrEqual(size, 60)
+    }
+
+    func testControlBarButtonSizeClampsAndShrinks() {
+        XCTAssertEqual(CallControls.buttonSize(forContainerWidth: 800, count: 5), CallControls.maxButtonSize)
+        let small = CallControls.buttonSize(forContainerWidth: 320, count: 5)
+        let totalSmall = small * 5
+            + CallControls.interButtonSpacing * 4
+            + CallControls.panelHorizontalPadding * 2
+            + CallControls.screenHorizontalInset * 2
+        XCTAssertLessThanOrEqual(totalSmall, 320)
+        XCTAssertGreaterThanOrEqual(small, CallControls.minButtonSize)
+    }
+
     func testInCallControlBarVoiceExposesThreeSingleLineControls() {
         let items = CallControls.items(
             isMuted: false, isSpeakerOn: false, isCameraOn: true, media: .voice
