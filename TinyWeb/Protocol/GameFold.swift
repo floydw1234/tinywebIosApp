@@ -16,13 +16,14 @@ public struct FoldedGame: Equatable {
     public var chess: ChessState? // chess only; nil for other kinds
     public var decidedDraw: Bool // the position is a decided draw, no finish record yet
     public var lastMoveActorHex: String? // who made the last applied move
+    public var domino: DominoState? // dominoes only; nil for other kinds
 
     public init(
         gameIdHex: String, gameKind: String, players: [String], lastSeq: UInt64,
         board: [Int]?, seatToMove: Int, finished: Bool,
         winnerHex: String?, decidedWinnerHex: String?, gap: Bool,
         chess: ChessState? = nil, decidedDraw: Bool = false,
-        lastMoveActorHex: String? = nil
+        lastMoveActorHex: String? = nil, domino: DominoState? = nil
     ) {
         self.gameIdHex = gameIdHex
         self.gameKind = gameKind
@@ -37,6 +38,7 @@ public struct FoldedGame: Equatable {
         self.chess = chess
         self.decidedDraw = decidedDraw
         self.lastMoveActorHex = lastMoveActorHex
+        self.domino = domino
     }
 }
 
@@ -59,6 +61,15 @@ public enum GameFold {
             ? Checkers.initialBoard()
             : (setout.game_kind == "connectfour" ? ConnectFour.initialBoard() : nil)
         var chess: ChessState? = setout.game_kind == "chess" ? ChessState.initial : nil
+        var domino: DominoState? = nil
+        if setout.game_kind == "dominoes",
+           let gid = try? TinyWebHex.decode(gameIdHex) {
+            let deal = Dominoes.deal(gameId: gid)
+            domino = DominoState(
+                hands: [deal.hand0, deal.hand1],
+                boneyard: deal.boneyard, chain: [], passes: 0
+            )
+        }
         var positionCounts: [String: Int] = [:]
         if let c = chess { positionCounts[c.positionKey()] = 1 }
         var lastMoveActorHex: String? = nil
@@ -117,6 +128,25 @@ public enum GameFold {
                             }
                         }
                     }
+                } else if var d = domino, players.count == 2 {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    if actorSeat == seatToMove,
+                       let mv = Dominoes.decodeMove(
+                           (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                       ),
+                       d.isLegal(mv, seat: seatToMove) {
+                        domino = d.applying(mv, seat: seatToMove)
+                        // A draw keeps the turn; a play or a pass
+                        // hands it over. Only plays and passes
+                        // can decide the game, so the finish
+                        // rule keys on them.
+                        if mv.isPlay || mv.action == Dominoes.passAction {
+                            seatToMove = 1 - seatToMove
+                            lastMoveActorHex = rec.actor_member_pubkey
+                        }
+                    }
                 } else if players.count == 2 {
                     seatToMove = 1 - seatToMove
                 }
@@ -159,6 +189,14 @@ public enum GameFold {
                 case .ongoing:
                     break
                 }
+            } else if let d = domino {
+                if let seat = d.emptiedWinner {
+                    decided = players[seat]
+                } else if let seat = d.blockedWinner() {
+                    decided = players[seat]
+                } else if d.isBlockedDraw {
+                    decidedDraw = true
+                }
             }
         }
         return FoldedGame(
@@ -174,7 +212,8 @@ public enum GameFold {
             gap: gap,
             chess: chess,
             decidedDraw: decidedDraw,
-            lastMoveActorHex: lastMoveActorHex
+            lastMoveActorHex: lastMoveActorHex,
+            domino: domino
         )
     }
 

@@ -3226,6 +3226,13 @@ public final class AppModel: ObservableObject {
         await setOut(gameKind: "connectfour", opponent: opponent)
     }
 
+    /// Set out a new dominoes game: I sit at seat 0 and
+    /// lead. The deal comes from the game id, the same on
+    /// both phones.
+    public func setOutDominoes(opponent: NodeUser) async {
+        await setOut(gameKind: "dominoes", opponent: opponent)
+    }
+
     private func setOut(gameKind: String, opponent: NodeUser) async {
         guard let client = signedClient else { return }
         do {
@@ -3252,6 +3259,10 @@ public final class AppModel: ObservableObject {
 
     public func makeConnectFourMove(game: FoldedGame, column: Int) async {
         await postGameRecord(game: game, kind: "move", payload: ConnectFour.encodeMove(column))
+    }
+
+    public func makeDominoMove(game: FoldedGame, move: Dominoes.Move) async {
+        await postGameRecord(game: game, kind: "move", payload: Dominoes.encodeMove(move))
     }
 
     public func resignGame(game: FoldedGame) async {

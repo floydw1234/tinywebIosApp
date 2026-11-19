@@ -43,6 +43,8 @@ struct GameRoomView: View {
                             Text("♞").font(.title)
                         } else if game.gameKind == "connectfour" {
                             Image(systemName: "square.grid.3x3.fill").font(.title2)
+                        } else if game.gameKind == "dominoes" {
+                            Image(systemName: "rectangle.split.2x1").font(.title2)
                         } else {
                             Image(systemName: "checkerboard.rectangle").font(.title2)
                         }
@@ -68,9 +70,14 @@ struct GameRoomView: View {
                     Button {
                         pickingFor = nil
                         Task {
-                            if kind == "chess" {
+                            switch kind {
+                            case "chess":
                                 await model.setOutChess(opponent: user)
-                            } else {
+                            case "connectfour":
+                                await model.setOutConnectFour(opponent: user)
+                            case "dominoes":
+                                await model.setOutDominoes(opponent: user)
+                            default:
                                 await model.setOutCheckers(opponent: user)
                             }
                         }
@@ -99,6 +106,13 @@ struct GameRoomView: View {
                     pickingFor = "connectfour"
                 } label: {
                     Label("Set out Connect Four", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    pickingFor = "dominoes"
+                } label: {
+                    Label("Set out dominoes", systemImage: "plus")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
@@ -159,6 +173,7 @@ func gameKindTitle(_ gameKind: String) -> String {
     case "chess": return "Chess"
     case "checkers": return "Checkers"
     case "connectfour": return "Connect Four"
+    case "dominoes": return "Dominoes"
     default: return gameKind.capitalized
     }
 }
@@ -213,6 +228,8 @@ struct GameMatchView: View {
                         ChessBoardView(model: model, game: game)
                     } else if game.gameKind == "connectfour" {
                         ConnectFourBoardView(model: model, game: game)
+                    } else if game.gameKind == "dominoes" {
+                        DominoesBoardView(model: model, game: game)
                     } else {
                         CheckersBoardView(model: model, game: game)
                     }
