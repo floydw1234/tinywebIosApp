@@ -3233,6 +3233,13 @@ public final class AppModel: ObservableObject {
         await setOut(gameKind: "dominoes", opponent: opponent)
     }
 
+    /// Set out a new backgammon game: I sit at seat 0 and
+    /// take the first turn. The dice come from the game id,
+    /// the same on both phones.
+    public func setOutBackgammon(opponent: NodeUser) async {
+        await setOut(gameKind: "backgammon", opponent: opponent)
+    }
+
     private func setOut(gameKind: String, opponent: NodeUser) async {
         guard let client = signedClient else { return }
         do {
@@ -3263,6 +3270,14 @@ public final class AppModel: ObservableObject {
 
     public func makeDominoMove(game: FoldedGame, move: Dominoes.Move) async {
         await postGameRecord(game: game, kind: "move", payload: Dominoes.encodeMove(move))
+    }
+
+    public func makeBackgammonMove(game: FoldedGame, move: Backgammon.Move) async {
+        await postGameRecord(game: game, kind: "move", payload: Backgammon.encodeMove(move))
+    }
+
+    public func endBackgammonTurn(game: FoldedGame) async {
+        await postGameRecord(game: game, kind: "move", payload: Backgammon.encodeEndTurn())
     }
 
     public func resignGame(game: FoldedGame) async {

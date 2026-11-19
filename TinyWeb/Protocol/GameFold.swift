@@ -17,13 +17,15 @@ public struct FoldedGame: Equatable {
     public var decidedDraw: Bool // the position is a decided draw, no finish record yet
     public var lastMoveActorHex: String? // who made the last applied move
     public var domino: DominoState? // dominoes only; nil for other kinds
+    public var backgammon: BackgammonState? // backgammon only; nil for other kinds
 
     public init(
         gameIdHex: String, gameKind: String, players: [String], lastSeq: UInt64,
         board: [Int]?, seatToMove: Int, finished: Bool,
         winnerHex: String?, decidedWinnerHex: String?, gap: Bool,
         chess: ChessState? = nil, decidedDraw: Bool = false,
-        lastMoveActorHex: String? = nil, domino: DominoState? = nil
+        lastMoveActorHex: String? = nil, domino: DominoState? = nil,
+        backgammon: BackgammonState? = nil
     ) {
         self.gameIdHex = gameIdHex
         self.gameKind = gameKind
@@ -39,6 +41,7 @@ public struct FoldedGame: Equatable {
         self.decidedDraw = decidedDraw
         self.lastMoveActorHex = lastMoveActorHex
         self.domino = domino
+        self.backgammon = backgammon
     }
 }
 
@@ -61,6 +64,9 @@ public enum GameFold {
             ? Checkers.initialBoard()
             : (setout.game_kind == "connectfour" ? ConnectFour.initialBoard() : nil)
         var chess: ChessState? = setout.game_kind == "chess" ? ChessState.initial : nil
+        var backgammon: BackgammonState? = setout.game_kind == "backgammon"
+            ? Backgammon.initialState(gameId: (try? TinyWebHex.decode(gameIdHex)) ?? Data())
+            : nil
         var domino: DominoState? = nil
         if setout.game_kind == "dominoes",
            let gid = try? TinyWebHex.decode(gameIdHex) {
@@ -126,6 +132,26 @@ public enum GameFold {
                                 seatToMove = 1 - seatToMove
                                 lastMoveActorHex = rec.actor_member_pubkey
                             }
+                        }
+                    }
+                } else if let bg = backgammon, players.count == 2 {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    let payloadData = (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                    if actorSeat == seatToMove,
+                       Backgammon.winner(state: bg) == nil {
+                        if Backgammon.isEndTurn(payloadData) {
+                            if let next = Backgammon.endTurn(state: bg) {
+                                backgammon = next
+                                seatToMove = next.seatToMove
+                                lastMoveActorHex = rec.actor_member_pubkey
+                            }
+                        } else if let mv = Backgammon.decodeMove(payloadData),
+                                  let next = Backgammon.apply(state: bg, move: mv) {
+                            backgammon = next
+                            seatToMove = next.seatToMove
+                            lastMoveActorHex = rec.actor_member_pubkey
                         }
                     }
                 } else if var d = domino, players.count == 2 {
@@ -197,6 +223,10 @@ public enum GameFold {
                 } else if d.isBlockedDraw {
                     decidedDraw = true
                 }
+            } else if let bg = backgammon {
+                if let seat = Backgammon.winner(state: bg) {
+                    decided = players[seat]
+                }
             }
         }
         return FoldedGame(
@@ -213,7 +243,8 @@ public enum GameFold {
             chess: chess,
             decidedDraw: decidedDraw,
             lastMoveActorHex: lastMoveActorHex,
-            domino: domino
+            domino: domino,
+            backgammon: backgammon
         )
     }
 
