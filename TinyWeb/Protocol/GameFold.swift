@@ -21,6 +21,8 @@ public struct FoldedGame: Equatable {
     public var battleship: BattleshipState? // battleship only; nil for other kinds
     public var crazyEights: CrazyEightsState? // crazy eights only; nil for other kinds
     public var telephone: TelephoneState? // telephone only; nil for other kinds
+    public var createdAt: UInt64 // the setout's time; orders games across chains
+    public var tournamentKind: String? // tournament only: the bracket's game kind
 
     public init(
         gameIdHex: String, gameKind: String, players: [String], lastSeq: UInt64,
@@ -31,7 +33,9 @@ public struct FoldedGame: Equatable {
         backgammon: BackgammonState? = nil,
         battleship: BattleshipState? = nil,
         crazyEights: CrazyEightsState? = nil,
-        telephone: TelephoneState? = nil
+        telephone: TelephoneState? = nil,
+        createdAt: UInt64 = 0,
+        tournamentKind: String? = nil
     ) {
         self.gameIdHex = gameIdHex
         self.gameKind = gameKind
@@ -51,6 +55,8 @@ public struct FoldedGame: Equatable {
         self.battleship = battleship
         self.crazyEights = crazyEights
         self.telephone = telephone
+        self.createdAt = createdAt
+        self.tournamentKind = tournamentKind
     }
 }
 
@@ -409,7 +415,12 @@ public enum GameFold {
             backgammon: backgammon,
             battleship: battleship,
             crazyEights: crazyEights,
-            telephone: telephone
+            telephone: telephone,
+            createdAt: setout.created_at,
+            tournamentKind: setout.game_kind == "tournament"
+                ? (try? TinyWebHex.decode(setout.payload))
+                    .flatMap { String(data: $0, encoding: .utf8) }
+                : nil
         )
     }
 
