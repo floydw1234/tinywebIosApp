@@ -3240,6 +3240,12 @@ public final class AppModel: ObservableObject {
         await setOut(gameKind: "backgammon", opponent: opponent)
     }
 
+    /// Set out a new battleship game: I sit at seat 0 and
+    /// shoot first, once both fleets are committed.
+    public func setOutBattleship(opponent: NodeUser) async {
+        await setOut(gameKind: "battleship", opponent: opponent)
+    }
+
     private func setOut(gameKind: String, opponent: NodeUser) async {
         guard let client = signedClient else { return }
         do {
@@ -3278,6 +3284,10 @@ public final class AppModel: ObservableObject {
 
     public func endBackgammonTurn(game: FoldedGame) async {
         await postGameRecord(game: game, kind: "move", payload: Backgammon.encodeEndTurn())
+    }
+
+    public func postBattleshipAction(game: FoldedGame, payload: Data) async {
+        await postGameRecord(game: game, kind: "move", payload: payload)
     }
 
     public func resignGame(game: FoldedGame) async {

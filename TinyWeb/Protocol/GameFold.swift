@@ -18,6 +18,7 @@ public struct FoldedGame: Equatable {
     public var lastMoveActorHex: String? // who made the last applied move
     public var domino: DominoState? // dominoes only; nil for other kinds
     public var backgammon: BackgammonState? // backgammon only; nil for other kinds
+    public var battleship: BattleshipState? // battleship only; nil for other kinds
 
     public init(
         gameIdHex: String, gameKind: String, players: [String], lastSeq: UInt64,
@@ -25,7 +26,8 @@ public struct FoldedGame: Equatable {
         winnerHex: String?, decidedWinnerHex: String?, gap: Bool,
         chess: ChessState? = nil, decidedDraw: Bool = false,
         lastMoveActorHex: String? = nil, domino: DominoState? = nil,
-        backgammon: BackgammonState? = nil
+        backgammon: BackgammonState? = nil,
+        battleship: BattleshipState? = nil
     ) {
         self.gameIdHex = gameIdHex
         self.gameKind = gameKind
@@ -42,6 +44,7 @@ public struct FoldedGame: Equatable {
         self.lastMoveActorHex = lastMoveActorHex
         self.domino = domino
         self.backgammon = backgammon
+        self.battleship = battleship
     }
 }
 
@@ -64,6 +67,9 @@ public enum GameFold {
             ? Checkers.initialBoard()
             : (setout.game_kind == "connectfour" ? ConnectFour.initialBoard() : nil)
         var chess: ChessState? = setout.game_kind == "chess" ? ChessState.initial : nil
+        var battleship: BattleshipState? = setout.game_kind == "battleship"
+            ? BattleshipState(commits: [nil, nil], shotsBy: [[], []], reveals: [nil, nil])
+            : nil
         var backgammon: BackgammonState? = setout.game_kind == "backgammon"
             ? Backgammon.initialState(gameId: (try? TinyWebHex.decode(gameIdHex)) ?? Data())
             : nil
@@ -154,6 +160,78 @@ public enum GameFold {
                             lastMoveActorHex = rec.actor_member_pubkey
                         }
                     }
+                } else if var bs = battleship, players.count == 2 {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    let payloadData = (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                    if let seat = actorSeat, !payloadData.isEmpty {
+                        let action = Int(payloadData[payloadData.startIndex])
+                        switch action {
+                        case Battleship.actionCommit:
+                            if payloadData.count == 33, bs.commits[seat] == nil {
+                                bs.commits[seat] = payloadData.subdata(in: 1..<33)
+                                battleship = bs
+                            }
+                        case Battleship.actionShot:
+                            if payloadData.count == 2, bs.shooterToMove == seat {
+                                let cell = Int(payloadData[payloadData.startIndex + 1])
+                                if cell < 100,
+                                   !bs.shotsBy[seat].contains(where: { $0.cell == cell }) {
+                                    bs.shotsBy[seat].append(BattleshipShot(cell: cell))
+                                    battleship = bs
+                                }
+                            }
+                        case Battleship.actionAnswer:
+                            if let pending = bs.pendingShot, pending.shooter != seat,
+                               payloadData.count >= 3 {
+                                let cell = Int(payloadData[payloadData.startIndex + 1])
+                                let result = Int(payloadData[payloadData.startIndex + 2])
+                                if cell == pending.shot.cell, result <= 2 {
+                                    var shipId: Int? = nil
+                                    if result == 2, payloadData.count == 4 {
+                                        shipId = Int(payloadData[payloadData.startIndex + 3])
+                                    }
+                                    let idx = bs.shotsBy[pending.shooter].count - 1
+                                    bs.shotsBy[pending.shooter][idx].result = result
+                                    bs.shotsBy[pending.shooter][idx].shipId = shipId
+                                    battleship = bs
+                                }
+                            }
+                        case Battleship.actionReveal:
+                            if payloadData.count == 43, bs.reveals[seat] == nil,
+                               let fleet = Battleship.decodeFleet(payloadData.subdata(in: 33..<43)),
+                               Battleship.isValidFleet(fleet) {
+                                let salt = payloadData.subdata(in: 1..<33)
+                                bs.reveals[seat] = fleet
+                                if let commit = bs.commits[seat] {
+                                    let member = (try? TinyWebHex.decode(players[seat])) ?? Data()
+                                    let gid = (try? TinyWebHex.decode(gameIdHex)) ?? Data()
+                                    if Battleship.commitment(
+                                        gameId: gid, member: member, salt: salt, fleet: fleet
+                                    ) != commit {
+                                        bs.cheatSeat = seat
+                                    } else if !Battleship.answersAreTrue(
+                                        state: bs, defender: seat, fleet: fleet
+                                    ) {
+                                        bs.cheatSeat = seat
+                                    }
+                                } else {
+                                    bs.cheatSeat = seat // revealed without committing
+                                }
+                                battleship = bs
+                            }
+                        default:
+                            break
+                        }
+                        if let now = battleship {
+                            if let pending = now.pendingShot {
+                                seatToMove = 1 - pending.shooter
+                            } else if let next = now.shooterToMove {
+                                seatToMove = next
+                            }
+                        }
+                    }
                 } else if var d = domino, players.count == 2 {
                     let actorSeat = players.firstIndex {
                         $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
@@ -227,6 +305,14 @@ public enum GameFold {
                 if let seat = Backgammon.winner(state: bg) {
                     decided = players[seat]
                 }
+            } else if let bs = battleship {
+                if let cheat = bs.cheatSeat {
+                    decided = players[1 - cheat]
+                } else if bs.hitsScored(by: 0) >= Battleship.totalHits {
+                    decided = players[0]
+                } else if bs.hitsScored(by: 1) >= Battleship.totalHits {
+                    decided = players[1]
+                }
             }
         }
         return FoldedGame(
@@ -244,7 +330,8 @@ public enum GameFold {
             decidedDraw: decidedDraw,
             lastMoveActorHex: lastMoveActorHex,
             domino: domino,
-            backgammon: backgammon
+            backgammon: backgammon,
+            battleship: battleship
         )
     }
 
