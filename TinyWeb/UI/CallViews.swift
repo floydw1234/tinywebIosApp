@@ -217,7 +217,26 @@ struct InCallView: View {
                         .font(.system(size: 72)).foregroundStyle(.secondary)
                     Text(model.userName(forPubkeyHex: partnerHex))
                         .font(.title3).bold()
-                    Text("In call").font(.subheadline).foregroundStyle(.secondary)
+                    Text(model.isReconnecting ? "Reconnecting…" : "In call")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(model.callQuality.label)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("call.quality")
+                }
+            }
+            if media == .video {
+                VStack {
+                    if model.isReconnecting {
+                        Text("Reconnecting…")
+                            .font(.subheadline).bold()
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .glassEffect(.regular, in: Capsule())
+                            .padding(.top, 12)
+                    }
+                    Text(model.callQuality.label)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("call.quality")
+                    Spacer()
                 }
             }
             if media == .video, let local = model.localVideoTrack {

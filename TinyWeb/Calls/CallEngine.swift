@@ -80,6 +80,7 @@ public struct CallAudioGate: Equatable {
 public enum CallConnectionState: Equatable {
     case connecting
     case connected
+    case disconnected
     case failed
     case closed
 }
@@ -140,6 +141,10 @@ public final class CallEngine: NSObject {
     // MARK: Media + peer connection
 
     public func prepare(wantsVideo: Bool) {
+        prepare(wantsVideo: wantsVideo, iceServers: CallIceConfiguration.servers(relay: []))
+    }
+
+    public func prepare(wantsVideo: Bool, iceServers: [IceServerConfig]) {
         close()
         audioGate = CallAudioGate()
         if Self.callKitAudioActive { audioGate.callKitActivated() }
@@ -149,7 +154,10 @@ public final class CallEngine: NSObject {
         Self.activeEngine = self
         Self.log.info("Engine started at \(Date().timeIntervalSince1970, privacy: .public) (video=\(wantsVideo, privacy: .public), CallKit audio already active=\(Self.callKitAudioActive, privacy: .public))")
         let config = RTCConfiguration()
-        config.iceServers = [] // direct only, no box relay/TURN
+        config.iceServers = iceServers.map { server in
+            RTCIceServer(urlStrings: server.urls, username: server.username, credential: server.credential)
+        }
+        Self.log.info("Peer connection built with \(iceServers.count, privacy: .public) ICE server(s); relay servers included: \(CallIceConfiguration.relayCount(in: iceServers), privacy: .public)")
         config.sdpSemantics = .unifiedPlan
         config.continualGatheringPolicy = .gatherContinually
         let constraints = RTCMediaConstraints(
@@ -304,13 +312,27 @@ public final class CallEngine: NSObject {
     // MARK: Signaling steps
 
     public func makeOffer() async throws -> (sdp: String, fingerprint: String) {
+        try await createOffer(iceRestart: false)
+    }
+
+    /// Fresh offer with ICE restart, for the reconnect path.
+    public func makeRestartOffer() async throws -> (sdp: String, fingerprint: String) {
+        try await createOffer(iceRestart: true)
+    }
+
+    private func createOffer(iceRestart: Bool) async throws -> (sdp: String, fingerprint: String) {
         guard let pc = peerConnection else { throw CallEngineError.noPeerConnection }
-        let offer: RTCSessionDescription = try await withCheckedThrowingContinuation { cont in
-            pc.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)) { sdp, error in
+        let constraints = iceRestart
+            ? RTCMediaConstraints(mandatoryConstraints: ["IceRestart": "true"], optionalConstraints: nil)
+            : RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        let raw: RTCSessionDescription = try await withCheckedThrowingContinuation { cont in
+            pc.offer(for: constraints) { sdp, error in
                 if let sdp { cont.resume(returning: sdp) }
                 else { cont.resume(throwing: error ?? CallEngineError.noDescription) }
             }
         }
+        let protectedSDP = Calls.applyingOpusAudioProtection(toSDP: raw.sdp)
+        let offer = protectedSDP == raw.sdp ? raw : RTCSessionDescription(type: raw.type, sdp: protectedSDP)
         try await setLocal(offer)
         return (offer.sdp, Calls.fingerprintValue(fromSDP: offer.sdp) ?? "")
     }
@@ -334,14 +356,37 @@ public final class CallEngine: NSObject {
 
     public func makeAnswer() async throws -> (sdp: String, fingerprint: String) {
         guard let pc = peerConnection else { throw CallEngineError.noPeerConnection }
-        let answer: RTCSessionDescription = try await withCheckedThrowingContinuation { cont in
+        let raw: RTCSessionDescription = try await withCheckedThrowingContinuation { cont in
             pc.answer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)) { sdp, error in
                 if let sdp { cont.resume(returning: sdp) }
                 else { cont.resume(throwing: error ?? CallEngineError.noDescription) }
             }
         }
+        let protectedSDP = Calls.applyingOpusAudioProtection(toSDP: raw.sdp)
+        let answer = protectedSDP == raw.sdp ? raw : RTCSessionDescription(type: raw.type, sdp: protectedSDP)
         try await setLocal(answer)
         return (answer.sdp, Calls.fingerprintValue(fromSDP: answer.sdp) ?? "")
+    }
+
+    /// One sampled snapshot of the live connection, or nil
+    /// when no usable statistics are available yet.
+    public func getStatsSnapshot() async -> CallStatsSnapshot? {
+        guard let pc = peerConnection else { return nil }
+        let report: RTCStatisticsReport = await withCheckedContinuation { cont in
+            pc.statistics { report in cont.resume(returning: report) }
+        }
+        let entries: [CallStatsSnapshot.Entry] = report.statistics.values.map { stat in
+            var values: [String: String] = [:]
+            for (key, value) in stat.values {
+                if let number = value as? NSNumber {
+                    values[key] = number.stringValue
+                } else {
+                    values[key] = String(describing: value)
+                }
+            }
+            return CallStatsSnapshot.Entry(id: stat.id, type: stat.type, values: values)
+        }
+        return CallStatsSnapshot.from(entries: entries)
     }
 
     public func setRemoteAnswer(_ sdp: String) async throws {
@@ -528,7 +573,7 @@ extension CallEngine: RTCPeerConnectionDelegate {
         switch newState {
         case .connected, .completed: onConnectionState?(.connected)
         case .failed: onConnectionState?(.failed)
-        case .disconnected: onConnectionState?(.connecting)
+        case .disconnected: onConnectionState?(.disconnected)
         case .closed: onConnectionState?(.closed)
         default: onConnectionState?(.connecting)
         }

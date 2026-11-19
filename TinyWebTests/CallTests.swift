@@ -158,7 +158,7 @@ final class CallTests: XCTestCase {
     /// and every signal is rejected as malformed.
     func testEverySignalKindCarriesVerifyingSignatureInField10() throws {
         let (identity, _, device) = try identity()
-        for kind in ["invite", "accept", "decline", "end", "candidate"] {
+        for kind in ["invite", "accept", "decline", "end", "candidate", "restart"] {
             let bytes = try Calls.buildSignalEnvelope(
                 callId: twFill(0x33, 16), kind: kind,
                 toMemberPubkey: twFill(0x41, 32), toDevicePubkey: twFill(0x42, 32),
@@ -407,6 +407,8 @@ final class CallTests: XCTestCase {
 
     private final class CallCapture {
         var submitBodies: [Data] = []
+        var statsBodies: [Data] = []
+        var statsPaths: [String] = []
     }
 
     @MainActor
@@ -428,6 +430,11 @@ final class CallTests: XCTestCase {
             }
             if path.hasSuffix("/content/submit") {
                 capture.submitBodies.append(request.httpBody ?? Data())
+                return (200, Data("ok".utf8))
+            }
+            if path.hasSuffix("/calls/stats") {
+                capture.statsPaths.append(path)
+                capture.statsBodies.append(request.httpBody ?? Data())
                 return (200, Data("ok".utf8))
             }
             if path.hasSuffix("/calls/signals") {
@@ -902,5 +909,283 @@ final class CallTests: XCTestCase {
             return XCTFail("expected incoming, got \(model.callPhase)")
         }
         XCTAssertTrue(capture.submitBodies.isEmpty)
+    }
+
+    // MARK: Relay fallback (credentials fetch / cache / STUN-only)
+
+    func testTurnCredentialsParseListAndSingleStringURLForms() throws {
+        let listJSON = #"{"ice_servers":[{"urls":["turn:relay.test:3478","turns:relay.test:5349"],"username":"user1","credential":"secret1"},{"urls":"stun:stun.test:3478"}],"fetched_at":1700000000}"#
+        let decoded = try JSONDecoder().decode(TurnCredentialsResponse.self, from: Data(listJSON.utf8))
+        XCTAssertEqual(decoded.iceServers.count, 2)
+        XCTAssertEqual(decoded.iceServers[0].urls, ["turn:relay.test:3478", "turns:relay.test:5349"])
+        XCTAssertEqual(decoded.iceServers[0].username, "user1")
+        XCTAssertEqual(decoded.iceServers[1].urls, ["stun:stun.test:3478"])
+        XCTAssertNil(decoded.iceServers[1].username)
+        XCTAssertEqual(decoded.fetchedAt, 1_700_000_000)
+    }
+
+    func testTurnCredentialsClientUsesSignedBoxEndpoint() async throws {
+        let (identity, _, _) = try identity()
+        var seenPath: String?
+        var seenHeaders: [String: String] = [:]
+        let client = stubClient { request in
+            seenPath = request.url?.path
+            seenHeaders = request.allHTTPHeaderFields ?? [:]
+            return (200, Data(#"{"ice_servers":[{"urls":"turn:relay.test:3478","username":"u","credential":"c"}],"fetched_at":7}"#.utf8))
+        }.withIdentity(identity)
+        let reply = try await client.getTurnCredentials()
+        XCTAssertEqual(seenPath, "/api/calls/turn-credentials")
+        XCTAssertNotNil(seenHeaders["X-Signature"])
+        XCTAssertNotNil(seenHeaders["X-User-Pubkey"])
+        XCTAssertEqual(reply.iceServers.first?.urls, ["turn:relay.test:3478"])
+    }
+
+    func testRelayResolverCachesForAnHourThenRefetches() async {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let resolver = TurnCredentialsResolver(now: { now })
+        var fetchCount = 0
+        let relay = [IceServerConfig(urls: ["turn:relay.test:3478"], username: "u", credential: "c")]
+        let first = await resolver.resolve { fetchCount += 1; return relay }
+        XCTAssertEqual(first, relay)
+        let second = await resolver.resolve { fetchCount += 1; return [] }
+        XCTAssertEqual(second, relay)
+        XCTAssertEqual(fetchCount, 1, "second call within the hour must use the cache")
+        now = now.addingTimeInterval(TurnCredentialsResolver.cacheTTL + 60)
+        let third = await resolver.resolve { fetchCount += 1; return relay }
+        XCTAssertEqual(third, relay)
+        XCTAssertEqual(fetchCount, 2, "an expired cache must refetch")
+    }
+
+    func testRelayResolverFallsBackToSTUNOnlyOnFailureAnd503() async throws {
+        struct FetchFailed: Error {}
+        let resolver = TurnCredentialsResolver(now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let onThrow = await resolver.resolve { throw FetchFailed() }
+        XCTAssertEqual(onThrow, [], "a failed fetch yields no relay servers")
+        XCTAssertEqual(CallIceConfiguration.servers(relay: onThrow), [CallIceConfiguration.stunServer])
+
+        // The client surfaces the box's 503 as a thrown error;
+        // the resolver must treat it exactly like any failure.
+        let (identity, _, _) = try identity()
+        let client503 = stubClient { _ in
+            (503, Data(#"{"error":"no relay configured"}"#.utf8))
+        }.withIdentity(identity)
+        let resolver503 = TurnCredentialsResolver(now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let on503 = await resolver503.resolve {
+            try await client503.getTurnCredentials().iceServers
+        }
+        XCTAssertEqual(on503, [])
+        let ice = CallIceConfiguration.servers(relay: on503)
+        XCTAssertEqual(ice.count, 1)
+        XCTAssertTrue(ice[0].urls[0].hasPrefix("stun:"))
+        XCTAssertEqual(CallIceConfiguration.relayCount(in: ice), 0)
+    }
+
+    func testIceConfigurationBuildsSTUNPlusRelay() {
+        let relay = [IceServerConfig(urls: ["turn:relay.test:3478"], username: "u", credential: "c")]
+        let servers = CallIceConfiguration.servers(relay: relay)
+        XCTAssertEqual(servers.count, 2)
+        XCTAssertEqual(servers[0], CallIceConfiguration.stunServer)
+        XCTAssertEqual(servers[1], relay[0])
+        XCTAssertEqual(CallIceConfiguration.relayCount(in: servers), 1)
+        XCTAssertEqual(CallIceConfiguration.servers(relay: []), [CallIceConfiguration.stunServer])
+    }
+
+    func testCallStatsPostBodyMatchesBoxContract() async throws {
+        let (identity, _, _) = try identity()
+        var seenPath: String?
+        var seenBody: Data?
+        let client = stubClient { request in
+            seenPath = request.url?.path
+            seenBody = request.httpBody
+            return (200, Data("ok".utf8))
+        }.withIdentity(identity)
+        try await client.postCallStats(CallStatsSummary(
+            callId: "abc", role: "caller", durationSeconds: 12.5, path: "relayed",
+            packetsLostPct: 3.5, jitterMs: 21, rttMs: 88, endedReason: "connection-lost"))
+        XCTAssertEqual(seenPath, "/api/calls/stats")
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: XCTUnwrap(seenBody)) as? [String: Any])
+        XCTAssertEqual(object["call_id"] as? String, "abc")
+        XCTAssertEqual(object["role"] as? String, "caller")
+        XCTAssertEqual(object["path"] as? String, "relayed")
+        XCTAssertEqual(object["ended_reason"] as? String, "connection-lost")
+        XCTAssertEqual((object["duration_seconds"] as? NSNumber)?.doubleValue, 12.5)
+        XCTAssertEqual((object["packets_lost_pct"] as? NSNumber)?.doubleValue, 3.5)
+        XCTAssertEqual((object["jitter_ms"] as? NSNumber)?.doubleValue, 21)
+        XCTAssertEqual((object["rtt_ms"] as? NSNumber)?.doubleValue, 88)
+    }
+
+    @MainActor
+    func testCallEndPostsExactlyOneStatsSummary() async {
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .incoming = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        await model.handleCallSignal(NodeCallSignal(
+            call_id: twFill(0x51, 16).twHex, kind: "end",
+            from_member_pubkey: twFill(0x61, 32).twHex,
+            from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
+        ))
+        XCTAssertEqual(model.callPhase, .idle)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(capture.statsPaths, ["/api/calls/stats"])
+        XCTAssertEqual(capture.statsBodies.count, 1)
+        let object = (try? JSONSerialization.jsonObject(
+            with: capture.statsBodies[0])) as? [String: Any]
+        XCTAssertEqual(object?["call_id"] as? String, twFill(0x51, 16).twHex)
+        XCTAssertEqual(object?["role"] as? String, "callee")
+    }
+
+    // MARK: Restart state machine
+
+    func testRestartCallerDisconnectedReconnectingOfferRecovered() {
+        var machine = CallRestartStateMachine(isCaller: true)
+        XCTAssertEqual(machine.handleDisconnected(), .showReconnecting)
+        XCTAssertTrue(machine.isReconnecting)
+        XCTAssertEqual(machine.state, .reconnecting)
+        XCTAssertEqual(machine.handleReconnectTimeout(), .makeRestartOffer(attempt: 1))
+        XCTAssertEqual(machine.attemptCount, 1)
+        XCTAssertEqual(machine.handleConnected(), .recovered)
+        XCTAssertEqual(machine.state, .stable)
+        XCTAssertEqual(machine.attemptCount, 0)
+        XCTAssertFalse(machine.isReconnecting)
+    }
+
+    func testRestartCallerGivesUpAfterThreeAttempts() {
+        var machine = CallRestartStateMachine(isCaller: true)
+        XCTAssertEqual(machine.handleDisconnected(), .showReconnecting)
+        XCTAssertEqual(machine.handleReconnectTimeout(), .makeRestartOffer(attempt: 1))
+        XCTAssertEqual(machine.handleReconnectTimeout(), .makeRestartOffer(attempt: 2))
+        XCTAssertEqual(machine.handleReconnectTimeout(), .makeRestartOffer(attempt: 3))
+        XCTAssertEqual(machine.handleReconnectTimeout(), .giveUp)
+        XCTAssertEqual(machine.state, .gaveUp)
+    }
+
+    func testRestartFailedSkipsGraceAndGivesUpAfterThree() {
+        var machine = CallRestartStateMachine(isCaller: true)
+        XCTAssertEqual(machine.handleFailed(), .makeRestartOffer(attempt: 1))
+        XCTAssertEqual(machine.handleFailed(), .makeRestartOffer(attempt: 2))
+        XCTAssertEqual(machine.handleFailed(), .makeRestartOffer(attempt: 3))
+        XCTAssertEqual(machine.handleFailed(), .giveUp)
+        XCTAssertEqual(machine.state, .gaveUp)
+    }
+
+    func testRestartCalleeWaitsForOfferAndRecovers() {
+        var machine = CallRestartStateMachine(isCaller: false)
+        XCTAssertEqual(machine.handleDisconnected(), .showReconnecting)
+        XCTAssertEqual(machine.handleReconnectTimeout(), .waitForRestart(attempt: 1))
+        XCTAssertEqual(machine.handleRestartOfferReceived(), .none)
+        XCTAssertTrue(machine.isReconnecting)
+        XCTAssertEqual(machine.handleConnected(), .recovered)
+        XCTAssertEqual(machine.state, .stable)
+    }
+
+    func testRestartCalleeGivesUpAfterThreeWaits() {
+        var machine = CallRestartStateMachine(isCaller: false)
+        _ = machine.handleDisconnected()
+        XCTAssertEqual(machine.handleReconnectTimeout(), .waitForRestart(attempt: 1))
+        XCTAssertEqual(machine.handleReconnectTimeout(), .waitForRestart(attempt: 2))
+        XCTAssertEqual(machine.handleReconnectTimeout(), .waitForRestart(attempt: 3))
+        XCTAssertEqual(machine.handleReconnectTimeout(), .giveUp)
+    }
+
+    func testRestartOfferReceivedWhileStableShowsReconnecting() {
+        var machine = CallRestartStateMachine(isCaller: false)
+        XCTAssertEqual(machine.handleRestartOfferReceived(), .showReconnecting)
+        XCTAssertTrue(machine.isReconnecting)
+        XCTAssertEqual(machine.handleConnected(), .recovered)
+    }
+
+    // MARK: Opus audio protection
+
+    private var opusSDP: String {
+        "v=0\r\no=- 461 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+            + "a=fingerprint:\(Self.fingerprint.lowercased())\r\n"
+            + "m=audio 9 UDP/TLS/RTP/SAVPF 111 63\r\na=mid:0\r\n"
+            + "a=rtpmap:111 opus/48000/2\r\n"
+            + "a=fmtp:111 minptime=10;useinbandfec=0\r\n"
+            + "a=rtpmap:63 telephone-event/8000\r\n"
+            + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\n"
+            + "a=rtpmap:96 VP8/90000\r\n"
+    }
+
+    func testOpusProtectionForcesFECAndDTXOnExistingFmtp() {
+        let out = Calls.applyingOpusAudioProtection(toSDP: opusSDP)
+        XCTAssertTrue(out.contains("useinbandfec=1"))
+        XCTAssertTrue(out.contains("usedtx=1"))
+        XCTAssertFalse(out.contains("useinbandfec=0"))
+        XCTAssertTrue(out.contains("minptime=10"), "other fmtp parameters must be kept")
+        // The fingerprint binding must survive untouched.
+        XCTAssertTrue(Calls.fingerprintMatchesSDP(Self.fingerprint, sdp: out))
+        XCTAssertEqual(Calls.fingerprint(fromSDP: out), Calls.fingerprint(fromSDP: opusSDP))
+    }
+
+    func testOpusProtectionInsertsFmtpWhenMissing() {
+        let sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
+        let out = Calls.applyingOpusAudioProtection(toSDP: sdp)
+        XCTAssertTrue(out.contains("a=fmtp:111 useinbandfec=1;usedtx=1"))
+    }
+
+    func testOpusProtectionLeavesNonOpusSDPUnchanged() {
+        let sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\na=rtpmap:0 PCMU/8000\r\n"
+        XCTAssertEqual(Calls.applyingOpusAudioProtection(toSDP: sdp), sdp)
+        XCTAssertEqual(Calls.applyingOpusAudioProtection(toSDP: audioSDP), audioSDP)
+    }
+
+    // MARK: Quality labels + path + stats parsing
+
+    func testQualityThresholdBoundaries() {
+        // At the Weak thresholds exactly: still Good.
+        XCTAssertEqual(CallQuality.assess(jitterMs: 50, packetsLostPct: 10, rttMs: 150), .good)
+        XCTAssertEqual(CallQuality.assess(jitterMs: 0, packetsLostPct: 0, rttMs: 0), .good)
+        // Just past any one Weak threshold: Weak.
+        XCTAssertEqual(CallQuality.assess(jitterMs: 51, packetsLostPct: 0, rttMs: 0), .weak)
+        XCTAssertEqual(CallQuality.assess(jitterMs: 0, packetsLostPct: 11, rttMs: 0), .weak)
+        XCTAssertEqual(CallQuality.assess(jitterMs: 0, packetsLostPct: 0, rttMs: 151), .weak)
+        // At the Poor thresholds exactly: still Weak.
+        XCTAssertEqual(CallQuality.assess(jitterMs: 100, packetsLostPct: 20, rttMs: 300), .weak)
+        // Just past any one Poor threshold: Poor.
+        XCTAssertEqual(CallQuality.assess(jitterMs: 101, packetsLostPct: 0, rttMs: 0), .poor)
+        XCTAssertEqual(CallQuality.assess(jitterMs: 0, packetsLostPct: 21, rttMs: 0), .poor)
+        XCTAssertEqual(CallQuality.assess(jitterMs: 0, packetsLostPct: 0, rttMs: 301), .poor)
+        XCTAssertEqual(CallQuality.good.label, "Good")
+        XCTAssertEqual(CallQuality.weak.label, "Weak")
+        XCTAssertEqual(CallQuality.poor.label, "Poor")
+    }
+
+    func testPathFromCandidateTypes() {
+        XCTAssertEqual(CallPath.fromCandidateType("relay"), .relayed)
+        XCTAssertEqual(CallPath.fromCandidateType("host"), .direct)
+        XCTAssertEqual(CallPath.fromCandidateType("srflx"), .direct)
+        XCTAssertEqual(CallPath.fromCandidateType("prflx"), .direct)
+        XCTAssertEqual(CallPath.fromCandidateType(nil), .unknown)
+        XCTAssertEqual(CallPath.fromCandidateType("bogus"), .unknown)
+        XCTAssertEqual(CallPath.fromPair(localType: "host", remoteType: "relay"), .relayed)
+        XCTAssertEqual(CallPath.fromPair(localType: "host", remoteType: "srflx"), .direct)
+    }
+
+    func testStatsSnapshotParsesPairJitterLossAndRTT() {
+        let entries: [CallStatsSnapshot.Entry] = [
+            .init(id: "pair1", type: "candidate-pair", values: [
+                "state": "succeeded", "currentRoundTripTime": "0.2",
+                "localCandidateId": "local1", "remoteCandidateId": "remote1",
+            ]),
+            .init(id: "local1", type: "local-candidate", values: ["candidateType": "host"]),
+            .init(id: "remote1", type: "remote-candidate", values: ["candidateType": "relay"]),
+            .init(id: "in1", type: "inbound-rtp", values: [
+                "jitter": "0.06", "packetsLost": "15", "packetsReceived": "85",
+            ]),
+        ]
+        let snapshot = CallStatsSnapshot.from(entries: entries)
+        XCTAssertEqual(snapshot?.jitterMs, 60)
+        XCTAssertEqual(snapshot?.packetsLostPct, 15)
+        XCTAssertEqual(snapshot?.rttMs, 200)
+        XCTAssertEqual(snapshot?.path, .relayed)
+        XCTAssertEqual(snapshot?.candidateType, "relay")
+        XCTAssertEqual(snapshot?.quality, .weak)
+        XCTAssertNil(CallStatsSnapshot.from(entries: []))
     }
 }

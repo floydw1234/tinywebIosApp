@@ -274,6 +274,20 @@ public final class AppModel: ObservableObject {
     private var localCandidatesSent = 0
     private var remoteCandidatesReceived = 0
     private var callConnected = false
+    /// Shown in the call screen while ICE is recovering; the
+    /// call itself stays up (same call id, media continues).
+    @Published public private(set) var isReconnecting = false
+    /// Latest sampled connection quality, for the call screen.
+    @Published public private(set) var callQuality: CallQuality = .good
+    public let turnCredentialsResolver = TurnCredentialsResolver()
+    private var restartMachine = CallRestartStateMachine(isCaller: true)
+    private var isOriginalCaller = true
+    private var reconnectTask: Task<Void, Never>?
+    private var restartOfferTask: Task<Void, Never>?
+    private var callStatsTask: Task<Void, Never>?
+    private var callStartedAt: Date?
+    private var lastCallStats: CallStatsSnapshot?
+    private var callStatsPosted = false
     private static let callsLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Calls")
     private var householdDeviceCache: [String: [String]] = [:]
@@ -2354,6 +2368,126 @@ public final class AppModel: ObservableObject {
         for json in queued { await handleLocalCandidate(json) }
     }
 
+    /// Relay servers for a new peer connection: cached for up
+    /// to an hour, STUN-only on any fetch failure (never blocks
+    /// the call). Only the relay count is ever logged.
+    private func relayIceServers() async -> [IceServerConfig] {
+        let relay = await turnCredentialsResolver.resolve { [weak self] in
+            guard let client = self?.signedClient else {
+                throw TinyWebClientError.missingIdentity
+            }
+            return try await client.getTurnCredentials().iceServers
+        }
+        let servers = CallIceConfiguration.servers(relay: relay)
+        Self.callsLog.info("Relay servers included in call setup: \(CallIceConfiguration.relayCount(in: servers), privacy: .public) (STUN always included)")
+        return servers
+    }
+
+    private func resetCallReliability(isCaller: Bool) {
+        isOriginalCaller = isCaller
+        restartMachine = CallRestartStateMachine(isCaller: isCaller)
+        isReconnecting = false
+        callQuality = .good
+        lastCallStats = nil
+        callStatsPosted = false
+        callStartedAt = Date()
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        restartOfferTask?.cancel()
+        restartOfferTask = nil
+    }
+
+    private func applyRestartAction(_ action: CallRestartStateMachine.Action) {
+        switch action {
+        case .none:
+            break
+        case .showReconnecting:
+            isReconnecting = true
+            scheduleReconnectWatchdog(seconds: CallRestartStateMachine.reconnectGraceSeconds)
+        case .makeRestartOffer(let attempt):
+            isReconnecting = true
+            Self.callsLog.info("ICE restart attempt \(attempt, privacy: .public) of \(CallRestartStateMachine.maxAttempts, privacy: .public): making a restart offer")
+            restartOfferTask?.cancel()
+            restartOfferTask = Task { [weak self] in
+                guard let self, let engine = self.callEngine else { return }
+                do {
+                    let offer = try await engine.makeRestartOffer()
+                    await self.sendSignalToPeer(kind: "restart", fingerprint: offer.fingerprint, payload: offer.sdp)
+                    self.scheduleReconnectWatchdog(seconds: 8)
+                } catch {
+                    Self.callsLog.error("ICE restart offer failed: \(error.localizedDescription, privacy: .public)")
+                    self.scheduleReconnectWatchdog(seconds: 8)
+                }
+            }
+        case .waitForRestart(let attempt):
+            isReconnecting = true
+            Self.callsLog.info("Waiting for a restart offer (watch \(attempt, privacy: .public) of \(CallRestartStateMachine.maxAttempts, privacy: .public))")
+            scheduleReconnectWatchdog(seconds: 8)
+        case .recovered:
+            isReconnecting = false
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            Self.callsLog.info("Connection recovered; continuing the same call")
+        case .giveUp:
+            Self.callsLog.error("Connection lost after \(CallRestartStateMachine.maxAttempts, privacy: .public) restart attempts; ending the call")
+            errorMessage = "The connection was lost."
+            Task { [weak self] in
+                await self?.sendSignalToPeer(kind: "end")
+                self?.teardownCall(reason: "connection lost", endedReason: "connection-lost")
+            }
+        }
+    }
+
+    private func scheduleReconnectWatchdog(seconds: TimeInterval) {
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.callPhase.isActive else { return }
+            self.applyRestartAction(self.restartMachine.handleReconnectTimeout())
+        }
+    }
+
+    private func startCallStatsSampling() {
+        callStatsTask?.cancel()
+        callStatsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled, self.callPhase.isActive,
+                      let engine = self.callEngine else { return }
+                if let snapshot = await engine.getStatsSnapshot() {
+                    self.lastCallStats = snapshot
+                    self.callQuality = snapshot.quality
+                }
+            }
+        }
+    }
+
+    /// Best-effort stats summary for a call that is ending;
+    /// a failure here is logged and never affects hang-up.
+    private func postCallStatsIfNeeded(endedReason: String) {
+        guard !callStatsPosted, let callId = activeCallIdHex else { return }
+        callStatsPosted = true
+        guard let client = signedClient else { return }
+        let duration = callStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        let summary = CallStatsSummary(
+            callId: callId,
+            role: isOriginalCaller ? "caller" : "callee",
+            durationSeconds: duration,
+            path: lastCallStats?.path.rawValue ?? CallPath.unknown.rawValue,
+            packetsLostPct: lastCallStats?.packetsLostPct ?? 0,
+            jitterMs: lastCallStats?.jitterMs ?? 0,
+            rttMs: lastCallStats?.rttMs ?? 0,
+            endedReason: endedReason
+        )
+        Task {
+            do {
+                try await client.postCallStats(summary)
+            } catch {
+                Self.callsLog.error("Call stats post failed (ignored): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     /// Knock to call: from a person's room or your chat with them.
     public func startCall(partnerHex: String, media: CallMedia) async {
         guard callPhase == .idle else { return }
@@ -2394,9 +2528,13 @@ public final class AppModel: ObservableObject {
         callPhase = .outgoing(callId: callIdHex, partnerHex: partnerHex, media: media)
         isMuted = false
         isSpeakerOn = media == .video
+        resetCallReliability(isCaller: true)
+        let iceServers = await relayIceServers()
+        guard case .outgoing(let stillId, _, _) = callPhase, stillId == callIdHex else { return }
         let engine = makeEngine()
         callEngine = engine
-        engine.prepare(wantsVideo: media == .video)
+        engine.prepare(wantsVideo: media == .video, iceServers: iceServers)
+        startCallStatsSampling()
         localVideoTrack = engine.localVideoTrackForPreview
         do {
             let offer = try await engine.makeOffer()
@@ -2448,9 +2586,13 @@ public final class AppModel: ObservableObject {
         remoteCandidatesReceived = 0
         isMuted = false
         isSpeakerOn = media == .video
+        resetCallReliability(isCaller: false)
+        let iceServers = await relayIceServers()
+        guard case .incoming(let stillId, _, _) = callPhase, stillId == callIdHex else { return }
         let engine = makeEngine()
         callEngine = engine
-        engine.prepare(wantsVideo: media == .video)
+        engine.prepare(wantsVideo: media == .video, iceServers: iceServers)
+        startCallStatsSampling()
         localVideoTrack = engine.localVideoTrackForPreview
         do {
             try await engine.setRemoteOffer(offerSDP)
@@ -2531,6 +2673,7 @@ public final class AppModel: ObservableObject {
                 Self.callsLog.info("Connection state changed to \(String(describing: state), privacy: .public)")
                 switch state {
                 case .connected:
+                    self.applyRestartAction(self.restartMachine.handleConnected())
                     self.callConnected = true
                     if let partner = self.callPhase.partnerHex, let familyId = self.houseFamilyId {
                         self.missedCallStore.clear(familyId: familyId, memberHex: partner)
@@ -2539,9 +2682,19 @@ public final class AppModel: ObservableObject {
                        let media = self.callPhase.media {
                         self.callPhase = .inCall(callId: callId, partnerHex: partner, media: media)
                     }
+                case .disconnected:
+                    // A drop during a live call is not the end:
+                    // show Reconnecting and let the watchdog
+                    // decide on an ICE restart.
+                    guard self.callConnected else { break }
+                    self.applyRestartAction(self.restartMachine.handleDisconnected())
                 case .failed:
-                    self.errorMessage = "The call couldn't connect directly. Check you're both online and try again."
-                    Task { await self.sendSignalToPeer(kind: "end"); self.teardownCall(reason: "connection failed") }
+                    if self.callConnected {
+                        self.applyRestartAction(self.restartMachine.handleFailed())
+                    } else {
+                        self.errorMessage = "The call couldn't connect directly. Check you're both online and try again."
+                        Task { await self.sendSignalToPeer(kind: "end"); self.teardownCall(reason: "connection failed") }
+                    }
                 case .closed:
                     break
                 case .connecting:
@@ -2590,7 +2743,17 @@ public final class AppModel: ObservableObject {
     /// same caller, starts completely clean. Dedupe everywhere
     /// keys on the call id only, so clearing by call id is all
     /// that is needed.
-    private func teardownCall(reason: String = "ended") {
+    private func teardownCall(reason: String = "ended", endedReason: String? = nil) {
+        // Best-effort stats summary, posted before the per-call
+        // state is cleared; hang-up never waits on it.
+        postCallStatsIfNeeded(endedReason: endedReason ?? reason)
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        restartOfferTask?.cancel()
+        restartOfferTask = nil
+        callStatsTask?.cancel()
+        callStatsTask = nil
+        isReconnecting = false
         let endedCallId = activeCallIdHex
         // Keep CallKit in step however the call ended: remote
         // end/decline, a timeout, or the in-app End button.
@@ -2613,6 +2776,8 @@ public final class AppModel: ObservableObject {
         activePeerMemberHex = nil
         activePeerDeviceHex = nil
         callConnected = false
+        callStartedAt = nil
+        lastCallStats = nil
         isMuted = false
         isSpeakerOn = false
         isCameraOn = true
@@ -2666,6 +2831,10 @@ public final class AppModel: ObservableObject {
             activeCallIdHex = signal.call_id
             activePeerMemberHex = signal.from_member_pubkey
             activePeerDeviceHex = signal.from_device_pubkey
+            isOriginalCaller = false
+            restartMachine = CallRestartStateMachine(isCaller: false)
+            callStatsPosted = false
+            if callStartedAt == nil { callStartedAt = Date() }
             pendingOfferSDP = signal.payload
             pendingOfferFingerprint = signal.media_fingerprint
             pendingOfferFromDeviceHex = signal.from_device_pubkey
@@ -2693,9 +2862,51 @@ public final class AppModel: ObservableObject {
             )
             Self.callsLog.info("Invite matched call \(String(signal.call_id.prefix(8)), privacy: .public); ringing at \(Date().timeIntervalSince1970, privacy: .public)")
             scheduleIncomingTimeout(callIdHex: signal.call_id, partnerHex: signal.from_member_pubkey)
-        case "accept":
+        case "restart":
+            // A restart offer for the active call, whenever it
+            // arrives: apply it and answer with "accept" as
+            // usual, keeping the same call id.
             guard let active = activeCallIdHex, active == signal.call_id,
-                  case .outgoing = callPhase else {
+                  callPhase.isActive else {
+                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with no matching active call")
+                return
+            }
+            guard !signal.payload.isEmpty else {
+                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) was empty and could not be applied")
+                return
+            }
+            guard Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
+                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) failed fingerprint verification and was dropped")
+                return
+            }
+            guard let engine = callEngine else {
+                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with no peer connection and was dropped")
+                return
+            }
+            _ = restartMachine.handleRestartOfferReceived()
+            isReconnecting = true
+            do {
+                try await engine.setRemoteOffer(signal.payload)
+                let answer = try await engine.makeAnswer()
+                guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
+                activePeerDeviceHex = signal.from_device_pubkey
+                await sendSignalToPeer(kind: "accept", fingerprint: answer.fingerprint, payload: answer.sdp)
+                Self.callsLog.info("Restart answer sent for call \(String(signal.call_id.prefix(8)), privacy: .public)")
+                scheduleReconnectWatchdog(seconds: 8)
+            } catch {
+                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) failed to apply: \(error.localizedDescription, privacy: .public)")
+                scheduleReconnectWatchdog(seconds: 8)
+            }
+        case "accept":
+            // The first answer arrives while outgoing; a restart
+            // answer arrives while reconnecting/in a call.
+            let isOutgoingAnswer: Bool = {
+                if case .outgoing = callPhase { return true }
+                return false
+            }()
+            let isRestartAnswer = isReconnecting || restartMachine.isReconnecting
+            guard let active = activeCallIdHex, active == signal.call_id,
+                  isOutgoingAnswer || isRestartAnswer else {
                 Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived but no outgoing call is waiting for it")
                 return
             }
@@ -2718,7 +2929,10 @@ public final class AppModel: ObservableObject {
                 for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
                 queuedCandidates = []
                 activePeerDeviceHex = signal.from_device_pubkey
-                if let callId = activeCallIdHex, let partner = callPhase.partnerHex, let media = callPhase.media {
+                if isRestartAnswer {
+                    // Same call continues; wait for connected.
+                    scheduleReconnectWatchdog(seconds: 8)
+                } else if let callId = activeCallIdHex, let partner = callPhase.partnerHex, let media = callPhase.media {
                     callPhase = .connecting(callId: callId, partnerHex: partner, media: media)
                 }
             } catch {

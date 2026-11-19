@@ -1301,6 +1301,25 @@ public extension TinyWebClient {
         ))
     }
 
+    /// GET /calls/turn-credentials (signed member auth, like
+    /// other box calls). The box answers 503 when no relay is
+    /// configured; callers fall back to STUN only on any error.
+    func getTurnCredentials() async throws -> TurnCredentialsResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/calls/turn-credentials", signed: true
+        ))
+    }
+
+    /// POST /calls/stats (signed). Best-effort call summary;
+    /// callers must never let a failure here affect the call.
+    func postCallStats(_ summary: CallStatsSummary) async throws {
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/calls/stats",
+            body: jsonBody(summary.jsonObject),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     /// GET /calls/signals?since=<unix> (signed). Signals
     /// addressed to MY devices, oldest first.
     func getCallSignals(since: UInt64) async throws -> [NodeCallSignal] {

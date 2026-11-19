@@ -198,6 +198,73 @@ public enum Calls {
         return candidateType(fromCandidate: parsed.candidate)
     }
 
+    // MARK: Opus audio protection (FEC + DTX)
+
+    /// Ensures the Opus description in an offer/answer carries
+    /// in-band FEC and DTX (`useinbandfec=1;usedtx=1` on the
+    /// audio fmtp line). An existing fmtp line is rewritten in
+    /// place (other parameters kept, the two forced to 1); a
+    /// missing one is inserted after the opus rtpmap line.
+    /// Non-audio sections and non-Opus payloads are untouched,
+    /// so the fingerprint line and candidate flow never move.
+    public static func applyingOpusAudioProtection(toSDP sdp: String) -> String {
+        var lines = sdp.components(separatedBy: "\n")
+        // Payload types whose rtpmap names opus, in the audio
+        // section only.
+        var inAudio = false
+        var opusPayloads: [String] = []
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("m=") {
+                inAudio = line.hasPrefix("m=audio")
+                continue
+            }
+            guard inAudio, line.hasPrefix("a=rtpmap:") else { continue }
+            let rest = line.dropFirst("a=rtpmap:".count)
+            guard let space = rest.firstIndex(of: " ") else { continue }
+            let payload = String(rest[..<space])
+            let format = rest[rest.index(after: space)...].lowercased()
+            if format.hasPrefix("opus/") { opusPayloads.append(payload) }
+        }
+        guard !opusPayloads.isEmpty else { return sdp }
+
+        for payload in opusPayloads {
+            let fmtpPrefix = "a=fmtp:\(payload)"
+            if let index = lines.firstIndex(where: {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(fmtpPrefix)
+            }) {
+                let raw = lines[index]
+                let hadCR = raw.hasSuffix("\r")
+                let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let paramsPart = line.dropFirst(fmtpPrefix.count)
+                    .trimmingCharacters(in: .whitespaces)
+                var params: [String] = paramsPart.isEmpty ? [] : paramsPart
+                    .split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                func setParam(_ key: String) {
+                    if let i = params.firstIndex(where: {
+                        $0.split(separator: "=", maxSplits: 1).first.map(String.init) == key
+                    }) {
+                        params[i] = "\(key)=1"
+                    } else {
+                        params.append("\(key)=1")
+                    }
+                }
+                setParam("useinbandfec")
+                setParam("usedtx")
+                lines[index] = "\(fmtpPrefix) \(params.joined(separator: ";"))" + (hadCR ? "\r" : "")
+            } else if let rtpIndex = lines.firstIndex(where: {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("a=rtpmap:\(payload) ")
+            }) {
+                let hadCR = lines[rtpIndex].hasSuffix("\r")
+                lines.insert(
+                    "\(fmtpPrefix) useinbandfec=1;usedtx=1" + (hadCR ? "\r" : ""),
+                    at: rtpIndex + 1)
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: Busy / missed decisions (pure, unit-tested)
 
     /// A new invite while any call is ringing or connected is
