@@ -3139,10 +3139,13 @@ public final class AppModel: ObservableObject {
     public func refreshGames() async {
         do {
             try await reloadGames()
-            await maybePostGameFinish()
+            var acted = false
             if let open = games.first(where: { $0.gameIdHex == openGameIdHex }),
                open.gameKind == "battleship" {
-                await maybeBattleshipDuties(game: open)
+                acted = await maybeBattleshipDuties(game: open)
+            }
+            if !acted {
+                await maybePostGameFinish()
             }
         } catch { /* the next poll retries */ }
     }
@@ -3337,13 +3340,16 @@ public final class AppModel: ObservableObject {
     /// When the game is decided, my phone reveals its fleet
     /// so the answers can be checked. Both ride the same
     /// refresh that posts game finishes.
-    public func maybeBattleshipDuties(game: FoldedGame) async {
+    /// Returns true when it posted a record — the caller
+    /// then leaves the finish record for the next poll, so
+    /// two posts never spend the same seq.
+    public func maybeBattleshipDuties(game: FoldedGame) async -> Bool {
         guard let bs = game.battleship,
               let meHex = myPubkeyHex,
               let mySeat = game.players.firstIndex(where: {
                   $0.caseInsensitiveCompare(meHex) == .orderedSame
               }),
-              let local = battleshipLocalFleet(gameIdHex: game.gameIdHex) else { return }
+              let local = battleshipLocalFleet(gameIdHex: game.gameIdHex) else { return false }
         if let pending = bs.pendingShot, pending.shooter != mySeat {
             let priorHits = Set(bs.shotsBy[pending.shooter].compactMap {
                 ($0.result ?? 0) > 0 ? $0.cell : nil
@@ -3357,7 +3363,7 @@ public final class AppModel: ObservableObject {
                     cell: pending.shot.cell, result: truth.result, shipId: truth.shipId
                 )
             )
-            return
+            return true
         }
         let decided = game.finished || game.decidedWinnerHex != nil
         if decided, bs.commits[mySeat] != nil, bs.reveals[mySeat] == nil {
@@ -3365,7 +3371,9 @@ public final class AppModel: ObservableObject {
                 game: game,
                 payload: Battleship.encodeReveal(salt: local.salt, fleet: local.fleet)
             )
+            return true
         }
+        return false
     }
 
 
