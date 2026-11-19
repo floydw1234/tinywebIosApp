@@ -13,6 +13,7 @@ struct GameRoomView: View {
     @State private var tournamentBracketKind = "chess"
     @State private var tournamentPicks: Set<String> = []
     @State private var triviaPicks: Set<String> = []
+    @State private var promptPicks: Set<String> = []
 
     var body: some View {
         ScrollView {
@@ -63,6 +64,10 @@ struct GameRoomView: View {
                             Image(systemName: "trophy").font(.title2)
                         } else if game.gameKind == "trivia" {
                             Image(systemName: "questionmark.circle").font(.title2)
+                        } else if game.gameKind == "pictionary" {
+                            Image(systemName: "pencil.and.scribble").font(.title2)
+                        } else if game.gameKind == "charades" {
+                            Image(systemName: "theatermasks").font(.title2)
                         } else {
                             Image(systemName: "checkerboard.rectangle").font(.title2)
                         }
@@ -158,6 +163,41 @@ struct GameRoomView: View {
                     .buttonStyle(.glassProminent)
                     .disabled(triviaPicks.isEmpty)
                     Button("Cancel") { pickingFor = nil; triviaPicks = [] }
+                } else if kind == "pictionary" || kind == "charades" {
+                    Text(kind == "pictionary"
+                         ? "Who's drawing? The game needs at least three players."
+                         : "Who's acting? The game needs at least three players.").font(.headline)
+                    ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
+                        Button {
+                            if promptPicks.contains(user.pubkey) {
+                                promptPicks.remove(user.pubkey)
+                            } else if promptPicks.count < 5 {
+                                promptPicks.insert(user.pubkey)
+                            }
+                        } label: {
+                            HStack {
+                                Text(user.username).frame(maxWidth: .infinity)
+                                if promptPicks.contains(user.pubkey) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                }
+                            }
+                        }
+                        .buttonStyle(.glass)
+                    }
+                    Button {
+                        let chosen = model.users.filter { promptPicks.contains($0.pubkey) }
+                        let theKind = kind
+                        pickingFor = nil
+                        promptPicks = []
+                        Task { await model.setOutPromptGame(kind: theKind, opponents: chosen) }
+                    } label: {
+                        Label(kind == "pictionary" ? "Start pictionary" : "Start charades",
+                              systemImage: kind == "pictionary" ? "pencil.and.scribble" : "theatermasks")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(promptPicks.count < 2)
+                    Button("Cancel") { pickingFor = nil; promptPicks = [] }
                 } else if kind == "telephone" {
                     Text("Who's playing? The books need at least three pairs of hands — pick at least two.").font(.headline)
                     ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
@@ -287,6 +327,20 @@ struct GameRoomView: View {
                     pickingFor = "trivia"
                 } label: {
                     Label("Set out trivia night", systemImage: "questionmark.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    pickingFor = "pictionary"
+                } label: {
+                    Label("Set out pictionary", systemImage: "pencil.and.scribble")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    pickingFor = "charades"
+                } label: {
+                    Label("Set out charades", systemImage: "theatermasks")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
@@ -428,6 +482,8 @@ func gameKindTitle(_ gameKind: String) -> String {
     case "telephone": return "Drawing Telephone"
     case "tournament": return "Family Cup"
     case "trivia": return "Trivia Night"
+    case "pictionary": return "Pictionary"
+    case "charades": return "Charades"
     default: return gameKind.capitalized
     }
 }
@@ -496,6 +552,8 @@ struct GameMatchView: View {
                         TournamentBracketView(model: model, game: game)
                     } else if game.gameKind == "trivia" {
                         TriviaBoardView(model: model, game: game)
+                    } else if game.gameKind == "pictionary" || game.gameKind == "charades" {
+                        PromptGameBoardView(model: model, game: game)
                     } else {
                         CheckersBoardView(model: model, game: game)
                     }

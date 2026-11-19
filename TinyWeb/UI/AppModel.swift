@@ -3501,6 +3501,66 @@ public final class AppModel: ObservableObject {
 
 
 
+
+    // MARK: - Pictionary + charades
+
+    /// The prompt games seat 3–6 — me plus the picked
+    /// players, in pick order. Played live in the lobby.
+    public func setOutPromptGame(kind: String, opponents: [NodeUser]) async {
+        guard opponents.count + 1 >= PromptGame.minPlayers,
+              opponents.count + 1 <= PromptGame.maxPlayers else { return }
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
+            var players = [identity.member.publicKey]
+            for opponent in opponents {
+                players.append(try TinyWebHex.decode(opponent.pubkey))
+            }
+            let record = GameRecord(
+                gameId: gameId, seq: 0, kind: "setout", gameKind: kind,
+                players: players)
+            try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
+            openGameIdHex = gameId.twHex
+            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            startGamePolling()
+            await refreshGames()
+        } catch { surface(error) }
+    }
+
+    /// Upload the canvas to the blob store, then post the
+    /// drawing record naming it.
+    public func postPromptDrawing(game: FoldedGame, png: Data) async {
+        guard let pg = game.promptGame, !pg.isOver else { return }
+        guard let client = signedClient else { return }
+        do {
+            let blobId = try await client.uploadBlob(png)
+            guard let blobData = try? TinyWebHex.decode(blobId) else { return }
+            await postGameRecord(
+                game: game, kind: "move",
+                payload: PromptGame.encodeDrawing(turn: pg.turn, blobId: blobData))
+        } catch { surface(error) }
+    }
+
+    public func postPromptGuess(game: FoldedGame, text: String) async {
+        guard let pg = game.promptGame, !pg.isOver else { return }
+        await postGameRecord(
+            game: game, kind: "move",
+            payload: PromptGame.encodeGuess(turn: pg.turn, text: text))
+    }
+
+    public func postPromptGiveUp(game: FoldedGame) async {
+        guard let pg = game.promptGame, !pg.isOver else { return }
+        await postGameRecord(
+            game: game, kind: "move",
+            payload: PromptGame.encodeGiveUp(turn: pg.turn))
+    }
+
+    public func fetchPromptDrawing(blobIdHex: String) async -> Data? {
+        guard let client = signedClient else { return nil }
+        return try? await client.fetchBlob(blobId: blobIdHex)
+    }
+
     // MARK: - Trivia
 
     /// Trivia night seats 2–6 — me plus the picked
