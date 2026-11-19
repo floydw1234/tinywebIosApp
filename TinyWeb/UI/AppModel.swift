@@ -3500,6 +3500,47 @@ public final class AppModel: ObservableObject {
     }
 
 
+
+    // MARK: - Trivia
+
+    /// Trivia night seats 2–6 — me plus the picked
+    /// players, in pick order. Played live in the lobby.
+    public func setOutTrivia(opponents: [NodeUser]) async {
+        guard opponents.count + 1 >= 2,
+              opponents.count + 1 <= 6 else { return }
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
+            var players = [identity.member.publicKey]
+            for opponent in opponents {
+                players.append(try TinyWebHex.decode(opponent.pubkey))
+            }
+            let record = GameRecord(
+                gameId: gameId, seq: 0, kind: "setout", gameKind: "trivia",
+                players: players)
+            try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
+            openGameIdHex = gameId.twHex
+            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            startGamePolling()
+            await refreshGames()
+        } catch { surface(error) }
+    }
+
+    public func postTriviaAnswer(game: FoldedGame, choice: Int) async {
+        guard let t = game.trivia, !t.isOver else { return }
+        await postGameRecord(
+            game: game, kind: "move",
+            payload: Trivia.encodeAnswer(round: t.round, choice: choice))
+    }
+
+    public func postTriviaClose(game: FoldedGame) async {
+        guard let t = game.trivia, !t.isOver else { return }
+        await postGameRecord(
+            game: game, kind: "move",
+            payload: Trivia.encodeClose(round: t.round))
+    }
+
     // MARK: - Tournament
 
     /// Start a family cup: the setout names the bracket

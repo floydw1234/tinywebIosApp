@@ -12,6 +12,7 @@ struct GameRoomView: View {
     @State private var pickingTournamentKind = false
     @State private var tournamentBracketKind = "chess"
     @State private var tournamentPicks: Set<String> = []
+    @State private var triviaPicks: Set<String> = []
 
     var body: some View {
         ScrollView {
@@ -60,6 +61,8 @@ struct GameRoomView: View {
                             Image(systemName: "scribble.variable").font(.title2)
                         } else if game.gameKind == "tournament" {
                             Image(systemName: "trophy").font(.title2)
+                        } else if game.gameKind == "trivia" {
+                            Image(systemName: "questionmark.circle").font(.title2)
                         } else {
                             Image(systemName: "checkerboard.rectangle").font(.title2)
                         }
@@ -124,6 +127,37 @@ struct GameRoomView: View {
                     .buttonStyle(.glassProminent)
                     .disabled(tournamentPicks.isEmpty)
                     Button("Cancel") { pickingFor = nil; tournamentPicks = [] }
+                } else if kind == "trivia" {
+                    Text("Who's playing trivia? Pick at least one other player.").font(.headline)
+                    ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
+                        Button {
+                            if triviaPicks.contains(user.pubkey) {
+                                triviaPicks.remove(user.pubkey)
+                            } else if triviaPicks.count < 5 {
+                                triviaPicks.insert(user.pubkey)
+                            }
+                        } label: {
+                            HStack {
+                                Text(user.username).frame(maxWidth: .infinity)
+                                if triviaPicks.contains(user.pubkey) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                }
+                            }
+                        }
+                        .buttonStyle(.glass)
+                    }
+                    Button {
+                        let chosen = model.users.filter { triviaPicks.contains($0.pubkey) }
+                        pickingFor = nil
+                        triviaPicks = []
+                        Task { await model.setOutTrivia(opponents: chosen) }
+                    } label: {
+                        Label("Start trivia night", systemImage: "questionmark.circle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(triviaPicks.isEmpty)
+                    Button("Cancel") { pickingFor = nil; triviaPicks = [] }
                 } else if kind == "telephone" {
                     Text("Who's playing? The books need at least three pairs of hands — pick at least two.").font(.headline)
                     ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
@@ -246,6 +280,13 @@ struct GameRoomView: View {
                     pickingTournamentKind = true
                 } label: {
                     Label("Set out a tournament", systemImage: "trophy")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    pickingFor = "trivia"
+                } label: {
+                    Label("Set out trivia night", systemImage: "questionmark.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
@@ -386,6 +427,7 @@ func gameKindTitle(_ gameKind: String) -> String {
     case "crazyeights": return "Crazy Eights"
     case "telephone": return "Drawing Telephone"
     case "tournament": return "Family Cup"
+    case "trivia": return "Trivia Night"
     default: return gameKind.capitalized
     }
 }
@@ -452,6 +494,8 @@ struct GameMatchView: View {
                         TelephoneBoardView(model: model, game: game)
                     } else if game.gameKind == "tournament" {
                         TournamentBracketView(model: model, game: game)
+                    } else if game.gameKind == "trivia" {
+                        TriviaBoardView(model: model, game: game)
                     } else {
                         CheckersBoardView(model: model, game: game)
                     }
