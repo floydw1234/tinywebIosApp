@@ -3499,6 +3499,34 @@ public final class AppModel: ObservableObject {
         return try? await client.fetchBlob(blobId: blobIdHex)
     }
 
+
+    // MARK: - Tournament
+
+    /// Start a family cup: the setout names the bracket
+    /// kind in its payload and the seeds in its players
+    /// (me first, then the picks in pick order).
+    public func setOutTournament(bracketKind: String, opponents: [NodeUser]) async {
+        guard opponents.count + 1 >= 2,
+              opponents.count + 1 <= 6 else { return }
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
+            var players = [identity.member.publicKey]
+            for opponent in opponents {
+                players.append(try TinyWebHex.decode(opponent.pubkey))
+            }
+            let record = GameRecord(
+                gameId: gameId, seq: 0, kind: "setout", gameKind: "tournament",
+                players: players, payload: Data(bracketKind.utf8))
+            try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
+            openGameIdHex = gameId.twHex
+            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            startGamePolling()
+            await refreshGames()
+        } catch { surface(error) }
+    }
+
     public func resignGame(game: FoldedGame) async {
         await postGameRecord(game: game, kind: "resign", payload: Data())
     }

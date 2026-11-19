@@ -9,6 +9,9 @@ struct GameRoomView: View {
     @ObservedObject var model: AppModel
     @State private var pickingFor: String? = nil
     @State private var telephonePicks: Set<String> = []
+    @State private var pickingTournamentKind = false
+    @State private var tournamentBracketKind = "chess"
+    @State private var tournamentPicks: Set<String> = []
 
     var body: some View {
         ScrollView {
@@ -55,6 +58,8 @@ struct GameRoomView: View {
                             Image(systemName: "rectangle.stack.fill").font(.title2)
                         } else if game.gameKind == "telephone" {
                             Image(systemName: "scribble.variable").font(.title2)
+                        } else if game.gameKind == "tournament" {
+                            Image(systemName: "trophy").font(.title2)
                         } else {
                             Image(systemName: "checkerboard.rectangle").font(.title2)
                         }
@@ -74,8 +79,52 @@ struct GameRoomView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let kind = pickingFor {
-                if kind == "telephone" {
+            if pickingTournamentKind {
+                Text("What is the cup played at?").font(.headline)
+                ForEach(["checkers", "chess", "connectfour", "dominoes", "backgammon", "battleship", "crazyeights"], id: \.self) { kind in
+                    Button {
+                        tournamentBracketKind = kind
+                        pickingTournamentKind = false
+                        pickingFor = "tournament"
+                    } label: {
+                        Text(gameKindTitle(kind)).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                }
+                Button("Cancel") { pickingTournamentKind = false }
+            } else if let kind = pickingFor {
+                if kind == "tournament" {
+                    Text("Who's in the cup? Pick at least one other player — seeds go in pick order.").font(.headline)
+                    ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
+                        Button {
+                            if tournamentPicks.contains(user.pubkey) {
+                                tournamentPicks.remove(user.pubkey)
+                            } else if tournamentPicks.count < 5 {
+                                tournamentPicks.insert(user.pubkey)
+                            }
+                        } label: {
+                            HStack {
+                                Text(user.username).frame(maxWidth: .infinity)
+                                if tournamentPicks.contains(user.pubkey) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                }
+                            }
+                        }
+                        .buttonStyle(.glass)
+                    }
+                    Button {
+                        let chosen = model.users.filter { tournamentPicks.contains($0.pubkey) }
+                        pickingFor = nil
+                        tournamentPicks = []
+                        Task { await model.setOutTournament(bracketKind: tournamentBracketKind, opponents: chosen) }
+                    } label: {
+                        Label("Start the cup", systemImage: "trophy")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(tournamentPicks.isEmpty)
+                    Button("Cancel") { pickingFor = nil; tournamentPicks = [] }
+                } else if kind == "telephone" {
                     Text("Who's playing? The books need at least three pairs of hands — pick at least two.").font(.headline)
                     ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
                         Button {
@@ -190,6 +239,13 @@ struct GameRoomView: View {
                     pickingFor = "telephone"
                 } label: {
                     Label("Set out drawing telephone", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    pickingTournamentKind = true
+                } label: {
+                    Label("Set out a tournament", systemImage: "trophy")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
@@ -329,6 +385,7 @@ func gameKindTitle(_ gameKind: String) -> String {
     case "battleship": return "Battleship"
     case "crazyeights": return "Crazy Eights"
     case "telephone": return "Drawing Telephone"
+    case "tournament": return "Family Cup"
     default: return gameKind.capitalized
     }
 }
@@ -393,6 +450,8 @@ struct GameMatchView: View {
                         CrazyEightsBoardView(model: model, game: game)
                     } else if game.gameKind == "telephone" {
                         TelephoneBoardView(model: model, game: game)
+                    } else if game.gameKind == "tournament" {
+                        TournamentBracketView(model: model, game: game)
                     } else {
                         CheckersBoardView(model: model, game: game)
                     }
