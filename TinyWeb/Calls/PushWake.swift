@@ -333,6 +333,17 @@ public final class VoIPPushManager: NSObject {
     /// The bound call once answered, and by which presentation.
     public private(set) var answeredCallIdHex: String?
     public private(set) var answeredVia: CallAnswerPath?
+    /// Performs the CallKit answer action for a UUID. Nil uses
+    /// the real `CXCallController`; tests substitute a recorder.
+    public var answerActionRequester: ((UUID) -> Void)?
+    /// Performs the CallKit end action for a UUID. Nil uses
+    /// the real `CXCallController`; tests substitute a recorder.
+    public var endActionRequester: ((UUID) -> Void)?
+    /// Every answer/end action requested of CallKit, by UUID,
+    /// in order. Kept for the life of the binding so the
+    /// lifecycle is observable (and testable) without CallKit.
+    public private(set) var requestedAnswerUUIDs: [UUID] = []
+    public private(set) var requestedEndUUIDs: [UUID] = []
     private var reportedCallerName: String = "TinyWeb call"
     private var reportedHasVideo: Bool = false
 
@@ -365,6 +376,7 @@ public final class VoIPPushManager: NSObject {
     /// completely clean.
     public func endReportedCall(reason: String = "ended") {
         guard let callId = reportedCallIdHex, let uuid = reportedCallUUID else { return }
+        let wasPresented = reportedCallPresented
         reportedCallUUID = nil
         reportedCallIdHex = nil
         reportedCallPresented = false
@@ -372,13 +384,59 @@ public final class VoIPPushManager: NSObject {
         answeredVia = nil
         reportedCallerName = "TinyWeb call"
         reportedHasVideo = false
-        Self.callsLog.info("Calls ended (\(reason, privacy: .public)) call \(String(callId.prefix(8)), privacy: .public)")
+        Self.callsLog.info("Calls ended (\(reason, privacy: .public)) call \(String(callId.prefix(8)), privacy: .public) uuid \(uuid.uuidString, privacy: .public)")
         Self.callsLog.info("Calls state cleared for call \(String(callId.prefix(8)), privacy: .public)")
+        if wasPresented {
+            // Presented calls end through the CallKit end
+            // action, keyed by UUID, so answering/ending in
+            // either place resolves both. The delegate echo
+            // finds the binding already cleared and only
+            // fulfills.
+            requestEndCallAction(uuid: uuid, callId: callId)
+            return
+        }
         guard let provider else { return }
         let endedReason: CXCallEndedReason =
             (reason == "missed" || reason == "timeout") ? .unanswered : .remoteEnded
         provider.reportCall(with: uuid, endedAt: Date(), reason: endedReason)
         Self.log.info("CallKit call ended outside the CallKit UI")
+    }
+
+    /// Requests the CallKit answer action for the bound call:
+    /// this is what stops the system banner ringing. Recorded
+    /// by UUID before the request goes out.
+    private func requestAnswerCallAction(uuid: UUID, callId: String) {
+        requestedAnswerUUIDs.append(uuid)
+        Self.callsLog.info("Calls CallKit answer action performed for call \(String(callId.prefix(8)), privacy: .public) uuid \(uuid.uuidString, privacy: .public); banner should stop")
+        if let answerActionRequester {
+            answerActionRequester(uuid)
+            return
+        }
+        let action = CXAnswerCallAction(call: uuid)
+        callController.request(CXTransaction(action: action)) { error in
+            if let error {
+                Self.log.error("CallKit answer sync failed: \(error.localizedDescription, privacy: .public)")
+                Self.callsLog.error("Calls CallKit answer action failed for call \(String(callId.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Requests the CallKit end action for a call, keyed by
+    /// UUID. Recorded before the request goes out.
+    private func requestEndCallAction(uuid: UUID, callId: String) {
+        requestedEndUUIDs.append(uuid)
+        Self.callsLog.info("Calls CallKit end action performed for call \(String(callId.prefix(8)), privacy: .public) uuid \(uuid.uuidString, privacy: .public); end performed in both")
+        if let endActionRequester {
+            endActionRequester(uuid)
+            return
+        }
+        let action = CXEndCallAction(call: uuid)
+        callController.request(CXTransaction(action: action)) { error in
+            if let error {
+                Self.log.error("CallKit end sync failed: \(error.localizedDescription, privacy: .public)")
+                Self.callsLog.error("Calls CallKit end action failed for call \(String(callId.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     /// Binds this manager to one incoming call and, unless the
@@ -401,10 +459,29 @@ public final class VoIPPushManager: NSObject {
         reportedCallPresented = false
         answeredCallIdHex = nil
         answeredVia = nil
+        requestedAnswerUUIDs = []
+        requestedEndUUIDs = []
         reportedCallerName = callerName
         reportedHasVideo = hasVideo
-        Self.callsLog.info("Calls reported call \(String(callId.prefix(8)), privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public)")
+        Self.callsLog.info("Calls reported call \(String(callId.prefix(8)), privacy: .public) uuid \(uuid.uuidString, privacy: .public) to CallKit at \(Date().timeIntervalSince1970, privacy: .public)")
         presentReportedCallIfNeeded()
+    }
+
+    /// True while the bound call still needs (and may get) a
+    /// CallKit presentation: bound, unpresented, unanswered,
+    /// and the app is not in the foreground. An answered call
+    /// is never presented — presenting one rings it again
+    /// over the live call.
+    public var shouldPresentBoundCall: Bool {
+        reportedCallIdHex != nil && reportedCallUUID != nil
+            && !reportedCallPresented && answeredCallIdHex == nil
+            && !isAppActive
+    }
+
+    /// Records that the bound call is now presented to
+    /// CallKit (ringing in the system UI).
+    func noteBoundCallPresented() {
+        reportedCallPresented = true
     }
 
     /// Presents the bound call to CallKit when it is not
@@ -415,6 +492,10 @@ public final class VoIPPushManager: NSObject {
     public func presentReportedCallIfNeeded() {
         guard let callId = reportedCallIdHex, let uuid = reportedCallUUID,
               !reportedCallPresented else { return }
+        guard answeredCallIdHex == nil else {
+            Self.callsLog.info("Calls call \(String(callId.prefix(8)), privacy: .public) already answered; CallKit presentation skipped so it cannot ring over the live call")
+            return
+        }
         guard !isAppActive else { return }
         guard let provider else {
             Self.log.error("Wake arrived before the CallKit provider started; cannot report")
@@ -428,7 +509,7 @@ public final class VoIPPushManager: NSObject {
         update.supportsGrouping = false
         update.supportsUngrouping = false
         update.supportsDTMF = false
-        reportedCallPresented = true
+        noteBoundCallPresented()
         provider.reportNewIncomingCall(with: uuid, update: update) { error in
             if let error {
                 Self.log.error("CallKit report failed: \(error.localizedDescription, privacy: .public)")
@@ -464,14 +545,14 @@ public final class VoIPPushManager: NSObject {
         answeredVia = path
         switch path {
         case .app:
-            Self.callsLog.info("Calls answered via app call \(String(callId.prefix(8)), privacy: .public)")
+            Self.callsLog.info("Calls answered via app call \(String(callId.prefix(8)), privacy: .public) uuid \(uuid.uuidString, privacy: .public)")
             if reportedCallPresented {
-                let action = CXAnswerCallAction(call: uuid)
-                callController.request(CXTransaction(action: action)) { error in
-                    if let error {
-                        Self.log.error("CallKit answer sync failed: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
+                // Stop the system ring now, keyed by UUID.
+                // CallKit then activates the audio session
+                // exactly as for a system-UI answer.
+                requestAnswerCallAction(uuid: uuid, callId: callId)
+            } else {
+                Self.callsLog.info("Calls call \(String(callId.prefix(8)), privacy: .public) answered in app; CallKit call not presented, no banner to stop")
             }
         case .callKit:
             Self.callsLog.info("Calls answered via CallKit call \(String(callId.prefix(8)), privacy: .public)")
@@ -584,6 +665,7 @@ extension VoIPPushManager: CXProviderDelegate {
     public func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         let callId = reportedCallIdHex
         action.fulfill()
+        Self.callsLog.info("Calls CallKit answer action fulfilled uuid \(action.callUUID.uuidString, privacy: .public); banner should stop")
         if let callId {
             Self.log.info("CallKit answered call \(callId, privacy: .public)")
             // First answer wins: when the app already answered
@@ -614,6 +696,7 @@ extension VoIPPushManager: CXProviderDelegate {
 
     public func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         Self.log.info("CallKit activated the audio session")
+        Self.callsLog.info("Calls CallKit didActivate audio session; audio should be live")
         // CallKit owns activation here: WebRTC must be told, or
         // its audio unit never starts and the call is silent.
         CallEngine.handleCallKitAudioActivated(audioSession)

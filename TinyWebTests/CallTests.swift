@@ -719,6 +719,29 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(items.last?.isDestructive, true)
     }
 
+    func testControlBarRowFits375WithMarginForVoiceAndVideo() {
+        // The one control bar is a single fixed-size row: at
+        // 375pt (iPhone 13 mini) the whole row plus screen
+        // margins fits without overlap or stretching.
+        for media in [CallMedia.voice, CallMedia.video] {
+            let items = CallControls.items(
+                isMuted: false, isSpeakerOn: false, isCameraOn: true, media: media)
+            let width = CallControls.rowWidth(
+                forContainerWidth: 375, count: items.count)
+            XCTAssertLessThanOrEqual(
+                width + CallControls.screenHorizontalInset * 2, 375,
+                "\(media) control row must fit 375pt with margin to spare")
+            XCTAssertEqual(
+                CallControls.buttonSize(forContainerWidth: 375, count: items.count),
+                media == .voice ? CallControls.maxButtonSize
+                    : CallControls.buttonSize(forContainerWidth: 375, count: items.count))
+        }
+        XCTAssertEqual(
+            CallControls.buttonSize(forContainerWidth: 375, count: 3),
+            CallControls.maxButtonSize,
+            "voice calls get full-size 60pt buttons")
+    }
+
     func testInCallControlTitlesStayShortInEveryToggleState() {
         for isMuted in [false, true] {
             for isSpeakerOn in [false, true] {

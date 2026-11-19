@@ -45,8 +45,12 @@ struct RTCVideoViewWrapper: UIViewRepresentable {
 }
 
 /// Full-screen call surface over the House: outgoing ringing,
-/// incoming ringing, connecting, and in-call. Ending returns to
-/// wherever the person was (the House underneath never moves).
+/// incoming ringing, connecting, and in-call. The surface is
+/// opaque and full-bleed — the House never shows through it —
+/// and every phase uses the same shell: name and status at
+/// the top, one fixed-size control row at the bottom. Ending
+/// returns to wherever the person was (the House underneath
+/// never moves).
 struct CallOverlayView: View {
     @ObservedObject var model: AppModel
 
@@ -55,69 +59,104 @@ struct CallOverlayView: View {
         case .idle:
             EmptyView()
         case .outgoing(let callId, let partnerHex, let media):
-            ringingCard(
+            ringingShell(
                 title: model.userName(forPubkeyHex: partnerHex),
                 subtitle: media == .video ? "Video calling…" : "Calling…",
                 systemImage: media == .video ? "video.fill" : "phone.fill"
             ) {
-                Button(role: .destructive) { model.endCall() } label: {
-                    Label("Cancel", systemImage: "phone.down.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
+                roundActionButton(
+                    title: "Cancel", systemImage: "phone.down.fill",
+                    fill: .red, action: { model.endCall() }
+                )
                 .accessibilityIdentifier("call.cancel.\(callId)")
             }
         case .incoming(_, let partnerHex, let media):
-            ringingCard(
+            ringingShell(
                 title: model.userName(forPubkeyHex: partnerHex),
                 subtitle: media == .video ? "Video call" : "Voice call",
                 systemImage: media == .video ? "video.fill" : "phone.fill"
             ) {
-                HStack(spacing: 12) {
-                    Button(role: .destructive) { model.declineCall() } label: {
-                        Label("Decline", systemImage: "phone.down.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
-                    Button { Task { await model.answerCall() } } label: {
-                        Label("Answer", systemImage: "phone.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
+                HStack(spacing: 48) {
+                    roundActionButton(
+                        title: "Decline", systemImage: "phone.down.fill",
+                        fill: .red, action: { model.declineCall() }
+                    )
+                    roundActionButton(
+                        title: "Answer", systemImage: "phone.fill",
+                        fill: .green,
+                        action: { Task { await model.answerCall() } }
+                    )
                 }
             }
-        case .connecting(_, let partnerHex, _):
-            ringingCard(
+        case .connecting(let callId, let partnerHex, _):
+            ringingShell(
                 title: model.userName(forPubkeyHex: partnerHex),
                 subtitle: "Connecting…", systemImage: "phone.fill"
             ) {
-                Button(role: .destructive) { model.endCall() } label: {
-                    Label("End call", systemImage: "phone.down.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
+                roundActionButton(
+                    title: "End call", systemImage: "phone.down.fill",
+                    fill: .red, action: { model.endCall() }
+                )
+                .accessibilityIdentifier("call.cancel.\(callId)")
             }
         case .inCall(_, let partnerHex, let media):
             InCallView(model: model, partnerHex: partnerHex, media: media)
         }
     }
 
-    private func ringingCard(
+    /// The one ringing shell: opaque black full-bleed, the
+    /// person's name and status near the top, actions as
+    /// fixed-size round buttons at the bottom.
+    private func ringingShell(
         title: String, subtitle: String, systemImage: String,
         @ViewBuilder actions: () -> some View
     ) -> some View {
         ZStack {
-            Color.black.opacity(0.45).ignoresSafeArea()
-            VStack(spacing: 14) {
-                Image(systemName: systemImage).font(.largeTitle)
-                Text(title).font(.title3).bold()
-                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 0) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.system(size: 84))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.top, 72)
+                Text(title)
+                    .font(.title2).bold().foregroundStyle(.white)
+                    .padding(.top, 16)
+                Text(subtitle)
+                    .font(.subheadline).foregroundStyle(.white.opacity(0.7))
+                    .padding(.top, 4)
+                Image(systemName: systemImage)
+                    .font(.title3).foregroundStyle(.white.opacity(0.7))
+                    .padding(.top, 12)
+                Spacer()
                 actions()
+                    .padding(.bottom, 40)
             }
-            .padding(20)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
-            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// One fixed-size round ringing action (Answer, Decline,
+    /// Cancel, End): 72pt circle, icon above a short label.
+    private func roundActionButton(
+        title: String, systemImage: String, fill: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            ZStack {
+                Circle().fill(fill)
+                VStack(spacing: 2) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 24, weight: .semibold))
+                    Text(title)
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+            }
+            .frame(width: 72, height: 72)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 }
 
@@ -163,6 +202,19 @@ enum CallControls {
         return min(maxButtonSize, max(minButtonSize, raw.rounded(.down)))
     }
 
+    /// Width of the one control row (buttons + spacing + panel
+    /// padding) at the size chosen for `containerWidth`. The
+    /// row plus the screen insets must fit the container: at
+    /// 375pt wide, voice (3) and video (5) rows both fit with
+    /// margin to spare, so buttons never overlap or stretch.
+    static func rowWidth(forContainerWidth containerWidth: CGFloat, count: Int) -> CGFloat {
+        guard count > 0 else { return 0 }
+        let size = buttonSize(forContainerWidth: containerWidth, count: count)
+        return size * CGFloat(count)
+            + interButtonSpacing * CGFloat(count - 1)
+            + panelHorizontalPadding * 2
+    }
+
     static func items(
         isMuted: Bool, isSpeakerOn: Bool, isCameraOn: Bool, media: CallMedia
     ) -> [CallControlItem] {
@@ -199,8 +251,13 @@ enum CallControls {
     }
 }
 
-/// In-call: remote video full-bleed with local preview in the
-/// corner for video calls; name/avatar area for voice calls.
+/// In-call: opaque full-screen surface. Remote video fills
+/// the screen for video calls (local preview in the corner);
+/// voice calls get a clean centered avatar. The person's
+/// name, call status, and quality label sit at the top, and
+/// ONE control bar — a horizontal row of fixed-size round
+/// buttons — sits at the bottom. Nothing is transparent and
+/// no button stretches or overlaps.
 struct InCallView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
@@ -208,59 +265,65 @@ struct InCallView: View {
 
     var body: some View {
         ZStack {
+            Color.black.ignoresSafeArea()
             if media == .video, let remote = model.remoteVideoTrack {
                 RTCVideoViewWrapper(track: remote).ignoresSafeArea()
-            } else {
-                AppBackground()
-                VStack(spacing: 10) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 72)).foregroundStyle(.secondary)
-                    Text(model.userName(forPubkeyHex: partnerHex))
-                        .font(.title3).bold()
-                    Text(model.isReconnecting ? "Reconnecting…" : "In call")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Text(model.callQuality.label)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("call.quality")
-                }
             }
-            if media == .video {
-                VStack {
-                    if model.isReconnecting {
-                        Text("Reconnecting…")
-                            .font(.subheadline).bold()
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .glassEffect(.regular, in: Capsule())
-                            .padding(.top, 12)
-                    }
-                    Text(model.callQuality.label)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("call.quality")
-                    Spacer()
-                }
-            }
-            if media == .video, let local = model.localVideoTrack {
-                VStack {
+            VStack(spacing: 0) {
+                header
+                if media == .video, let local = model.localVideoTrack {
                     HStack {
                         Spacer()
                         RTCVideoViewWrapper(track: local)
                             .frame(width: 96, height: 128)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                             .clipped()
-                            .padding(.top, 12)
-                            .padding(.trailing, 16)
                     }
+                    .padding(.trailing, 16)
+                    .padding(.top, 8)
+                }
+                Spacer()
+                if media != .video {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 96))
+                        .foregroundStyle(.white.opacity(0.9))
                     Spacer()
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            VStack {
-                Spacer()
                 controls
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
+    /// Name, call status, and quality at the top of the call.
+    private var header: some View {
+        VStack(spacing: 3) {
+            Text(model.userName(forPubkeyHex: partnerHex))
+                .font(.title3).bold().foregroundStyle(.white)
+                .lineLimit(1)
+            Text(model.isReconnecting ? "Reconnecting…" : "In call")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.75))
+            Text(model.callQuality.label)
+                .font(.caption).foregroundStyle(.white.opacity(0.6))
+                .accessibilityIdentifier("call.quality")
+            if model.isReconnecting {
+                Text("Reconnecting…")
+                    .font(.caption).bold().foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.orange, in: Capsule())
+                    .padding(.top, 4)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.top, 12)
+        .padding(.horizontal, 16)
+    }
+
+    /// The one control bar: a single horizontal row of
+    /// fixed-size round buttons with even spacing, sized for
+    /// a 375pt-wide screen with margin to spare.
     private var controls: some View {
         let items = CallControls.items(
             isMuted: model.isMuted,
@@ -268,58 +331,41 @@ struct InCallView: View {
             isCameraOn: model.isCameraOn,
             media: media
         )
-        return GeometryReader { geo in
-            let size = CallControls.buttonSize(
-                forContainerWidth: geo.size.width, count: items.count
-            )
-            HStack(spacing: CallControls.interButtonSpacing) {
-                ForEach(items) { item in
-                    controlButton(item: item, size: size)
-                }
+        let size = CallControls.buttonSize(
+            forContainerWidth: 375, count: items.count
+        )
+        return HStack(spacing: CallControls.interButtonSpacing) {
+            ForEach(items) { item in
+                controlButton(item: item, size: size)
             }
-            .padding(.horizontal, CallControls.panelHorizontalPadding)
-            .padding(.vertical, 10)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
-            .frame(width: geo.size.width, alignment: .center)
         }
-        .frame(height: CallControls.maxButtonSize + 36)
-        .padding(.bottom, 8)
+        .padding(.horizontal, CallControls.panelHorizontalPadding)
+        .padding(.vertical, 10)
+        .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 24))
+        .padding(.horizontal, CallControls.screenHorizontalInset)
+        .padding(.bottom, 12)
     }
 
-    @ViewBuilder
     private func controlButton(item: CallControlItem, size: CGFloat) -> some View {
-        if item.isDestructive {
-            Button(role: .destructive) { perform(item.kind) } label: {
-                controlLabel(item: item, size: size)
+        Button { perform(item.kind) } label: {
+            ZStack {
+                Circle().fill(
+                    item.isDestructive ? Color.red : Color.white.opacity(0.22)
+                )
+                VStack(spacing: 2) {
+                    Image(systemName: item.systemImage)
+                        .font(.system(size: 20, weight: .semibold))
+                    Text(item.title)
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
             }
-            .buttonStyle(.glassProminent)
-            .tint(.red)
             .frame(width: size, height: size)
-            .accessibilityIdentifier("call.control.\(item.id)")
-            .accessibilityLabel(item.title)
-        } else {
-            Button { perform(item.kind) } label: {
-                controlLabel(item: item, size: size)
-            }
-            .buttonStyle(.glass)
-            .frame(width: size, height: size)
-            .accessibilityIdentifier("call.control.\(item.id)")
-            .accessibilityLabel(item.title)
         }
-    }
-
-    /// Icon above a short single-line label in a square sized to
-    /// fit the container: the label never wraps or clips.
-    private func controlLabel(item: CallControlItem, size: CGFloat) -> some View {
-        VStack(spacing: 2) {
-            Image(systemName: item.systemImage)
-                .font(.system(size: 18, weight: .semibold))
-            Text(item.title)
-                .font(.system(size: 10, weight: .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(width: size, height: size)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("call.control.\(item.id)")
+        .accessibilityLabel(item.title)
     }
 
     private func perform(_ kind: CallControlItem.Kind) {

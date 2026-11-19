@@ -563,6 +563,61 @@ final class PushWakeTests: XCTestCase {
         XCTAssertFalse(manager.reportedCallPresented)
     }
 
+    func testInAppAnswerForPresentedCallRequestsCallKitAnswerAction() {
+        // Regression (double ring): answering in the app for a
+        // call CallKit is presenting must perform the CallKit
+        // answer action for that call's UUID, so the system
+        // banner stops. Previously the in-app path only marked
+        // the call answered locally, late, after media setup.
+        let manager = VoIPPushManager()
+        var requested: [UUID] = []
+        manager.answerActionRequester = { requested.append($0) }
+        let callA = twFill(0x51, 16).twHex
+        manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
+        manager.noteBoundCallPresented()
+        XCTAssertTrue(manager.reportedCallPresented)
+        XCTAssertTrue(manager.markAnswered(callId: callA, via: .app))
+        let uuid = PushWake.callUUID(fromCallIdHex: callA)
+        XCTAssertEqual(requested, uuid.map { [$0] } ?? [])
+        XCTAssertEqual(manager.requestedAnswerUUIDs, uuid.map { [$0] } ?? [])
+        XCTAssertEqual(manager.answeredVia, .app)
+    }
+
+    func testAnsweredCallIsNeverPresentedToCallKit() {
+        // Regression (ring during the call): a call answered
+        // in the app while bound silently in the foreground
+        // must never be presented as a fresh incoming call
+        // when the app later leaves the foreground.
+        let manager = VoIPPushManager()
+        manager.isAppActive = true
+        let callA = twFill(0x51, 16).twHex
+        manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
+        XCTAssertTrue(manager.shouldPresentBoundCall == false,
+                      "foreground binding stays silent while ringing in-app")
+        XCTAssertTrue(manager.markAnswered(callId: callA, via: .app))
+        manager.appDidEnterBackground()
+        XCTAssertFalse(manager.reportedCallPresented,
+                       "an answered call must never be presented as ringing")
+        XCTAssertFalse(manager.shouldPresentBoundCall)
+    }
+
+    func testInAppEndForPresentedCallRequestsCallKitEndAction() {
+        // Ending (or declining) in the app for a presented
+        // call must end it in CallKit too, keyed by UUID.
+        let manager = VoIPPushManager()
+        var ended: [UUID] = []
+        manager.endActionRequester = { ended.append($0) }
+        let callA = twFill(0x51, 16).twHex
+        manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
+        manager.noteBoundCallPresented()
+        manager.endReportedCall(reason: "declined")
+        let uuid = PushWake.callUUID(fromCallIdHex: callA)
+        XCTAssertEqual(ended, uuid.map { [$0] } ?? [])
+        XCTAssertEqual(manager.requestedEndUUIDs, uuid.map { [$0] } ?? [])
+        XCTAssertNil(manager.reportedCallIdHex)
+        XCTAssertNil(manager.answeredCallIdHex)
+    }
+
     @MainActor
     func testModelWakeWithNoCallReportsPlaceholder() async {
         let capture = WakeCapture()

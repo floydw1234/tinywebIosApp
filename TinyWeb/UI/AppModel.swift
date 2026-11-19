@@ -2579,17 +2579,10 @@ public final class AppModel: ObservableObject {
     public func answerCall(via path: CallAnswerPath = .app) async {
         guard case .incoming(let callIdHex, let partnerHex, let media) = callPhase,
               let offerSDP = pendingOfferSDP else { return }
+        if path == .app {
+            Self.callsLog.info("Calls in-app answer tapped call \(String(callIdHex.prefix(8)), privacy: .public)")
+        }
         Self.callsLog.info("Answered call \(String(callIdHex.prefix(8)), privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public); starting the engine")
-        if media == .video {
-            guard await AVCaptureDevice.requestAccess(for: .video) else {
-                errorMessage = "Camera permission is needed for a video call."
-                return
-            }
-        }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
-            errorMessage = "Microphone permission is needed for a call."
-            return
-        }
         // Fingerprint binding: the signed fingerprint must match
         // the fingerprint inside their SDP before we answer.
         if let signed = pendingOfferFingerprint,
@@ -2600,6 +2593,25 @@ public final class AppModel: ObservableObject {
             errorMessage = "That call could not be verified, so it was declined."
             return
         }
+        if media == .video {
+            guard await AVCaptureDevice.requestAccess(for: .video) else {
+                errorMessage = "Camera permission is needed for a video call."
+                return
+            }
+        }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            errorMessage = "Microphone permission is needed for a call."
+            return
+        }
+        // Resolve CallKit at the tap, before any network or
+        // media setup: answering in the app performs the
+        // CallKit answer action for the bound UUID at once, so
+        // the banner stops and CallKit activates the audio
+        // session exactly as for a system-UI answer. (This was
+        // previously done only after the answer was sent, so
+        // the system ring — and its grip on the audio session —
+        // outlived the setup; see VoIPPushManager.markAnswered.)
+        voIPPushManager.markAnswered(callId: callIdHex, via: path)
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
         isMuted = false
@@ -2619,10 +2631,6 @@ public final class AppModel: ObservableObject {
             guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
             await sendSignalToPeer(kind: "accept", fingerprint: answer.fingerprint, payload: answer.sdp)
             Self.callsLog.info("Answer sent for call \(String(callIdHex.prefix(8)), privacy: .public)")
-            // One call, one answer: whichever presentation the
-            // person used, the other is marked answered here so
-            // its ring stops immediately.
-            voIPPushManager.markAnswered(callId: callIdHex, via: path)
             await flushQueuedLocalCandidates()
             for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
             queuedCandidates = []
@@ -2639,7 +2647,8 @@ public final class AppModel: ObservableObject {
     }
 
     private func declineCallInternal() async {
-        guard case .incoming = callPhase else { return }
+        guard case .incoming(let callIdHex, _, _) = callPhase else { return }
+        Self.callsLog.info("Calls in-app decline tapped call \(String(callIdHex.prefix(8)), privacy: .public)")
         callRingTask?.cancel()
         await sendSignalToPeer(kind: "decline")
         teardownCall(reason: "declined")
