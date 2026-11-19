@@ -102,6 +102,31 @@ final class HouseTests: XCTestCase {
             HouseBadges.countNew(timestamps: [1_400], since: store.lastEntered(familyId: "fam-1", room: room)), 1)
     }
 
+    func testBedroomBadgeStaysUntilConversationIsEntered() {
+        // New entry point: the bedroom shows a Chat button carrying
+        // the badge, so merely opening the room must not clear it;
+        // only viewing the conversation (the full-screen chat,
+        // which stamps the bedroom room) clears it.
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let room = HouseRoomID.bedroom("aa")
+        store.ensureInitialized(
+            familyId: "fam-1", rooms: [room], now: Date(timeIntervalSince1970: 1_000))
+        let timestamps: [UInt64] = [1_100, 1_200]
+        // In the room, before the chat is opened: badge still shows.
+        XCTAssertEqual(
+            HouseBadges.countNew(timestamps: timestamps, since: store.lastEntered(familyId: "fam-1", room: room)), 2)
+        // Opening another room does not clear this bedroom's badge.
+        store.markEntered(familyId: "fam-1", room: .livingRoom, at: Date(timeIntervalSince1970: 1_300))
+        XCTAssertEqual(
+            HouseBadges.countNew(timestamps: timestamps, since: store.lastEntered(familyId: "fam-1", room: room)), 2)
+        // Viewing the conversation clears it, as entering the
+        // room's chat did when it was embedded.
+        store.markEntered(familyId: "fam-1", room: room, at: Date(timeIntervalSince1970: 1_300))
+        XCTAssertEqual(
+            HouseBadges.countNew(timestamps: timestamps, since: store.lastEntered(familyId: "fam-1", room: room)), 0)
+    }
+
     func testBadgeBookkeepingIsPerFamilyAndPerRoom() {
         let (store, defaults, suite) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }

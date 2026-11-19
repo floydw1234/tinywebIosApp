@@ -260,14 +260,17 @@ struct LivingRoomView: View {
     }
 }
 
-/// One person's bedroom: honest presence header, the 1:1 chat as
-/// a normal chat, call buttons (not built yet — a plain message,
-/// never a dead button), and a Give action that opens the send
-/// flow for that person.
+/// One person's bedroom: honest presence header, call buttons,
+/// a Chat button that opens the 1:1 conversation full-screen,
+/// and a Give action that opens the send flow for that person.
+/// The conversation is not embedded here: a half-screen chat is
+/// hidden by the keyboard, while the full-screen presentation
+/// keeps it visible above the keyboard like Messages.
 struct BedroomView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
     @State private var showGive = false
+    @State private var showChat = false
 
     private var door: BedroomDoor? {
         model.houseLayout.bedrooms.first { $0.pubkeyHex == partnerHex }
@@ -278,14 +281,55 @@ struct BedroomView: View {
             header
             MissedCallBanner(model: model, partnerHex: partnerHex)
             BedroomLocationCard(model: model, partnerHex: partnerHex)
-            DirectThreadView(model: model, partnerHex: partnerHex)
+            chatButton
+            Spacer()
         }
         .background(AppBackground())
         .navigationTitle(door?.name ?? model.userName(forPubkeyHex: partnerHex))
-        .onAppear { model.enterHouseRoom(.bedroom(partnerHex)) }
         .sheet(isPresented: $showGive) {
             GiveSheet(model: model, partnerHex: partnerHex)
         }
+        .fullScreenCover(isPresented: $showChat) {
+            NavigationStack {
+                DirectThreadView(model: model, partnerHex: partnerHex)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showChat = false }
+                        }
+                    }
+                    .onAppear { model.enterHouseRoom(.bedroom(partnerHex)) }
+            }
+        }
+    }
+
+    private var chatButton: some View {
+        Button {
+            showChat = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Chat")
+                        .font(.headline)
+                    Text("Message \(door?.name ?? model.userName(forPubkeyHex: partnerHex))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            RoomBadge(count: model.badge(for: .bedroom(partnerHex)))
+        }
+        .padding(.horizontal)
+        .padding(.top, 10)
+        .accessibilityLabel("Chat with \(door?.name ?? model.userName(forPubkeyHex: partnerHex))")
     }
 
     private var header: some View {
