@@ -252,6 +252,9 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var localVideoTrack: RTCVideoTrack?
     @Published public private(set) var remoteVideoTrack: RTCVideoTrack?
     public let missedCallStore = MissedCallStore()
+    @Published public var missedNotes: [NodeMissedNote] = []
+    @Published public var voiceNoteOffer: VoiceNoteOffer?
+    public let voiceNotePlayer = VoiceNotePlayer()
     /// PushKit + CallKit for call wakes; hooks wired in `init`.
     public let voIPPushManager = VoIPPushManager()
     /// Token that arrived before enrollment existed; registered
@@ -611,7 +614,79 @@ public final class AppModel: ObservableObject {
             warningMessage = "Could not load new-message counts. \(FriendlyError.message(for: error))"
             refreshHouseBadges()
         }
+        await refreshMissedNotes()
     }
+
+    // MARK: Missed-call voice notes
+
+    /// Fetches the missed-call notes addressed to me (newest
+    /// first). Failures are silent: the room banner simply
+    /// shows the plain local missed-call note, with no voice
+    /// attachment.
+    public func refreshMissedNotes() async {
+        guard let client = signedClient else { return }
+        do {
+            missedNotes = try await client.getMissedNotes()
+        } catch {
+            Self.callsLog.error("Missed-note fetch failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// The voice note attached to the missed call showing in
+    /// this person's room, if the caller left one around the
+    /// time of the miss. Matched by caller and time: the
+    /// caller posts the note seconds after the call ends,
+    /// while my missed mark lands when the ring times out or
+    /// I decline, so the window runs either side of the mark.
+    public func voiceNote(forPartnerHex partnerHex: String) -> NodeMissedNote? {
+        guard let familyId = houseFamilyId,
+              let missedAt = missedCallStore.missedAt(familyId: familyId, memberHex: partnerHex)
+        else { return nil }
+        let mark = UInt64(missedAt.timeIntervalSince1970)
+        return missedNotes.first {
+            $0.caller_member_pubkey == partnerHex && $0.hasVoice
+                && $0.created_at + 300 >= mark && $0.created_at <= mark + 3600
+        }
+    }
+
+    /// Plays or stops the voice note on a missed-call banner.
+    public func toggleVoiceNotePlayback(_ note: NodeMissedNote) {
+        if voiceNotePlayer.playingCallId == note.call_id {
+            voiceNotePlayer.stop()
+            return
+        }
+        guard let client = signedClient else { return }
+        Task {
+            do {
+                let data = try await client.fetchBlob(blobId: note.voice_blob_id)
+                voiceNotePlayer.play(data: data, callId: note.call_id)
+            } catch { surface(error) }
+        }
+    }
+
+    /// Uploads the recording as a blob and posts the signed
+    /// missed-call note that carries it. The offer clears
+    /// either way; a failure surfaces in plain words.
+    public func sendVoiceNote(offer: VoiceNoteOffer, audio: Data, durationSeconds: UInt64) async {
+        defer { voiceNoteOffer = nil }
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let blobIdHex = try await client.uploadBlob(audio)
+            let bytes = try MissedNotes.buildEnvelope(
+                callId: try TinyWebHex.decode(offer.callIdHex),
+                calleeMemberPubkey: try TinyWebHex.decode(offer.partnerHex),
+                voiceBlobId: try TinyWebHex.decode(blobIdHex),
+                voiceDurationSeconds: durationSeconds,
+                voiceFormat: "m4a",
+                identity: identity
+            )
+            try await client.submitContent(bytes)
+            Self.callsLog.info("Voice note left in a room (call \(String(offer.callIdHex.prefix(8)), privacy: .public))")
+        } catch { surface(error) }
+    }
+
+    public func dismissVoiceNoteOffer() { voiceNoteOffer = nil }
 
     public var pairingCode: String? { meta?.code }
 
@@ -2775,6 +2850,14 @@ public final class AppModel: ObservableObject {
     /// keys on the call id only, so clearing by call id is all
     /// that is needed.
     private func teardownCall(reason: String = "ended", endedReason: String? = nil) {
+        // An outgoing call that never connected (they did not
+        // pick up, declined, or hung up while it rang) offers a
+        // voice note for their room. Captured here, before the
+        // per-call state below is cleared.
+        if case .outgoing(let endedId, let partner, _) = callPhase, !callConnected,
+           reason == "timeout" || reason == "declined" || reason == "remote ended" {
+            voiceNoteOffer = VoiceNoteOffer(callIdHex: endedId, partnerHex: partner)
+        }
         // Best-effort stats summary, posted before the per-call
         // state is cleared; hang-up never waits on it.
         postCallStatsIfNeeded(endedReason: endedReason ?? reason)

@@ -28,6 +28,7 @@ public enum TinyWebContentType {
     public static let tvState: UInt32 = 169
     public static let couchSeat: UInt32 = 170
     public static let couchChat: UInt32 = 171
+    public static let missedCallNote: UInt32 = 172
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1153,6 +1154,30 @@ public extension TinyWebClient {
     @discardableResult
     func submitReaction(_ envelopeBytes: Data) async throws -> String {
         try await submitContent(envelopeBytes)
+    }
+
+    // Missed-call notes (content type 172)
+
+    /// GET /missed-notes?since= (signed). Only notes addressed
+    /// to me ever come back, newest first.
+    func getMissedNotes(since: UInt64 = 0) async throws -> [NodeMissedNote] {
+        struct Reply: Decodable { var notes: [NodeMissedNote]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/missed-notes", query: "since=\(since)", signed: true
+        ))
+        return reply.notes
+    }
+
+    /// PUT /blobs/<id> (signed): stores bytes under their own
+    /// SHA-256 (the blob id); returns the blob id as hex.
+    @discardableResult
+    func uploadBlob(_ data: Data) async throws -> String {
+        let blobId = Digests.sha256(data).twHex
+        _ = try await perform(makeRequest(
+            method: "PUT", nodePath: "/blobs/\(blobId)",
+            body: data, contentType: "application/octet-stream", signed: true
+        ))
+        return blobId
     }
 
     // Locations (current location only; no history)

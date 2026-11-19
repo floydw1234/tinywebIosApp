@@ -387,16 +387,21 @@ struct MissedCallBanner: View {
 
     var body: some View {
         if model.hasMissedCall(from: partnerHex) {
-            HStack(spacing: 10) {
-                Image(systemName: "phone.missed.fill").foregroundStyle(.red)
-                Text("Missed call").font(.subheadline).bold()
-                Spacer()
-                Button("Call back") {
-                    Task { await model.startCall(partnerHex: partnerHex, media: .voice) }
-                }
-                .buttonStyle(.glass)
-                Button("Dismiss") { model.dismissMissedCall(from: partnerHex) }
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: "phone.missed.fill").foregroundStyle(.red)
+                    Text("Missed call").font(.subheadline).bold()
+                    Spacer()
+                    Button("Call back") {
+                        Task { await model.startCall(partnerHex: partnerHex, media: .voice) }
+                    }
                     .buttonStyle(.glass)
+                    Button("Dismiss") { model.dismissMissedCall(from: partnerHex) }
+                        .buttonStyle(.glass)
+                }
+                if let note = model.voiceNote(forPartnerHex: partnerHex) {
+                    VoiceNoteRow(model: model, player: model.voiceNotePlayer, note: note)
+                }
             }
             .padding(12)
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))

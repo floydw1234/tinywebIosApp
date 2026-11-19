@@ -34,6 +34,9 @@ struct AppShell: View {
                 }
             }
         }
+        .sheet(item: $model.voiceNoteOffer) { offer in
+            VoiceNoteOfferSheet(model: model, offer: offer)
+        }
         .onAppear { model.setAppActive(scenePhase == .active) }
         .onChange(of: scenePhase) { _, phase in
             model.setAppActive(phase == .active)

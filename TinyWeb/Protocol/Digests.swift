@@ -287,6 +287,32 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWMISS (missed-call notes, content type 172)
+
+    /// SHA256("TWMISS\0" || call_id (16 raw bytes) ||
+    /// caller_member_pubkey || caller_device_pubkey ||
+    /// callee_member_pubkey || u64le(created_at) ||
+    /// lp(voice_blob_id) || u64le(voice_duration_seconds) ||
+    /// lp(voice_format utf8)), where lp is a u32le length
+    /// prefix + bytes. Signature excluded; signed with the
+    /// caller DEVICE key.
+    public static func missedNoteDigest(note: MissedCallNote) -> Data {
+        var parts: [Data] = [Data("TWMISS\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(note.callId)
+        parts.append(note.callerMemberPubkey)
+        parts.append(note.callerDevicePubkey)
+        parts.append(note.calleeMemberPubkey)
+        parts.append(u64le(note.createdAt))
+        lp(note.voiceBlobId)
+        parts.append(u64le(note.voiceDurationSeconds))
+        lp(Data(note.voiceFormat.utf8))
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWLOC (member location, content type 164)
 
     static func f64le(_ value: Double) -> Data {
