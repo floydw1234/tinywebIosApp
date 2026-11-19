@@ -227,3 +227,38 @@ final class GroupCallTests: XCTestCase {
         XCTAssertEqual(GroupCallTile.columnCount(tileCount: 6), 2)
     }
 }
+
+
+/// The group-call control bar's shape: same discipline as
+/// the 1-to-1 bar — mute always, camera/flip only on
+/// video, Leave last and the only destructive control,
+/// titles never state-dependent.
+final class GroupCallControlsTests: XCTestCase {
+
+    func testVoiceBarIsMuteAndLeave() {
+        let items = GroupCallControls.items(
+            isMuted: false, isCameraOn: false, media: .voice)
+        XCTAssertEqual(items.map(\.kind), [.mute, .leave])
+        XCTAssertEqual(items.map(\.title), ["Mute", "Leave"])
+        XCTAssertEqual(items.filter { $0.isDestructive }.map(\.kind), [.leave])
+    }
+
+    func testVideoBarAddsCameraAndFlip() {
+        let items = GroupCallControls.items(
+            isMuted: true, isCameraOn: true, media: .video)
+        XCTAssertEqual(items.map(\.kind), [.mute, .camera, .flip, .leave])
+        XCTAssertEqual(items.first?.systemImage, "mic.slash.fill")
+        XCTAssertEqual(items.last?.isDestructive, true)
+    }
+
+    func testBarFitsTheStandardWidth() {
+        for media in [CallMedia.voice, .video] {
+            let items = GroupCallControls.items(
+                isMuted: false, isCameraOn: false, media: media)
+            let row = CallControls.rowWidth(
+                forContainerWidth: 375, count: items.count)
+            XCTAssertLessThanOrEqual(
+                row + CallControls.screenHorizontalInset * 2, 375)
+        }
+    }
+}

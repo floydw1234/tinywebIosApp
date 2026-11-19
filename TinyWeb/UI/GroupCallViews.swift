@@ -98,118 +98,260 @@ struct GroupCallNoteRow: View {
     }
 }
 
-/// Full-screen group-call surface: a grid of video tiles with
-/// names, plus mute / camera / leave controls in the existing
-/// call UI pattern. Audio is never degraded to save video: mute
-/// and camera apply to every pair engine at once.
+/// One group-call control, described as data so the bar's
+/// shape (short single-line titles, Leave destructive) is
+/// testable without rendering the view — the same pattern
+/// as the 1-to-1 bar's CallControlItem.
+struct GroupCallControlItem: Identifiable, Equatable {
+    enum Kind: String, Equatable {
+        case mute, camera, flip, leave
+    }
+
+    let kind: Kind
+    let title: String
+    let systemImage: String
+    let isDestructive: Bool
+
+    var id: String { kind.rawValue }
+}
+
+/// The group-call control bar's contents: mute always,
+/// camera and flip on video calls, Leave last and
+/// destructive. The starter's End-for-everyone is a
+/// separate action above the bar, not a second red
+/// button inside it.
+enum GroupCallControls {
+    static func items(
+        isMuted: Bool, isCameraOn: Bool, media: CallMedia
+    ) -> [GroupCallControlItem] {
+        var items: [GroupCallControlItem] = [
+            GroupCallControlItem(
+                kind: .mute, title: "Mute",
+                systemImage: isMuted ? "mic.slash.fill" : "mic.fill",
+                isDestructive: false
+            ),
+        ]
+        if media == .video {
+            items.append(GroupCallControlItem(
+                kind: .camera, title: "Camera",
+                systemImage: isCameraOn ? "video.fill" : "video.slash.fill",
+                isDestructive: false
+            ))
+            items.append(GroupCallControlItem(
+                kind: .flip, title: "Flip",
+                systemImage: "camera.rotate.fill",
+                isDestructive: false
+            ))
+        }
+        items.append(GroupCallControlItem(
+            kind: .leave, title: "Leave",
+            systemImage: "phone.down.fill",
+            isDestructive: true
+        ))
+        return items
+    }
+}
+
+/// Dedicated full-screen group-call surface — the same
+/// pattern as the 1-to-1 call screen: opaque black
+/// full-bleed, the group's name and headcount in a dark
+/// header panel, tiles filling the middle, and ONE
+/// control bar of fixed-size round buttons at the
+/// bottom. Nothing of the room underneath shows through.
+/// Hide minimizes without leaving (the lobby bar in the
+/// game room takes over from there).
 struct GroupCallOverlayView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         if model.isInGroupCall && !model.groupCallMinimized {
             ZStack {
-                AppBackground()
+                Color.black.ignoresSafeArea()
                 VStack(spacing: 12) {
-                    HStack {
-                        Text("Group call")
-                            .font(.headline)
-                        Spacer()
-                        Button("Hide") { model.groupCallMinimized = true }
-                            .buttonStyle(.glass)
-                            .accessibilityIdentifier("groupcall.control.hide")
-                    }
-                    .padding(.top, 12)
-                    .padding(.horizontal)
+                    header
                     tileGrid
-                    Spacer()
+                    if model.groupCallIAmStarter {
+                        endForEveryone
+                    }
                     controls
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
 
+    private var title: String {
+        if let groupId = model.groupCallGroupId,
+           let group = model.groups.first(where: { $0.group_id == groupId }) {
+            return group.name
+        }
+        return "Group call"
+    }
+
+    /// Group name and headcount at the top, Hide as a
+    /// round button on the right — same dark panel as the
+    /// 1-to-1 call header.
+    private var header: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.title3).bold().foregroundStyle(.white)
+                    .lineLimit(1)
+                Text("\(model.groupCallTiles.count) in the call")
+                    .font(.subheadline).foregroundStyle(.white.opacity(0.75))
+            }
+            Spacer()
+            Button { model.groupCallMinimized = true } label: {
+                ZStack {
+                    Circle().fill(Color.white.opacity(0.22))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("groupcall.control.hide")
+            .accessibilityLabel("Hide")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.top, 12)
+        .padding(.horizontal, 16)
+    }
+
+    /// Tiles fill whatever height the screen leaves
+    /// between the header and the control bar.
     private var tileGrid: some View {
         let tiles = model.groupCallTiles
-        let columns = Array(
-            repeating: GridItem(.flexible(), spacing: 8),
-            count: GroupCallTile.columnCount(tileCount: tiles.count))
-        return LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(tiles) { tile in
-                ZStack(alignment: .bottomLeading) {
-                    if model.groupCallMedia == .video,
-                       let track = tile.isMe
-                        ? model.groupCallLocalVideoTrack
-                        : model.groupCallRemoteTracks[tile.memberHex] {
-                        RTCVideoViewWrapper(track: track)
-                    } else {
-                        Color.secondary.opacity(0.25)
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.system(size: 44)).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    Text(tile.isMe ? "You" : tile.name)
-                        .font(.caption).bold()
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .glassEffect(.regular, in: Capsule())
-                        .padding(6)
-                    if !tile.isConnected && !tile.isMe {
-                        Text("Connecting…")
-                            .font(.caption2).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+        let columns = GroupCallTile.columnCount(tileCount: tiles.count)
+        return GeometryReader { geo in
+            let rows = max(1, Int(ceil(Double(max(1, tiles.count)) / Double(columns))))
+            let spacing: CGFloat = 8
+            let tileHeight = max(
+                120, (geo.size.height - spacing * CGFloat(rows - 1)) / CGFloat(rows))
+            LazyVGrid(
+                columns: Array(
+                    repeating: GridItem(.flexible(), spacing: spacing),
+                    count: columns),
+                spacing: spacing
+            ) {
+                ForEach(tiles) { tile in
+                    tileView(tile, height: tileHeight)
                 }
-                .frame(height: 180)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .clipped()
-                .accessibilityIdentifier("groupcall.tile.\(tile.memberHex)")
             }
         }
-        .padding(.horizontal)
+        .padding(.horizontal, 16)
     }
 
-    private var controls: some View {
-        HStack(spacing: 10) {
-            Button { model.toggleGroupMute() } label: {
-                Label("Mute", systemImage: model.isMuted ? "mic.slash.fill" : "mic.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("groupcall.control.mute")
-            if model.groupCallMedia == .video {
-                Button { model.toggleGroupCamera() } label: {
-                    Label("Camera", systemImage: model.isCameraOn ? "video.fill" : "video.slash.fill")
-                        .frame(maxWidth: .infinity)
+    private func tileView(_ tile: GroupCallTile, height: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color.white.opacity(0.08))
+            if model.groupCallMedia == .video,
+               let track = tile.isMe
+                ? model.groupCallLocalVideoTrack
+                : model.groupCallRemoteTracks[tile.memberHex] {
+                RTCVideoViewWrapper(track: track)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(tile.isMe ? "You" : tile.name)
+                    .font(.caption).bold().foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .padding(6)
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 52))
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text(tile.isMe ? "You" : tile.name)
+                        .font(.subheadline).bold().foregroundStyle(.white)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.glass)
-                .accessibilityIdentifier("groupcall.control.camera")
-                Button { model.flipGroupCamera() } label: {
-                    Label("Flip", systemImage: "camera.rotate.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .accessibilityIdentifier("groupcall.control.flip")
-            }
-            Button {
-                Task { await model.leaveGroupCall() }
-            } label: {
-                Label("Leave", systemImage: "phone.down.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(.red)
-            .accessibilityIdentifier("groupcall.control.leave")
-            if model.groupCallIAmStarter {
-                Button {
-                    Task { await model.endGroupCallForEveryone() }
-                } label: {
-                    Label("End", systemImage: "phone.down.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .accessibilityIdentifier("groupcall.control.end")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(.horizontal)
+        .frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .clipped()
+        .overlay {
+            if !tile.isConnected && !tile.isMe {
+                Text("Connecting\u{2026}")
+                    .font(.caption).bold().foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.orange, in: Capsule())
+            }
+        }
+        .accessibilityIdentifier("groupcall.tile.\(tile.memberHex)")
+    }
+
+    /// The starter's separate action, above the bar.
+    private var endForEveryone: some View {
+        Button {
+            Task { await model.endGroupCallForEveryone() }
+        } label: {
+            Text("End call for everyone")
+                .font(.subheadline).bold().foregroundStyle(.red)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Color.white.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("groupcall.control.end")
+    }
+
+    /// The one control bar, shaped exactly like the
+    /// 1-to-1 bar: fixed-size round buttons in a dark
+    /// panel, sized so the row always fits.
+    private var controls: some View {
+        let items = GroupCallControls.items(
+            isMuted: model.isMuted,
+            isCameraOn: model.isCameraOn,
+            media: model.groupCallMedia
+        )
+        let size = CallControls.buttonSize(
+            forContainerWidth: 375, count: items.count
+        )
+        return HStack(spacing: CallControls.interButtonSpacing) {
+            ForEach(items) { item in
+                controlButton(item: item, size: size)
+            }
+        }
+        .padding(.horizontal, CallControls.panelHorizontalPadding)
+        .padding(.vertical, 10)
+        .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 24))
+        .padding(.horizontal, CallControls.screenHorizontalInset)
         .padding(.bottom, 12)
+    }
+
+    private func controlButton(item: GroupCallControlItem, size: CGFloat) -> some View {
+        Button { perform(item.kind) } label: {
+            ZStack {
+                Circle().fill(
+                    item.isDestructive ? Color.red : Color.white.opacity(0.22)
+                )
+                VStack(spacing: 2) {
+                    Image(systemName: item.systemImage)
+                        .font(.system(size: 20, weight: .semibold))
+                    Text(item.title)
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("groupcall.control.\(item.id)")
+        .accessibilityLabel(item.title)
+    }
+
+    private func perform(_ kind: GroupCallControlItem.Kind) {
+        switch kind {
+        case .mute: model.toggleGroupMute()
+        case .camera: model.toggleGroupCamera()
+        case .flip: model.flipGroupCamera()
+        case .leave: Task { await model.leaveGroupCall() }
+        }
     }
 }
