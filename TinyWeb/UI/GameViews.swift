@@ -7,7 +7,7 @@ import SwiftUI
 /// happen in this one room.
 struct GameRoomView: View {
     @ObservedObject var model: AppModel
-    @State private var pickingOpponent = false
+    @State private var pickingFor: String? = nil
 
     var body: some View {
         ScrollView {
@@ -39,9 +39,13 @@ struct GameRoomView: View {
             ForEach(model.games, id: \.gameIdHex) { game in
                 NavigationLink(value: HouseDestination.gameMatch(game.gameIdHex)) {
                     HStack(spacing: 12) {
-                        Image(systemName: "checkerboard.rectangle").font(.title2)
+                        if game.gameKind == "chess" {
+                            Text("♞").font(.title)
+                        } else {
+                            Image(systemName: "checkerboard.rectangle").font(.title2)
+                        }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Checkers — \(playerNames(game))")
+                            Text("\(gameKindTitle(game.gameKind)) — \(playerNames(game))")
                                 .font(.headline).lineLimit(1)
                             Text(gameStatusText(model: model, game: game))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -56,26 +60,39 @@ struct GameRoomView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if pickingOpponent {
+            if let kind = pickingFor {
                 Text("Who are you playing?").font(.headline)
                 ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
                     Button {
-                        pickingOpponent = false
-                        Task { await model.setOutCheckers(opponent: user) }
+                        pickingFor = nil
+                        Task {
+                            if kind == "chess" {
+                                await model.setOutChess(opponent: user)
+                            } else {
+                                await model.setOutCheckers(opponent: user)
+                            }
+                        }
                     } label: {
                         Text(user.username).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glass)
                 }
-                Button("Cancel") { pickingOpponent = false }
+                Button("Cancel") { pickingFor = nil }
             } else {
                 Button {
-                    pickingOpponent = true
+                    pickingFor = "checkers"
                 } label: {
                     Label("Set out checkers", systemImage: "plus")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
+                Button {
+                    pickingFor = "chess"
+                } label: {
+                    Label("Set out chess", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
             }
         }
     }
@@ -126,6 +143,16 @@ struct LobbyBarView: View {
     }
 }
 
+/// The display name for a game kind, shared by the table
+/// and the match.
+func gameKindTitle(_ gameKind: String) -> String {
+    switch gameKind {
+    case "chess": return "Chess"
+    case "checkers": return "Checkers"
+    default: return gameKind.capitalized
+    }
+}
+
 /// One line of status for a folded game, shared by the table
 /// and the match.
 @MainActor
@@ -135,13 +162,18 @@ func gameStatusText(model: AppModel, game: FoldedGame) -> String {
         guard let winner else { return "A draw." }
         return "\(model.userName(forPubkeyHex: winner)) won."
     }
+    if game.decidedDraw { return "A draw." }
     if game.gap { return "Waiting for moves to arrive from the box…" }
     if game.players.indices.contains(game.seatToMove) {
         let next = game.players[game.seatToMove]
-        if next.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame {
-            return "Your move."
+        let base = next.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame
+            ? "Your move."
+            : "Waiting for \(model.userName(forPubkeyHex: next))…"
+        if let chess = game.chess,
+           Chess.isInCheck(board: chess.board, seat: chess.seatToMove) {
+            return "Check — \(base)"
         }
-        return "Waiting for \(model.userName(forPubkeyHex: next))…"
+        return base
     }
     return ""
 }
@@ -167,7 +199,11 @@ struct GameMatchView: View {
                         .font(.headline)
                     Text(gameStatusText(model: model, game: game))
                         .font(.subheadline).foregroundStyle(.secondary)
-                    CheckersBoardView(model: model, game: game)
+                    if game.gameKind == "chess" {
+                        ChessBoardView(model: model, game: game)
+                    } else {
+                        CheckersBoardView(model: model, game: game)
+                    }
                     if iPlay(game) && !game.finished {
                         resignRow(game)
                     }
@@ -181,7 +217,7 @@ struct GameMatchView: View {
             .padding()
         }
         .background(AppBackground())
-        .navigationTitle("Checkers")
+        .navigationTitle(gameKindTitle(game?.gameKind ?? "checkers"))
         .task { model.openGame(gameIdHex) }
     }
 

@@ -3240,6 +3240,10 @@ public final class AppModel: ObservableObject {
         await postGameRecord(game: game, kind: "move", payload: Checkers.encodeMove(path))
     }
 
+    public func makeChessMove(game: FoldedGame, move: Chess.Move) async {
+        await postGameRecord(game: game, kind: "move", payload: Chess.encodeMove(move))
+    }
+
     public func resignGame(game: FoldedGame) async {
         await postGameRecord(game: game, kind: "resign", payload: Data())
     }
