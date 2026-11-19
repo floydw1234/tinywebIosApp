@@ -1750,13 +1750,6 @@ public final class AppModel: ObservableObject {
 
     // MARK: Watch
 
-    public var continueWatching: [(item: NodeWatchItem, progress: NodeWatchProgress)] {
-        Watch.continueWatching(items: watchItems, progress: watchProgress)
-    }
-
-    public var watchMovies: [NodeWatchItem] { Watch.movies(items: watchItems) }
-    public var watchShows: [WatchShowGroup] { Watch.shows(items: watchItems) }
-
     public func watchProgress(for item: NodeWatchItem) -> NodeWatchProgress? {
         Watch.progress(forItemId: item.item_id, in: watchProgress)
     }
