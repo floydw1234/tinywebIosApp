@@ -47,6 +47,8 @@ struct GameRoomView: View {
                             Image(systemName: "rectangle.split.2x1").font(.title2)
                         } else if game.gameKind == "backgammon" {
                             Image(systemName: "dice").font(.title2)
+                        } else if game.gameKind == "battleship" {
+                            Image(systemName: "target").font(.title2)
                         } else {
                             Image(systemName: "checkerboard.rectangle").font(.title2)
                         }
@@ -81,6 +83,8 @@ struct GameRoomView: View {
                                 await model.setOutDominoes(opponent: user)
                             case "backgammon":
                                 await model.setOutBackgammon(opponent: user)
+                            case "battleship":
+                                await model.setOutBattleship(opponent: user)
                             default:
                                 await model.setOutCheckers(opponent: user)
                             }
@@ -124,6 +128,13 @@ struct GameRoomView: View {
                     pickingFor = "backgammon"
                 } label: {
                     Label("Set out backgammon", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    pickingFor = "battleship"
+                } label: {
+                    Label("Set out battleship", systemImage: "plus")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
@@ -186,6 +197,7 @@ func gameKindTitle(_ gameKind: String) -> String {
     case "connectfour": return "Connect Four"
     case "dominoes": return "Dominoes"
     case "backgammon": return "Backgammon"
+    case "battleship": return "Battleship"
     default: return gameKind.capitalized
     }
 }
@@ -244,6 +256,8 @@ struct GameMatchView: View {
                         DominoesBoardView(model: model, game: game)
                     } else if game.gameKind == "backgammon" {
                         BackgammonBoardView(model: model, game: game)
+                    } else if game.gameKind == "battleship" {
+                        BattleshipBoardView(model: model, game: game)
                     } else {
                         CheckersBoardView(model: model, game: game)
                     }

@@ -3140,6 +3140,10 @@ public final class AppModel: ObservableObject {
         do {
             try await reloadGames()
             await maybePostGameFinish()
+            if let open = games.first(where: { $0.gameIdHex == openGameIdHex }),
+               open.gameKind == "battleship" {
+                await maybeBattleshipDuties(game: open)
+            }
         } catch { /* the next poll retries */ }
     }
 
@@ -3289,6 +3293,81 @@ public final class AppModel: ObservableObject {
     public func postBattleshipAction(game: FoldedGame, payload: Data) async {
         await postGameRecord(game: game, kind: "move", payload: payload)
     }
+
+    // MARK: - Battleship local fleets and automatic answers
+
+    /// The fleet and salt live only on this phone, under the
+    /// game id, until the end-of-game reveal.
+    public func battleshipLocalFleet(gameIdHex: String) -> (salt: Data, fleet: [Battleship.Ship])? {
+        let defaults = UserDefaults.standard
+        guard let saltHex = defaults.string(forKey: "battleship.salt.\(gameIdHex)"),
+              let fleetHex = defaults.string(forKey: "battleship.fleet.\(gameIdHex)"),
+              let salt = try? TinyWebHex.decode(saltHex),
+              let fleetData = try? TinyWebHex.decode(fleetHex),
+              let fleet = Battleship.decodeFleet(fleetData) else {
+            return nil
+        }
+        return (salt, fleet)
+    }
+
+    public func saveBattleshipLocal(gameIdHex: String, salt: Data, fleet: [Battleship.Ship]) {
+        let defaults = UserDefaults.standard
+        defaults.set(salt.twHex, forKey: "battleship.salt.\(gameIdHex)")
+        defaults.set(Battleship.fleetBytes(fleet).twHex, forKey: "battleship.fleet.\(gameIdHex)")
+    }
+
+    /// Commit the drafted fleet: store it locally, then post
+    /// the commitment hash as a game action.
+    public func commitBattleship(game: FoldedGame, salt: Data, fleet: [Battleship.Ship]) async {
+        guard let meHex = myPubkeyHex,
+              let member = try? TinyWebHex.decode(meHex),
+              let gid = try? TinyWebHex.decode(game.gameIdHex) else { return }
+        saveBattleshipLocal(gameIdHex: game.gameIdHex, salt: salt, fleet: fleet)
+        let hash = Battleship.commitment(gameId: gid, member: member, salt: salt, fleet: fleet)
+        await postBattleshipAction(game: game, payload: Battleship.encodeCommit(hash))
+    }
+
+    public func shootBattleship(game: FoldedGame, cell: Int) async {
+        await postBattleshipAction(game: game, payload: Battleship.encodeShot(cell: cell))
+    }
+
+    /// When a shot is waiting on me, my phone answers it
+    /// truthfully from the local fleet — by construction it
+    /// cannot lie, and the reveal would catch it if it did.
+    /// When the game is decided, my phone reveals its fleet
+    /// so the answers can be checked. Both ride the same
+    /// refresh that posts game finishes.
+    public func maybeBattleshipDuties(game: FoldedGame) async {
+        guard let bs = game.battleship,
+              let meHex = myPubkeyHex,
+              let mySeat = game.players.firstIndex(where: {
+                  $0.caseInsensitiveCompare(meHex) == .orderedSame
+              }),
+              let local = battleshipLocalFleet(gameIdHex: game.gameIdHex) else { return }
+        if let pending = bs.pendingShot, pending.shooter != mySeat {
+            let priorHits = Set(bs.shotsBy[pending.shooter].compactMap {
+                ($0.result ?? 0) > 0 ? $0.cell : nil
+            })
+            let truth = Battleship.trueResult(
+                fleet: local.fleet, cell: pending.shot.cell, priorHits: priorHits
+            )
+            await postBattleshipAction(
+                game: game,
+                payload: Battleship.encodeAnswer(
+                    cell: pending.shot.cell, result: truth.result, shipId: truth.shipId
+                )
+            )
+            return
+        }
+        let decided = game.finished || game.decidedWinnerHex != nil
+        if decided, bs.commits[mySeat] != nil, bs.reveals[mySeat] == nil {
+            await postBattleshipAction(
+                game: game,
+                payload: Battleship.encodeReveal(salt: local.salt, fleet: local.fleet)
+            )
+        }
+    }
+
 
     public func resignGame(game: FoldedGame) async {
         await postGameRecord(game: game, kind: "resign", payload: Data())
