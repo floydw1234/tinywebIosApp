@@ -27,6 +27,11 @@ final class DominoesTests: XCTestCase {
         XCTAssertEqual(a.hand0, b.hand0)
         XCTAssertEqual(a.hand1, b.hand1)
         XCTAssertEqual(a.boneyard, b.boneyard)
+        // Pinned cross-platform vector (game id 0..15): the
+        // Android module must deal the identical hands.
+        XCTAssertEqual(a.hand0, [3, 18, 24, 4, 15, 19, 22])
+        XCTAssertEqual(a.hand1, [16, 20, 10, 0, 25, 6, 9])
+        XCTAssertEqual(a.boneyard, [1, 14, 27, 8, 23, 26, 17, 11, 2, 13, 5, 7, 12, 21])
         XCTAssertEqual(a.hand0.count, 7)
         XCTAssertEqual(a.hand1.count, 7)
         XCTAssertEqual(a.boneyard.count, 14)
