@@ -3449,6 +3449,56 @@ public final class AppModel: ObservableObject {
         return true
     }
 
+
+    // MARK: - Telephone
+
+    /// Pass out the books: a telephone game seats 3–6 —
+    /// me plus the picked players, in pick order.
+    public func setOutTelephone(opponents: [NodeUser]) async {
+        guard opponents.count + 1 >= Telephone.minPlayers,
+              opponents.count + 1 <= Telephone.maxPlayers else { return }
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
+            var players = [identity.member.publicKey]
+            for opponent in opponents {
+                players.append(try TinyWebHex.decode(opponent.pubkey))
+            }
+            let record = GameRecord(
+                gameId: gameId, seq: 0, kind: "setout", gameKind: "telephone",
+                players: players)
+            try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
+            openGameIdHex = gameId.twHex
+            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            startGamePolling()
+            await refreshGames()
+        } catch { surface(error) }
+    }
+
+    public func postTelephonePhrase(game: FoldedGame, text: String) async {
+        await postGameRecord(
+            game: game, kind: "move", payload: Telephone.encodePhrase(text))
+    }
+
+    /// Upload the drawing to the blob store, then post the
+    /// entry naming it — pages are PNGs on the box.
+    public func postTelephoneDrawing(game: FoldedGame, png: Data) async {
+        guard let client = signedClient else { return }
+        do {
+            let blobId = try await client.uploadBlob(png)
+            guard let blobData = try? TinyWebHex.decode(blobId) else { return }
+            await postGameRecord(
+                game: game, kind: "move",
+                payload: Telephone.encodeDrawing(blobId: blobData))
+        } catch { surface(error) }
+    }
+
+    public func fetchTelephoneDrawing(blobIdHex: String) async -> Data? {
+        guard let client = signedClient else { return nil }
+        return try? await client.fetchBlob(blobId: blobIdHex)
+    }
+
     public func resignGame(game: FoldedGame) async {
         await postGameRecord(game: game, kind: "resign", payload: Data())
     }
