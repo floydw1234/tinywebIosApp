@@ -1,0 +1,127 @@
+import Foundation
+
+/// One game replayed from its signed chain: the state the
+/// table and the board show.
+public struct FoldedGame: Equatable {
+    public var gameIdHex: String
+    public var gameKind: String
+    public var players: [String] // member pubkey hex, seat order
+    public var lastSeq: UInt64
+    public var board: [Int]? // checkers only; nil for other kinds
+    public var seatToMove: Int
+    public var finished: Bool
+    public var winnerHex: String? // from a resign/finish record
+    public var decidedWinnerHex: String? // the board has decided, no finish record yet
+    public var gap: Bool // a hole in the chain stopped the fold
+
+    public init(
+        gameIdHex: String, gameKind: String, players: [String], lastSeq: UInt64,
+        board: [Int]?, seatToMove: Int, finished: Bool,
+        winnerHex: String?, decidedWinnerHex: String?, gap: Bool
+    ) {
+        self.gameIdHex = gameIdHex
+        self.gameKind = gameKind
+        self.players = players
+        self.lastSeq = lastSeq
+        self.board = board
+        self.seatToMove = seatToMove
+        self.finished = finished
+        self.winnerHex = winnerHex
+        self.decidedWinnerHex = decidedWinnerHex
+        self.gap = gap
+    }
+}
+
+/// GameFold: replay one game's signed chain into the state
+/// the table and the board show. Records fold in seq order; a
+/// record whose move is illegal under the game's rules, or
+/// that arrives out of turn, is skipped (never applied). A
+/// hole in the chain stops the fold: later records wait until
+/// the missing ones arrive. Mirrors the Android wire module.
+public enum GameFold {
+    public static func fold(gameIdHex: String, records: [NodeGameRecord]) -> FoldedGame? {
+        let sorted = records
+            .filter { $0.game_id.caseInsensitiveCompare(gameIdHex) == .orderedSame }
+            .sorted { $0.seq < $1.seq }
+        guard let setout = sorted.first(where: { $0.seq == 0 && $0.kind == "setout" }) else {
+            return nil
+        }
+        let players = setout.players
+        var board: [Int]? = setout.game_kind == "checkers" ? Checkers.initialBoard() : nil
+        var seatToMove = 0
+        var finished = false
+        var winnerHex: String? = nil
+        var lastSeq: UInt64 = 0
+        var gap = false
+        var expected: UInt64 = 1
+        for rec in sorted {
+            if rec.seq == 0 { continue }
+            if rec.seq != expected { gap = true; break }
+            expected += 1
+            lastSeq = rec.seq
+            if finished { continue }
+            switch rec.kind {
+            case "move":
+                if let b = board, players.count == 2 {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    if actorSeat == seatToMove {
+                        let path = Checkers.decodeMove(
+                            (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                        )
+                        if Checkers.legalMoves(board: b, seat: seatToMove).contains(path) {
+                            board = Checkers.applyMove(board: b, path: path)
+                            seatToMove = 1 - seatToMove
+                        }
+                    }
+                } else if players.count == 2 {
+                    seatToMove = 1 - seatToMove
+                }
+            case "resign":
+                finished = true
+                winnerHex = players.count == 2
+                    ? players.first {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) != .orderedSame
+                    }
+                    : nil
+            case "finish":
+                finished = true
+                let payload = (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                winnerHex = payload.count == 32 ? payload.twHex : nil
+            default:
+                break
+            }
+        }
+        var decided: String? = nil
+        if !finished, let b = board, players.count == 2 {
+            if let seat = Checkers.winner(board: b, seatToMove: seatToMove) {
+                decided = players[seat]
+            }
+        }
+        return FoldedGame(
+            gameIdHex: gameIdHex.lowercased(),
+            gameKind: setout.game_kind,
+            players: players,
+            lastSeq: lastSeq,
+            board: board,
+            seatToMove: seatToMove,
+            finished: finished,
+            winnerHex: winnerHex,
+            decidedWinnerHex: decided,
+            gap: gap
+        )
+    }
+
+    /// Fold every game in a /games response, most recently
+    /// advanced first.
+    public static func foldAll(records: [NodeGameRecord]) -> [FoldedGame] {
+        var ids: [String] = []
+        for rec in records {
+            let id = rec.game_id.lowercased()
+            if !ids.contains(id) { ids.append(id) }
+        }
+        return ids.compactMap { fold(gameIdHex: $0, records: records) }
+            .sorted { $0.lastSeq > $1.lastSeq }
+    }
+}

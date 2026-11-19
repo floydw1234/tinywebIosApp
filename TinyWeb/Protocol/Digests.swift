@@ -313,6 +313,54 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWGAME (game records, content type 174)
+
+    /// SHA256("TWGAME\0" || game_id (16 raw bytes) ||
+    /// u64le(seq) || lp(kind) || lp(game_kind) ||
+    /// actor_member_pubkey || actor_device_pubkey ||
+    /// u32le(player_count) || players... (raw 32 each) ||
+    /// lp(payload) || u64le(created_at)), where lp is a u32le
+    /// length prefix + bytes. Signature excluded; signed with
+    /// the actor DEVICE key.
+    public static func gameRecordDigest(record: GameRecord) -> Data {
+        var parts: [Data] = [Data("TWGAME\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(record.gameId)
+        parts.append(u64le(record.seq))
+        lp(Data(record.kind.utf8))
+        lp(Data(record.gameKind.utf8))
+        parts.append(record.actorMemberPubkey)
+        parts.append(record.actorDevicePubkey)
+        parts.append(u32le(UInt32(record.players.count)))
+        for player in record.players { parts.append(player) }
+        lp(record.payload)
+        parts.append(u64le(record.createdAt))
+        return sha256(concat(parts))
+    }
+
+    // MARK: - TWGCHAT (game chat, content type 175)
+
+    /// SHA256("TWGCHAT\0" || game_id (16 raw bytes) ||
+    /// chat_id (16 raw bytes) || actor_member_pubkey ||
+    /// actor_device_pubkey || u64le(created_at) || lp(text
+    /// utf8)). Signature excluded; signed with the actor
+    /// DEVICE key.
+    public static func gameChatDigest(chat: GameChat) -> Data {
+        var parts: [Data] = [Data("TWGCHAT\0".utf8)]
+        parts.append(chat.gameId)
+        parts.append(chat.chatId)
+        parts.append(chat.actorMemberPubkey)
+        parts.append(chat.actorDevicePubkey)
+        parts.append(u64le(chat.createdAt))
+        let text = Data(chat.text.utf8)
+        parts.append(u32le(UInt32(text.count)))
+        parts.append(text)
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWLOC (member location, content type 164)
 
     static func f64le(_ value: Double) -> Data {

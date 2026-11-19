@@ -29,6 +29,9 @@ public enum TinyWebContentType {
     public static let couchSeat: UInt32 = 170
     public static let couchChat: UInt32 = 171
     public static let missedCallNote: UInt32 = 172
+    public static let groupCallNote: UInt32 = 173
+    public static let gameRecord: UInt32 = 174
+    public static let gameChat: UInt32 = 175
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1166,6 +1169,29 @@ public extension TinyWebClient {
             method: "GET", nodePath: "/missed-notes", query: "since=\(since)", signed: true
         ))
         return reply.notes
+    }
+
+    // Games (content types 174/175)
+
+    /// GET /games (signed). Every game record the box holds,
+    /// grouped by game, in seq order; the app folds them.
+    func getGames() async throws -> [NodeGameRecord] {
+        struct Reply: Decodable { var records: [NodeGameRecord]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/games", signed: true
+        ))
+        return reply.records
+    }
+
+    /// GET /game-chat?game=&since= (signed). One game's chat
+    /// lines, oldest first.
+    func getGameChat(gameIdHex: String, since: UInt64 = 0) async throws -> [NodeGameChatLine] {
+        struct Reply: Decodable { var lines: [NodeGameChatLine]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/game-chat",
+            query: "game=\(gameIdHex)&since=\(since)", signed: true
+        ))
+        return reply.lines
     }
 
     /// PUT /blobs/<id> (signed): stores bytes under their own
