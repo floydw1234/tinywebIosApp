@@ -1,5 +1,6 @@
 import CoreBluetooth
 import Foundation
+import os
 
 /// Joiner side of Bluetooth presence-proof joining: while the
 /// waiting screen is open this phone advertises the presence
@@ -23,6 +24,9 @@ public final class PresenceAdvertiser: NSObject, ObservableObject {
     private var identityToken = Data()
     private var signer: ((Data, Data) throws -> Data)?
     private var wantsAdvertising = false
+
+    private static let log = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Presence")
 
     public override init() { super.init() }
 
@@ -129,7 +133,8 @@ extension PresenceAdvertiser: CBPeripheralManagerDelegate {
         didAdd service: CBService, error: Error?
     ) {
         if let error {
-            lastError = "Bluetooth could not start: \(error.localizedDescription)"
+            Self.log.error("Bluetooth service add failed: \(error.localizedDescription, privacy: .public)")
+            lastError = "Bluetooth could not start. Turn Bluetooth on and try again."
             return
         }
         serviceAdded = true
@@ -141,7 +146,8 @@ extension PresenceAdvertiser: CBPeripheralManagerDelegate {
     ) {
         if let error {
             isAdvertising = false
-            lastError = "Bluetooth could not start: \(error.localizedDescription)"
+            Self.log.error("Bluetooth advertising failed: \(error.localizedDescription, privacy: .public)")
+            lastError = "Bluetooth could not start. Turn Bluetooth on and try again."
         } else {
             isAdvertising = true
         }

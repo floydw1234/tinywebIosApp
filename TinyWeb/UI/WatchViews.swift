@@ -293,7 +293,7 @@ struct WatchPlayerView: View {
                 newPlayer.play()
             }
         } catch {
-            errorText = "Could not start playback (\(AppModel.describe(error)))."
+            errorText = "Could not start playback. \(FriendlyError.message(for: error))"
         }
     }
 
@@ -770,7 +770,7 @@ struct TVPlayerView: View {
                 }
             }
         } catch {
-            errorText = "Could not start playback (\(AppModel.describe(error)))."
+            errorText = "Could not start playback. \(FriendlyError.message(for: error))"
         }
     }
 

@@ -241,6 +241,8 @@ public final class AppModel: ObservableObject {
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "WatchProgress")
     private static let presenceLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Presence")
+    private static let groupLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Groups")
 
     // Calls (1:1 voice/video on the call-signal rails)
     @Published public var callPhase: CallPhase = .idle
@@ -606,7 +608,7 @@ public final class AppModel: ObservableObject {
             // Badges are derived from this list; the threads
             // themselves surface their own errors on entry, so a
             // failed badge fetch is a warning, not an error.
-            warningMessage = "Could not load new-message counts (\(Self.describe(error)))."
+            warningMessage = "Could not load new-message counts. \(FriendlyError.message(for: error))"
             refreshHouseBadges()
         }
     }
@@ -629,14 +631,15 @@ public final class AppModel: ObservableObject {
         users.first { $0.pubkey == hex }?.username ?? TinyWebHex.short(hex)
     }
 
-    public func showError(_ message: String) { errorMessage = message }
+    public func showError(_ message: String) { errorMessage = FriendlyError.sanitized(message) }
     public func dismissError() { errorMessage = nil }
     public func dismissWarning() { warningMessage = nil }
 
     private func surface(_ error: Error) {
-        if let clientError = error as? TinyWebClientError {
-            errorMessage = clientError.message
-        } else if let joinError = error as? ApproveJoinError {
+        // Every path goes through FriendlyError: raw bodies, status
+        // codes and Swift descriptions are logged, never shown.
+        // The specific good copy below is already plain words.
+        if let joinError = error as? ApproveJoinError {
             errorMessage = Self.joinApprovalMessage(joinError)
         } else if let enrollmentError = error as? EnrollmentError, enrollmentError == .missingDeviceCert {
             errorMessage = "Ask to join again to try again."
@@ -645,14 +648,15 @@ public final class AppModel: ObservableObject {
         } else if let exchangeError = error as? PresenceExchangeError {
             errorMessage = exchangeError.plainMessage
         } else {
-            errorMessage = error.localizedDescription
+            errorMessage = FriendlyError.message(for: error)
         }
     }
 
     private static func joinApprovalMessage(_ error: ApproveJoinError) -> String {
         switch error {
         case .notEnrolled: return "You need to finish joining before you can approve someone else."
-        case .codeUnknownOrExpired(let message): return message
+        case .codeUnknownOrExpired(let message):
+            return FriendlyError.plainServerReason(message) ?? FriendlyError.somethingWentWrong
         case .codeAlreadyUsed: return "They have already joined — nothing left to approve."
         }
     }
@@ -1329,13 +1333,10 @@ public final class AppModel: ObservableObject {
         if let exchangeError = error as? PresenceExchangeError {
             return exchangeError.plainMessage
         }
-        if let clientError = error as? TinyWebClientError {
-            return clientError.message
-        }
         if let joinError = error as? ApproveJoinError {
             return Self.joinApprovalMessage(joinError)
         }
-        return error.localizedDescription
+        return FriendlyError.message(for: error)
     }
 
     /// The Allow button on one nearby joiner's row: challenge,
@@ -1475,7 +1476,7 @@ public final class AppModel: ObservableObject {
             configWarning = nil
         } catch {
             familyConfig = .unrestricted
-            configWarning = "Could not load family configuration (\(Self.describe(error))); showing all apps."
+            configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
         }
         // Keep the selected tab valid under the new visibility.
         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
@@ -1606,7 +1607,7 @@ public final class AppModel: ObservableObject {
         do {
             locations = try await client.getLocations()
         } catch {
-            warningMessage = "Could not load locations (\(Self.describe(error)))."
+            warningMessage = "Could not load locations. \(FriendlyError.message(for: error))"
         }
     }
 
@@ -1636,7 +1637,7 @@ public final class AppModel: ObservableObject {
             try await client.submitLocation(bytes)
             await loadLocations()
         } catch {
-            warningMessage = "Could not share your location (\(Self.describe(error)))."
+            warningMessage = "Could not share your location. \(FriendlyError.message(for: error))"
         }
     }
 
@@ -1650,7 +1651,7 @@ public final class AppModel: ObservableObject {
             try await client.submitLocation(bytes)
             locations.removeAll { $0.member_pubkey == identity.memberPubkeyHex }
         } catch {
-            warningMessage = "Could not tell the family box to forget your location (\(Self.describe(error))). It will stop being shared when it goes stale."
+            warningMessage = "Could not tell the family box to forget your location. \(FriendlyError.message(for: error)) It will stop being shared when it goes stale."
         }
     }
 
@@ -1691,7 +1692,7 @@ public final class AppModel: ObservableObject {
             watchProgress = try await client.getWatchProgress()
             reevaluateTVStandbyAutoOff()
         } catch {
-            warningMessage = "Could not load Watch (\(Self.describe(error)))."
+            warningMessage = "Could not load Watch. \(FriendlyError.message(for: error))"
         }
     }
 
@@ -1756,7 +1757,7 @@ public final class AppModel: ObservableObject {
             // any other save failure is logged, never bannered. The
             // next periodic/pause/close save retries with a newer stamp.
             Self.watchProgressLog.error(
-                "Could not save watching progress: \(Self.describe(error), privacy: .public)")
+                "Could not save watching progress: \(FriendlyError.detail(for: error), privacy: .public)")
         }
     }
 
@@ -1859,12 +1860,8 @@ public final class AppModel: ObservableObject {
 
     private func surfaceTVError(_ error: Error) {
         // The server's own plain words (e.g. "not the remote
-        // holder"); nothing raw or technical.
-        if let clientError = error as? TinyWebClientError {
-            tvNotice = clientError.message
-        } else {
-            tvNotice = "That didn't go through. Try again."
-        }
+        // holder") via FriendlyError; nothing raw or technical.
+        tvNotice = FriendlyError.message(for: error)
     }
 
     /// Fetches TV + couch. Quiet on failure (a poll must never
@@ -2038,7 +2035,7 @@ public final class AppModel: ObservableObject {
             // Seats are presence, not playback: a missed beat is
             // retried by the heartbeat, never bannered.
             Self.watchProgressLog.error(
-                "Could not update couch seat: \(Self.describe(error), privacy: .public)")
+                "Could not update couch seat: \(FriendlyError.detail(for: error), privacy: .public)")
         }
     }
 
@@ -2578,7 +2575,7 @@ public final class AppModel: ObservableObject {
             scheduleOutgoingTimeout(callIdHex: callIdHex, partnerHex: partnerHex)
         } catch {
             Self.callsLog.error("Outgoing call \(String(callIdHex.prefix(8)), privacy: .public) failed to start: \(error.localizedDescription, privacy: .public)")
-            errorMessage = "Could not start the call (\(Self.describe(error)))."
+            errorMessage = "Could not start the call. \(FriendlyError.message(for: error))"
             teardownCall(reason: "outgoing failed")
         }
     }
@@ -2644,7 +2641,7 @@ public final class AppModel: ObservableObject {
             callPhase = .connecting(callId: callIdHex, partnerHex: partnerHex, media: media)
         } catch {
             Self.callsLog.error("Answering call \(String(callIdHex.prefix(8)), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            errorMessage = "Could not answer the call (\(Self.describe(error)))."
+            errorMessage = "Could not answer the call. \(FriendlyError.message(for: error))"
             teardownCall(reason: "answer failed")
         }
     }
@@ -2975,7 +2972,7 @@ public final class AppModel: ObservableObject {
                 }
             } catch {
                 Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) failed to apply: \(error.localizedDescription, privacy: .public)")
-                errorMessage = "Could not connect the call (\(Self.describe(error)))."
+                errorMessage = "Could not connect the call. \(FriendlyError.message(for: error))"
                 teardownCall(reason: "connect failed")
             }
         case "decline":
@@ -3447,7 +3444,10 @@ public final class AppModel: ObservableObject {
         do {
             let accepted = try await groupSessions.acceptPendingShares(using: client)
             if !accepted.warnings.isEmpty {
-                warningMessage = accepted.warnings.joined(separator: "\n")
+                for warning in accepted.warnings {
+                    Self.groupLog.error("Group share warning: \(warning, privacy: .public)")
+                }
+                warningMessage = "A group key couldn't be used, so some messages may not show yet. Try reopening the group."
             }
             let recent = try await client.getRecentMessages(userPubkeyHex: me, limit: 100)
             let mine = recent
@@ -3479,7 +3479,12 @@ public final class AppModel: ObservableObject {
         do {
             let sent = try await groupSessions.sendGroupText(using: client, group: group, text: trimmed, replyTo: replyTo)
             let warnings = sent.shareWarnings + sent.metadataWarnings
-            if !warnings.isEmpty { warningMessage = warnings.joined(separator: "\n") }
+            if !warnings.isEmpty {
+                for warning in warnings {
+                    Self.groupLog.error("Group send warning: \(warning, privacy: .public)")
+                }
+                warningMessage = "Your message was sent, but it may not reach everyone yet."
+            }
             await loadGroupThread(group: group)
         } catch let error as GroupSessionError {
             if case .sessionRetired = error {
@@ -3502,9 +3507,11 @@ public final class AppModel: ObservableObject {
 
     // MARK: Formatting helpers
 
+    /// Plain-words description of a failure for the UI. Kept for
+    /// existing call sites; all wording comes from FriendlyError,
+    /// so raw bodies and Swift descriptions never reach the screen.
     public static func describe(_ error: Error) -> String {
-        if let clientError = error as? TinyWebClientError { return clientError.message }
-        return error.localizedDescription
+        FriendlyError.message(for: error)
     }
 
     public static func formatTime(_ unix: UInt64) -> String {
