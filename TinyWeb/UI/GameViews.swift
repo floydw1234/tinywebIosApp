@@ -41,6 +41,8 @@ struct GameRoomView: View {
                     HStack(spacing: 12) {
                         if game.gameKind == "chess" {
                             Text("♞").font(.title)
+                        } else if game.gameKind == "connectfour" {
+                            Image(systemName: "square.grid.3x3.fill").font(.title2)
                         } else {
                             Image(systemName: "checkerboard.rectangle").font(.title2)
                         }
@@ -90,6 +92,13 @@ struct GameRoomView: View {
                     pickingFor = "chess"
                 } label: {
                     Label("Set out chess", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                Button {
+                    pickingFor = "connectfour"
+                } label: {
+                    Label("Set out Connect Four", systemImage: "plus")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
@@ -149,6 +158,7 @@ func gameKindTitle(_ gameKind: String) -> String {
     switch gameKind {
     case "chess": return "Chess"
     case "checkers": return "Checkers"
+    case "connectfour": return "Connect Four"
     default: return gameKind.capitalized
     }
 }
@@ -201,6 +211,8 @@ struct GameMatchView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                     if game.gameKind == "chess" {
                         ChessBoardView(model: model, game: game)
+                    } else if game.gameKind == "connectfour" {
+                        ConnectFourBoardView(model: model, game: game)
                     } else {
                         CheckersBoardView(model: model, game: game)
                     }

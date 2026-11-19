@@ -3220,6 +3220,12 @@ public final class AppModel: ObservableObject {
         await setOut(gameKind: "chess", opponent: opponent)
     }
 
+    /// Set out a new Connect Four game: I sit at seat 0
+    /// (red) and drop first.
+    public func setOutConnectFour(opponent: NodeUser) async {
+        await setOut(gameKind: "connectfour", opponent: opponent)
+    }
+
     private func setOut(gameKind: String, opponent: NodeUser) async {
         guard let client = signedClient else { return }
         do {
@@ -3242,6 +3248,10 @@ public final class AppModel: ObservableObject {
 
     public func makeChessMove(game: FoldedGame, move: Chess.Move) async {
         await postGameRecord(game: game, kind: "move", payload: Chess.encodeMove(move))
+    }
+
+    public func makeConnectFourMove(game: FoldedGame, column: Int) async {
+        await postGameRecord(game: game, kind: "move", payload: ConnectFour.encodeMove(column))
     }
 
     public func resignGame(game: FoldedGame) async {

@@ -55,7 +55,9 @@ public enum GameFold {
             return nil
         }
         let players = setout.players
-        var board: [Int]? = setout.game_kind == "checkers" ? Checkers.initialBoard() : nil
+        var board: [Int]? = setout.game_kind == "checkers"
+            ? Checkers.initialBoard()
+            : (setout.game_kind == "connectfour" ? ConnectFour.initialBoard() : nil)
         var chess: ChessState? = setout.game_kind == "chess" ? ChessState.initial : nil
         var positionCounts: [String: Int] = [:]
         if let c = chess { positionCounts[c.positionKey()] = 1 }
@@ -94,13 +96,25 @@ public enum GameFold {
                         $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
                     }
                     if actorSeat == seatToMove {
-                        let path = Checkers.decodeMove(
-                            (try? TinyWebHex.decode(rec.payload)) ?? Data()
-                        )
-                        if Checkers.legalMoves(board: b, seat: seatToMove).contains(path) {
-                            board = Checkers.applyMove(board: b, path: path)
-                            seatToMove = 1 - seatToMove
-                            lastMoveActorHex = rec.actor_member_pubkey
+                        if setout.game_kind == "connectfour" {
+                            if let col = ConnectFour.decodeMove(
+                                (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                            ), ConnectFour.legalColumns(board: b).contains(col) {
+                                board = ConnectFour.applyMove(
+                                    board: b, column: col, seat: seatToMove
+                                )
+                                seatToMove = 1 - seatToMove
+                                lastMoveActorHex = rec.actor_member_pubkey
+                            }
+                        } else {
+                            let path = Checkers.decodeMove(
+                                (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                            )
+                            if Checkers.legalMoves(board: b, seat: seatToMove).contains(path) {
+                                board = Checkers.applyMove(board: b, path: path)
+                                seatToMove = 1 - seatToMove
+                                lastMoveActorHex = rec.actor_member_pubkey
+                            }
                         }
                     }
                 } else if players.count == 2 {
@@ -125,7 +139,13 @@ public enum GameFold {
         var decidedDraw = false
         if !finished, players.count == 2 {
             if let b = board {
-                if let seat = Checkers.winner(board: b, seatToMove: seatToMove) {
+                if setout.game_kind == "connectfour" {
+                    if let seat = ConnectFour.winner(board: b) {
+                        decided = players[seat]
+                    } else if ConnectFour.isFull(board: b) {
+                        decidedDraw = true
+                    }
+                } else if let seat = Checkers.winner(board: b, seatToMove: seatToMove) {
                     decided = players[seat]
                 }
             } else if let c = chess {
