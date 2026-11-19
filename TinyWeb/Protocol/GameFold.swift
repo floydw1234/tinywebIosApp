@@ -13,11 +13,16 @@ public struct FoldedGame: Equatable {
     public var winnerHex: String? // from a resign/finish record
     public var decidedWinnerHex: String? // the board has decided, no finish record yet
     public var gap: Bool // a hole in the chain stopped the fold
+    public var chess: ChessState? // chess only; nil for other kinds
+    public var decidedDraw: Bool // the position is a decided draw, no finish record yet
+    public var lastMoveActorHex: String? // who made the last applied move
 
     public init(
         gameIdHex: String, gameKind: String, players: [String], lastSeq: UInt64,
         board: [Int]?, seatToMove: Int, finished: Bool,
-        winnerHex: String?, decidedWinnerHex: String?, gap: Bool
+        winnerHex: String?, decidedWinnerHex: String?, gap: Bool,
+        chess: ChessState? = nil, decidedDraw: Bool = false,
+        lastMoveActorHex: String? = nil
     ) {
         self.gameIdHex = gameIdHex
         self.gameKind = gameKind
@@ -29,6 +34,9 @@ public struct FoldedGame: Equatable {
         self.winnerHex = winnerHex
         self.decidedWinnerHex = decidedWinnerHex
         self.gap = gap
+        self.chess = chess
+        self.decidedDraw = decidedDraw
+        self.lastMoveActorHex = lastMoveActorHex
     }
 }
 
@@ -48,6 +56,10 @@ public enum GameFold {
         }
         let players = setout.players
         var board: [Int]? = setout.game_kind == "checkers" ? Checkers.initialBoard() : nil
+        var chess: ChessState? = setout.game_kind == "chess" ? ChessState.initial : nil
+        var positionCounts: [String: Int] = [:]
+        if let c = chess { positionCounts[c.positionKey()] = 1 }
+        var lastMoveActorHex: String? = nil
         var seatToMove = 0
         var finished = false
         var winnerHex: String? = nil
@@ -62,7 +74,22 @@ public enum GameFold {
             if finished { continue }
             switch rec.kind {
             case "move":
-                if let b = board, players.count == 2 {
+                if var c = chess, players.count == 2 {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    if actorSeat == c.seatToMove,
+                       let mv = Chess.decodeMove(
+                           (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                       ),
+                       Chess.legalMoves(state: c).contains(mv) {
+                        c = Chess.apply(state: c, move: mv)
+                        chess = c
+                        seatToMove = c.seatToMove
+                        lastMoveActorHex = rec.actor_member_pubkey
+                        positionCounts[c.positionKey(), default: 0] += 1
+                    }
+                } else if let b = board, players.count == 2 {
                     let actorSeat = players.firstIndex {
                         $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
                     }
@@ -73,6 +100,7 @@ public enum GameFold {
                         if Checkers.legalMoves(board: b, seat: seatToMove).contains(path) {
                             board = Checkers.applyMove(board: b, path: path)
                             seatToMove = 1 - seatToMove
+                            lastMoveActorHex = rec.actor_member_pubkey
                         }
                     }
                 } else if players.count == 2 {
@@ -94,9 +122,23 @@ public enum GameFold {
             }
         }
         var decided: String? = nil
-        if !finished, let b = board, players.count == 2 {
-            if let seat = Checkers.winner(board: b, seatToMove: seatToMove) {
-                decided = players[seat]
+        var decidedDraw = false
+        if !finished, players.count == 2 {
+            if let b = board {
+                if let seat = Checkers.winner(board: b, seatToMove: seatToMove) {
+                    decided = players[seat]
+                }
+            } else if let c = chess {
+                switch Chess.outcome(
+                    state: c, repetitions: positionCounts[c.positionKey()] ?? 1
+                ) {
+                case .checkmate(let winnerSeat):
+                    decided = players[winnerSeat]
+                case .draw:
+                    decidedDraw = true
+                case .ongoing:
+                    break
+                }
             }
         }
         return FoldedGame(
@@ -109,7 +151,10 @@ public enum GameFold {
             finished: finished,
             winnerHex: winnerHex,
             decidedWinnerHex: decided,
-            gap: gap
+            gap: gap,
+            chess: chess,
+            decidedDraw: decidedDraw,
+            lastMoveActorHex: lastMoveActorHex
         )
     }
 

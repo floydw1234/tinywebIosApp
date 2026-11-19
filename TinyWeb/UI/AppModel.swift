@@ -3154,16 +3154,29 @@ public final class AppModel: ObservableObject {
         guard let me = myPubkeyHex,
               let game = games.first(where: { $0.gameIdHex == openGameIdHex }),
               !game.finished, !game.gap,
-              let winner = game.decidedWinnerHex,
-              winner.caseInsensitiveCompare(me) == .orderedSame,
               let client = signedClient
         else { return }
+        // A win is posted by the winner; a decided draw by the
+        // player who made the last move. Either way exactly one
+        // phone closes the game.
+        let finishPayload: Data
+        if let winner = game.decidedWinnerHex,
+           winner.caseInsensitiveCompare(me) == .orderedSame {
+            guard let winnerKey = try? TinyWebHex.decode(winner) else { return }
+            finishPayload = winnerKey
+        } else if game.decidedDraw,
+                  let last = game.lastMoveActorHex,
+                  last.caseInsensitiveCompare(me) == .orderedSame {
+            finishPayload = Data()
+        } else {
+            return
+        }
         do {
             let identity = try enrollmentManager.identity()
             let record = GameRecord(
                 gameId: try TinyWebHex.decode(game.gameIdHex),
                 seq: game.lastSeq + 1, kind: "finish",
-                payload: try TinyWebHex.decode(winner))
+                payload: finishPayload)
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             try await reloadGames()
         } catch { /* the room shows the decided board either way */ }
@@ -3198,12 +3211,22 @@ public final class AppModel: ObservableObject {
     /// Set out a new checkers game: I sit at seat 0 (bottom,
     /// first move) and the match opens at once.
     public func setOutCheckers(opponent: NodeUser) async {
+        await setOut(gameKind: "checkers", opponent: opponent)
+    }
+
+    /// Set out a new chess game: I sit at seat 0 (White,
+    /// bottom, first move) and the match opens at once.
+    public func setOutChess(opponent: NodeUser) async {
+        await setOut(gameKind: "chess", opponent: opponent)
+    }
+
+    private func setOut(gameKind: String, opponent: NodeUser) async {
         guard let client = signedClient else { return }
         do {
             let identity = try enrollmentManager.identity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
             let record = GameRecord(
-                gameId: gameId, seq: 0, kind: "setout", gameKind: "checkers",
+                gameId: gameId, seq: 0, kind: "setout", gameKind: gameKind,
                 players: [identity.member.publicKey, try TinyWebHex.decode(opponent.pubkey)])
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             openGameIdHex = gameId.twHex
