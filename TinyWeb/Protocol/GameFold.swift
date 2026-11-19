@@ -20,6 +20,7 @@ public struct FoldedGame: Equatable {
     public var backgammon: BackgammonState? // backgammon only; nil for other kinds
     public var battleship: BattleshipState? // battleship only; nil for other kinds
     public var crazyEights: CrazyEightsState? // crazy eights only; nil for other kinds
+    public var telephone: TelephoneState? // telephone only; nil for other kinds
 
     public init(
         gameIdHex: String, gameKind: String, players: [String], lastSeq: UInt64,
@@ -29,7 +30,8 @@ public struct FoldedGame: Equatable {
         lastMoveActorHex: String? = nil, domino: DominoState? = nil,
         backgammon: BackgammonState? = nil,
         battleship: BattleshipState? = nil,
-        crazyEights: CrazyEightsState? = nil
+        crazyEights: CrazyEightsState? = nil,
+        telephone: TelephoneState? = nil
     ) {
         self.gameIdHex = gameIdHex
         self.gameKind = gameKind
@@ -48,6 +50,7 @@ public struct FoldedGame: Equatable {
         self.backgammon = backgammon
         self.battleship = battleship
         self.crazyEights = crazyEights
+        self.telephone = telephone
     }
 }
 
@@ -75,6 +78,9 @@ public enum GameFold {
             : nil
         var crazyEights: CrazyEightsState? = setout.game_kind == "crazyeights"
             ? CrazyEightsState()
+            : nil
+        var telephone: TelephoneState? = setout.game_kind == "telephone"
+            ? TelephoneState(playerCount: players.count)
             : nil
         var backgammon: BackgammonState? = setout.game_kind == "backgammon"
             ? Backgammon.initialState(gameId: (try? TinyWebHex.decode(gameIdHex)) ?? Data())
@@ -266,6 +272,16 @@ public enum GameFold {
                             }
                         }
                     }
+                } else if var t = telephone {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    let payloadData = (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                    if let seat = actorSeat,
+                       t.apply(payload: payloadData, seat: seat) {
+                        telephone = t
+                        lastMoveActorHex = rec.actor_member_pubkey
+                    }
                 } else if var d = domino, players.count == 2 {
                     let actorSeat = players.firstIndex {
                         $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
@@ -305,7 +321,7 @@ public enum GameFold {
         }
         var decided: String? = nil
         var decidedDraw = false
-        if !finished, players.count == 2 {
+        if !finished, players.count >= 2 {
             if let b = board {
                 if setout.game_kind == "connectfour" {
                     if let seat = ConnectFour.winner(board: b) {
@@ -347,6 +363,14 @@ public enum GameFold {
                 } else if bs.hitsScored(by: 1) >= Battleship.totalHits {
                     decided = players[1]
                 }
+            } else if let t = telephone {
+                if t.isComplete {
+                    // No winner — the books are full. The
+                    // finish rule for a decided draw applies:
+                    // the last entrant's phone closes the game
+                    // with an empty finish payload.
+                    decidedDraw = true
+                }
             } else if let ce = crazyEights {
                 if let cheat = ce.cheatSeat {
                     decided = players[1 - cheat]
@@ -384,7 +408,8 @@ public enum GameFold {
             domino: domino,
             backgammon: backgammon,
             battleship: battleship,
-            crazyEights: crazyEights
+            crazyEights: crazyEights,
+            telephone: telephone
         )
     }
 
