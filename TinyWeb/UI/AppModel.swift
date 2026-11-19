@@ -2547,6 +2547,13 @@ public final class AppModel: ObservableObject {
         isMuted = false
         isSpeakerOn = media == .video
         resetCallReliability(isCaller: true)
+        // Place the call through CallKit (CXStartCallAction)
+        // before the engine starts: that action is what makes
+        // CallKit activate the audio session for an outgoing
+        // call. Without it the call connects silently.
+        voIPPushManager.startOutgoingCall(
+            callId: callIdHex, handle: userName(forPubkeyHex: partnerHex),
+            hasVideo: media == .video)
         let iceServers = await relayIceServers()
         guard case .outgoing(let stillId, _, _) = callPhase, stillId == callIdHex else { return }
         let engine = makeEngine()
@@ -3113,6 +3120,10 @@ public final class AppModel: ObservableObject {
         isMuted = false
         isCameraOn = true
         groupCallMesh = GroupCallMesh(groupCallId: groupCallId, myHex: me)
+        // One CallKit call for the whole mesh, so CallKit
+        // activates the shared audio session like any call.
+        voIPPushManager.startOutgoingCall(
+            callId: groupCallId, handle: "Group call", hasVideo: media == .video)
         await loadGroupThread(group: group)
     }
 
@@ -3147,6 +3158,10 @@ public final class AppModel: ObservableObject {
         var mesh = GroupCallMesh(groupCallId: roster.groupCallId, myHex: me)
         let added = mesh.syncRoster(roster)
         groupCallMesh = mesh
+        // One CallKit call for the whole mesh, so CallKit
+        // activates the shared audio session like any call.
+        voIPPushManager.startOutgoingCall(
+            callId: roster.groupCallId, handle: "Group call", hasVideo: roster.media == .video)
         for pair in added where pair.isOfferer {
             await connectGroupPair(pairCallId: pair.pairCallId, peerHex: pair.peerHex)
         }
@@ -3203,6 +3218,11 @@ public final class AppModel: ObservableObject {
     /// Closes every pair engine and clears my group-call state.
     /// Posts nothing; callers post their leave/end note.
     private func teardownGroupCallLocally() {
+        // End the mesh's CallKit call too (only when the bound
+        // call is this group call — never a 1:1 call's).
+        if let mesh = groupCallMesh, voIPPushManager.reportedCallIdHex == mesh.groupCallId {
+            voIPPushManager.endReportedCall(reason: "group call ended")
+        }
         for engine in groupCallEngines.values { engine.close() }
         groupCallEngines = [:]
         groupCallPeerDeviceHex = [:]

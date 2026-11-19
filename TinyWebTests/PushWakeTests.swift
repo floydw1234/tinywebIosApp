@@ -552,15 +552,66 @@ final class PushWakeTests: XCTestCase {
         XCTAssertTrue(manager.markAnswered(callId: callB, via: .app))
     }
 
-    func testManagerForegroundBindingStaysSilent() {
-        // In the foreground the in-app screen is the one ring:
-        // the call binds without being presented to CallKit.
+    func testManagerForegroundBindingStaysUnpresentedWithoutProvider() {
+        // No provider in unit tests, so nothing can be
+        // presented; the call still binds by id. (On device the
+        // provider exists and every call — foreground included —
+        // is reported, which is what lets an in-app answer
+        // activate audio through CallKit.)
         let manager = VoIPPushManager()
         manager.isAppActive = true
         let callA = twFill(0x51, 16).twHex
         manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
         XCTAssertEqual(manager.reportedCallIdHex, callA)
         XCTAssertFalse(manager.reportedCallPresented)
+    }
+
+    func testInAppAnswerAlwaysRequestsCallKitAnswerAction() {
+        // Regression (silent in-app answer): answering in the
+        // app must perform CXAnswerCallAction even when the
+        // call was never presented as a system ring — the
+        // action is what makes CallKit activate audio. Before
+        // this, a silently bound foreground call skipped the
+        // action and connected with no sound.
+        let manager = VoIPPushManager()
+        var requested: [UUID] = []
+        manager.answerActionRequester = { requested.append($0) }
+        manager.isAppActive = true
+        let callA = twFill(0x51, 16).twHex
+        manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
+        XCTAssertFalse(manager.reportedCallPresented)
+        XCTAssertTrue(manager.markAnswered(callId: callA, via: .app))
+        let uuid = PushWake.callUUID(fromCallIdHex: callA)
+        XCTAssertEqual(requested, uuid.map { [$0] } ?? [])
+        XCTAssertEqual(manager.answeredVia, .app)
+    }
+
+    func testOutgoingCallStartsThroughCallKitStartAction() {
+        // Outgoing calls must be placed with a real
+        // CXStartCallAction: it is what makes CallKit activate
+        // the audio session (didActivate) for the caller.
+        // Before this, outgoing calls kept only local state
+        // and connected silently.
+        let manager = VoIPPushManager()
+        var started: [(UUID, String, Bool)] = []
+        manager.startActionRequester = { started.append(($0, $1, $2)) }
+        var ended: [UUID] = []
+        manager.endActionRequester = { ended.append($0) }
+        let callA = twFill(0x51, 16).twHex
+        manager.startOutgoingCall(callId: callA, handle: "Mum", hasVideo: true)
+        let uuid = PushWake.callUUID(fromCallIdHex: callA)
+        XCTAssertEqual(started.count, 1)
+        XCTAssertEqual(started.first?.0, uuid)
+        XCTAssertEqual(started.first?.1, "Mum")
+        XCTAssertEqual(started.first?.2, true)
+        XCTAssertEqual(manager.requestedStartUUIDs, uuid.map { [$0] } ?? [])
+        XCTAssertEqual(manager.reportedCallIdHex, callA)
+        XCTAssertTrue(manager.boundCallIsOutgoing)
+        // Ending the outgoing call ends it in CallKit too.
+        manager.endReportedCall(reason: "ended")
+        XCTAssertEqual(ended, uuid.map { [$0] } ?? [])
+        XCTAssertNil(manager.reportedCallIdHex)
+        XCTAssertFalse(manager.boundCallIsOutgoing)
     }
 
     func testInAppAnswerForPresentedCallRequestsCallKitAnswerAction() {
@@ -592,8 +643,8 @@ final class PushWakeTests: XCTestCase {
         manager.isAppActive = true
         let callA = twFill(0x51, 16).twHex
         manager.reportIncomingCall(callId: callA, callerName: "Mum", hasVideo: false)
-        XCTAssertTrue(manager.shouldPresentBoundCall == false,
-                      "foreground binding stays silent while ringing in-app")
+        XCTAssertTrue(manager.shouldPresentBoundCall,
+                      "a bound, unanswered call is owed a CallKit presentation so its answer can activate audio")
         XCTAssertTrue(manager.markAnswered(callId: callA, via: .app))
         manager.appDidEnterBackground()
         XCTAssertFalse(manager.reportedCallPresented,

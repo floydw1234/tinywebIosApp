@@ -604,32 +604,32 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(Calls.coldStartPollCursor(now: 10), 0)
     }
 
-    func testAudioGateEnablesForBothDidActivateOrderings() {
-        // didActivate BEFORE the engine configures (CallKit
-        // answer races prepare): configuring must enable via
-        // the CallKit path, never self-activate.
+    func testAudioGateEnablesOnlyAfterCallKitActivation() {
+        // CallKit owns activation: the unit may be enabled only
+        // once the session is configured AND didActivate has
+        // arrived, in either order — and never without it (the
+        // app no longer self-activates; that path connected
+        // silently on device).
         var early = CallAudioGate()
         early.callKitActivated()
         XCTAssertFalse(early.shouldEnableAudioUnit)
         early.sessionConfigured()
         XCTAssertTrue(early.shouldEnableAudioUnit)
-        XCTAssertEqual(early.activationSource, .callKit)
-        // didActivate AFTER configure (the other ordering, and
-        // every non-CallKit call): configure self-activates at
-        // call start, and a later didActivate re-asserts via
-        // the CallKit path instead of being dropped.
+        // Configured but CallKit never activated: no enable.
         var late = CallAudioGate()
         late.sessionConfigured()
-        XCTAssertTrue(late.shouldEnableAudioUnit)
-        XCTAssertEqual(late.activationSource, .app)
-        late.markEnabled()
+        XCTAssertFalse(late.shouldEnableAudioUnit)
         late.callKitActivated()
-        XCTAssertEqual(late.activationSource, .callKit)
+        XCTAssertTrue(late.shouldEnableAudioUnit)
+        late.markEnabled()
+        XCTAssertFalse(late.shouldEnableAudioUnit)
         // Deactivation and call end reset enablement.
         late.callKitDeactivated()
         XCTAssertFalse(late.isEnabled)
+        XCTAssertFalse(late.shouldEnableAudioUnit)
         var ended = CallAudioGate()
         ended.sessionConfigured()
+        ended.callKitActivated()
         ended.markEnabled()
         ended.callEnded()
         XCTAssertFalse(ended.shouldEnableAudioUnit)
