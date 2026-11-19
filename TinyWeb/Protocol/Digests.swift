@@ -313,6 +313,32 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWGCALL (group-call notes, content type 173)
+
+    /// SHA256("TWGCALL\0" || group_id || group_call_id ||
+    /// lp(kind) || actor_member_pubkey ||
+    /// actor_device_pubkey || u64le(created_at) ||
+    /// u32le(participant_count) || u64le(duration_seconds)),
+    /// where lp is a u32le length prefix + bytes. The count
+    /// is a u32 in the digest (it is a u64 in the record).
+    /// Signature excluded; signed with the actor DEVICE key.
+    public static func groupCallDigest(note: GroupCallNoteRecord) -> Data {
+        var parts: [Data] = [Data("TWGCALL\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(note.groupId)
+        parts.append(note.groupCallId)
+        lp(Data(note.kind.utf8))
+        parts.append(note.actorMemberPubkey)
+        parts.append(note.actorDevicePubkey)
+        parts.append(u64le(note.createdAt))
+        parts.append(u32le(UInt32(note.participantCount)))
+        parts.append(u64le(note.durationSeconds))
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWGAME (game records, content type 174)
 
     /// SHA256("TWGAME\0" || game_id (16 raw bytes) ||

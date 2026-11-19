@@ -262,3 +262,129 @@ final class GroupCallControlsTests: XCTestCase {
         }
     }
 }
+
+
+/// The 173 record design: TWGCALL KATs, the codec round
+/// trip, the envelope contract, and folding records into
+/// rosters — the stream an Android phone produces must
+/// fold into the same roster here.
+final class GroupCallRecordTests: XCTestCase {
+
+    private func katRecord(
+        kind: String, count: UInt64 = 0, duration: UInt64 = 0
+    ) -> GroupCallNoteRecord {
+        GroupCallNoteRecord(
+            groupId: Data((0..<16).map { UInt8($0) }),
+            groupCallId: Data((16..<32).map { UInt8($0) }),
+            kind: kind,
+            actorMemberPubkey: Data(repeating: 0x11, count: 32),
+            actorDevicePubkey: Data(repeating: 0x22, count: 32),
+            createdAt: 1_700_000_000,
+            participantCount: count,
+            durationSeconds: duration)
+    }
+
+    func testGroupCallDigestKATs() {
+        XCTAssertEqual(
+            Digests.groupCallDigest(note: katRecord(kind: "started")).twHex,
+            "b9e2e5db09951cc7d0cd47a5dffbcc2506983c509854c3d1e3d6f8c09212da6a")
+        XCTAssertEqual(
+            Digests.groupCallDigest(
+                note: katRecord(kind: "ended", count: 4, duration: 125)).twHex,
+            "23f85e1b4775bb419010f38601383b2ba8091a85566a554d063ced98f27dcef5")
+    }
+
+    func testRecordCodecRoundTrip() throws {
+        var record = katRecord(kind: "ended", count: 4, duration: 125)
+        record.signature = Data(repeating: 0x55, count: 64)
+        XCTAssertEqual(try GroupCallNoteRecord(decoding: record.encoded()), record)
+    }
+
+    func testRecordEnvelopeContractAndVerify() throws {
+        let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x41, count: 32))
+        let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x42, count: 32))
+        let identity = TinyWebIdentity(member: member, device: device)
+        let groupId = Data((0..<16).map { UInt8($0) })
+        let callId = Data((16..<32).map { UInt8($0) })
+        let bytes = try GroupCallNoteRecords.buildEnvelope(
+            groupId: groupId, groupCallId: callId, kind: .start,
+            identity: identity, now: 1_700_000_000)
+        let envelope = try Envelope(decoding: bytes)
+        XCTAssertEqual(envelope.header.contentType, 173)
+        XCTAssertEqual(envelope.header.groupId, groupId)
+        let record = try GroupCallNoteRecords.record(inEnvelopeBytes: bytes)
+        XCTAssertEqual(record.kind, "started")
+        XCTAssertEqual(record.actorMemberPubkey, member.publicKey)
+        XCTAssertTrue(GroupCallNoteRecords.verify(record))
+        var tampered = record
+        tampered.kind = "ended"
+        XCTAssertFalse(GroupCallNoteRecords.verify(tampered))
+    }
+
+    private func makeIdentity(_ memberSeed: UInt8, _ deviceSeed: UInt8) throws -> TinyWebIdentity {
+        TinyWebIdentity(
+            member: try SodiumKit.signKeyPair(seed: Data(repeating: memberSeed, count: 32)),
+            device: try SodiumKit.signKeyPair(seed: Data(repeating: deviceSeed, count: 32)))
+    }
+
+    private func makeRecord(
+        _ identity: TinyWebIdentity, groupId: Data, callId: Data,
+        kind: GroupCallNote.Kind, at: UInt64,
+        count: UInt64 = 0, duration: UInt64 = 0
+    ) throws -> GroupCallNoteRecord {
+        let bytes = try GroupCallNoteRecords.buildEnvelope(
+            groupId: groupId, groupCallId: callId, kind: kind,
+            participantCount: count, durationSeconds: duration,
+            identity: identity, now: at)
+        return try GroupCallNoteRecords.record(inEnvelopeBytes: bytes)
+    }
+
+    func testFoldRecordsBuildsAndEndsTheRoster() throws {
+        let alice = try makeIdentity(0x41, 0x42)
+        let bob = try makeIdentity(0x51, 0x52)
+        let groupId = Data((0..<16).map { UInt8($0) })
+        let callId = Data((16..<32).map { UInt8($0) })
+        let groupHex = groupId.twHex
+
+        let started = try makeRecord(alice, groupId: groupId, callId: callId, kind: .start, at: 100)
+        let joined = try makeRecord(bob, groupId: groupId, callId: callId, kind: .join, at: 110)
+
+        // Deliberately out of order: the fold sorts first.
+        let live = GroupCallRosters.fold(records: [joined, started], groupId: groupHex)
+        XCTAssertEqual(live.count, 1)
+        XCTAssertEqual(live.first?.starterHex, alice.member.publicKey.twHex)
+        XCTAssertEqual(
+            live.first?.participants,
+            [alice.member.publicKey.twHex, bob.member.publicKey.twHex])
+        XCTAssertEqual(live.first?.media, .video)
+        XCTAssertEqual(live.first?.isLive, true)
+
+        let left = try makeRecord(bob, groupId: groupId, callId: callId, kind: .leave, at: 120)
+        let ended = try makeRecord(
+            alice, groupId: groupId, callId: callId, kind: .end, at: 130,
+            count: 2, duration: 30)
+        let done = GroupCallRosters.fold(
+            records: [ended, left, joined, started], groupId: groupHex)
+        XCTAssertEqual(done.count, 1)
+        XCTAssertEqual(done.first?.isLive, false)
+        XCTAssertEqual(done.first?.peakParticipants, 2)
+        XCTAssertEqual(done.first?.participants, [alice.member.publicKey.twHex])
+        XCTAssertEqual(
+            done.first?.summaryLine(now: 130), "Group call \u{00B7} 1 min \u{00B7} 2 people")
+    }
+
+    func testFoldRecordsIgnoresOtherGroupsAndBadSignatures() throws {
+        let alice = try makeIdentity(0x41, 0x42)
+        let groupId = Data((0..<16).map { UInt8($0) })
+        let otherGroup = Data((32..<48).map { UInt8($0) })
+        let callId = Data((16..<32).map { UInt8($0) })
+        let started = try makeRecord(alice, groupId: groupId, callId: callId, kind: .start, at: 100)
+        let foreign = try makeRecord(alice, groupId: otherGroup, callId: callId, kind: .start, at: 100)
+        var forged = started
+        forged.signature = Data(repeating: 0x99, count: 64)
+        XCTAssertTrue(GroupCallRosters.fold(records: [foreign], groupId: groupId.twHex).isEmpty)
+        XCTAssertTrue(GroupCallRosters.fold(records: [forged], groupId: groupId.twHex).isEmpty)
+        XCTAssertEqual(
+            GroupCallRosters.fold(records: [started, foreign], groupId: groupId.twHex).count, 1)
+    }
+}

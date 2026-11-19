@@ -65,6 +65,16 @@ struct GroupCallBanner: View {
             }
             .padding(.horizontal)
             .padding(.top, 8)
+            if let last = model.groupCallRostersByGroup[group.group_id]?.last,
+               !last.isLive {
+                // The room keeps the last call's summary.
+                Text(last.summaryLine(now: last.endedAt ?? last.startedAt))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("groupcall.summary.\(group.group_id)")
+            }
         }
     }
 }

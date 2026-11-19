@@ -1,14 +1,19 @@
 import Foundation
 
 /// Group calls (mesh v1): a group call belongs to a group
-/// conversation. Starting one posts a signed group-session note
-/// (an ordinary encrypted group message carrying a structured
-/// group-call payload, so it inherits the group ratchet's member
-/// signature); that note is the roster anchor. Join/leave/end are
-/// further notes for the same group call id. Media is pairwise
-/// mesh: every pair runs the existing 1:1 call machinery with a
-/// call id derived from the group call id plus the pair's member
-/// keys, so each pair's state is independent.
+/// conversation. Starting one posts a signed group-call note
+/// as a content-173 record (TWGCALL, signed by the actor's
+/// device key, carried in the clear — the design the server
+/// and the Android app speak); that note is the roster
+/// anchor. Join/leave/end are further records for the same
+/// group call id. Media is pairwise mesh: every pair runs
+/// the existing 1:1 call machinery with a call id derived
+/// from the group call id plus the pair's member keys, so
+/// each pair's state is independent.
+///
+/// The older `twgc1:` text codec below is kept only so
+/// thread history written before the record design still
+/// renders its note rows; nothing new is posted as text.
 ///
 /// This file is the pure core — note codec, roster folding, pair
 /// derivation, the cap, and the per-pair mesh coordinator — kept
@@ -78,6 +83,206 @@ public struct GroupCallNote: Equatable {
     /// A fresh group call id (16 random bytes, hex).
     public static func freshGroupCallId() -> String {
         Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) }).twHex
+    }
+}
+
+// MARK: - Note records (content type 173)
+
+extension GroupCallNote.Kind {
+    /// The kind string the 173 record carries — the same
+    /// words the server and the Android app use.
+    public var wireString: String {
+        switch self {
+        case .start: return "started"
+        case .join: return "joined"
+        case .leave: return "left"
+        case .end: return "ended"
+        }
+    }
+
+    public init?(wireString: String) {
+        switch wireString {
+        case "started": self = .start
+        case "joined": self = .join
+        case "left": self = .leave
+        case "ended": self = .end
+        default: return nil
+        }
+    }
+
+    /// Deterministic replay order at equal timestamps:
+    /// started < joined < left < ended (the Android order,
+    /// so both phones fold the same stream identically).
+    public var sortRank: Int {
+        switch self {
+        case .start: return 0
+        case .join: return 1
+        case .leave: return 2
+        case .end: return 3
+        }
+    }
+}
+
+/// One group-call note as a signed record (content type
+/// 173, `GroupCallNote` in content.proto fields 1-9):
+/// signed by the actor DEVICE key over TWGCALL and
+/// carried in the clear — the design the server and the
+/// Android app already speak, so an iPhone and a Pixel
+/// fold the same notes into the same roster. The record
+/// has no media field: a group call is video-capable and
+/// each person's camera state decides what they send
+/// (the Android model).
+public struct GroupCallNoteRecord: Equatable {
+    public var groupId: Data // 16 bytes
+    public var groupCallId: Data // 16 bytes
+    public var kind: String // started | joined | left | ended
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var createdAt: UInt64
+    /// Ended notes only: how many people were in at the peak.
+    public var participantCount: UInt64
+    /// Ended notes only: how long the call ran, in seconds.
+    public var durationSeconds: UInt64
+    public var signature: Data
+
+    public init(
+        groupId: Data = Data(),
+        groupCallId: Data = Data(),
+        kind: String = "",
+        actorMemberPubkey: Data = Data(),
+        actorDevicePubkey: Data = Data(),
+        createdAt: UInt64 = 0,
+        participantCount: UInt64 = 0,
+        durationSeconds: UInt64 = 0,
+        signature: Data = Data()
+    ) {
+        self.groupId = groupId
+        self.groupCallId = groupCallId
+        self.kind = kind
+        self.actorMemberPubkey = actorMemberPubkey
+        self.actorDevicePubkey = actorDevicePubkey
+        self.createdAt = createdAt
+        self.participantCount = participantCount
+        self.durationSeconds = durationSeconds
+        self.signature = signature
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, groupId)
+        w.writeBytesField(2, groupCallId)
+        w.writeStringField(3, kind)
+        w.writeBytesField(4, actorMemberPubkey)
+        w.writeBytesField(5, actorDevicePubkey)
+        w.writeUInt64Field(6, createdAt)
+        w.writeUInt64Field(7, participantCount)
+        w.writeUInt64Field(8, durationSeconds)
+        w.writeBytesField(9, signature)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): groupId = try r.readLengthDelimited()
+            case (2, 2): groupCallId = try r.readLengthDelimited()
+            case (3, 2): kind = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (4, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (5, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (6, 0): createdAt = try r.readVarint()
+            case (7, 0): participantCount = try r.readVarint()
+            case (8, 0): durationSeconds = try r.readVarint()
+            case (9, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// Building and checking 173 note records, mirroring
+/// the missed-note envelope: the record is signed by
+/// the DEVICE key over TWGCALL and carried in the
+/// clear; the envelope header names the group.
+public enum GroupCallNoteRecords {
+    public static func buildEnvelope(
+        groupId: Data,
+        groupCallId: Data,
+        kind: GroupCallNote.Kind,
+        participantCount: UInt64 = 0,
+        durationSeconds: UInt64 = 0,
+        identity: TinyWebIdentity,
+        now: UInt64 = UInt64(Date().timeIntervalSince1970)
+    ) throws -> Data {
+        var record = GroupCallNoteRecord(
+            groupId: groupId,
+            groupCallId: groupCallId,
+            kind: kind.wireString,
+            actorMemberPubkey: identity.member.publicKey,
+            actorDevicePubkey: identity.device.publicKey,
+            createdAt: now,
+            participantCount: kind == .end ? participantCount : 0,
+            durationSeconds: kind == .end ? durationSeconds : 0
+        )
+        record.signature = try SodiumKit.signDetached(
+            message: Digests.groupCallDigest(note: record),
+            secretKey: identity.device.secretKey
+        )
+        let payload = record.encoded()
+        let header = EnvelopeHeader(
+            version: 1,
+            contentType: TinyWebContentType.groupCallNote,
+            schemaVersion: 1,
+            timestamp: record.createdAt,
+            senderPubkey: identity.device.publicKey,
+            recipientsPubkey: [],
+            groupId: groupId
+        )
+        let envelopeDigest = try Digests.envelopeDigest(header: header, ciphertext: payload)
+        let envelopeSignature = try SodiumKit.signDetached(
+            message: envelopeDigest, secretKey: identity.device.secretKey
+        )
+        return Envelope(
+            header: header,
+            payloadNonce: Data(repeating: 0, count: 24),
+            ephemeralPubkey: identity.device.publicKey,
+            payloadCiphertext: payload,
+            keywraps: [],
+            signature: envelopeSignature
+        ).encoded()
+    }
+
+    /// Structure + signature check for a fetched record.
+    public static func verify(_ record: GroupCallNoteRecord) -> Bool {
+        guard record.groupId.count == 16, record.groupCallId.count == 16,
+              GroupCallNote.Kind(wireString: record.kind) != nil,
+              record.actorMemberPubkey.count == 32,
+              record.actorDevicePubkey.count == 32,
+              record.signature.count == 64 else { return false }
+        return SodiumKit.verifyDetached(
+            signature: record.signature,
+            message: Digests.groupCallDigest(note: record),
+            publicKey: record.actorDevicePubkey
+        )
+    }
+
+    /// The record inside a note envelope built locally.
+    public static func record(inEnvelopeBytes bytes: Data) throws -> GroupCallNoteRecord {
+        try GroupCallNoteRecord(decoding: Envelope(decoding: bytes).payloadCiphertext)
+    }
+
+    /// Deterministic replay order: time, then kind rank,
+    /// then actor — identical on every phone.
+    public static func sorted(_ records: [GroupCallNoteRecord]) -> [GroupCallNoteRecord] {
+        records.sorted { a, b in
+            if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
+            let ra = GroupCallNote.Kind(wireString: a.kind)?.sortRank ?? 4
+            let rb = GroupCallNote.Kind(wireString: b.kind)?.sortRank ?? 4
+            if ra != rb { return ra < rb }
+            return a.actorMemberPubkey.twHex < b.actorMemberPubkey.twHex
+        }
     }
 }
 
@@ -213,6 +418,35 @@ public enum GroupCallRosters {
     /// The live roster for a group, if one stands.
     public static func liveRoster(in rosters: [GroupCallRoster]) -> GroupCallRoster? {
         rosters.last { $0.isLive }
+    }
+
+    /// Folds one group's 173 records into rosters: keeps
+    /// only this group's records, checks each signature,
+    /// sorts them into the shared replay order, and runs
+    /// the same fold as the text era. Records carry no
+    /// media, so a folded roster is video-capable (.video)
+    /// and each person's camera state decides what they
+    /// send — the Android model.
+    public static func fold(
+        records: [GroupCallNoteRecord], groupId: String
+    ) -> [GroupCallRoster] {
+        let mine = GroupCallNoteRecords.sorted(records.filter {
+            $0.groupId.twHex == groupId.lowercased()
+                && GroupCallNoteRecords.verify($0)
+        })
+        let notes: [(note: GroupCallNote, senderHex: String, timestamp: UInt64)] =
+            mine.compactMap { record in
+                guard let kind = GroupCallNote.Kind(wireString: record.kind)
+                else { return nil }
+                return (
+                    note: GroupCallNote(
+                        kind: kind, groupCallId: record.groupCallId.twHex,
+                        media: .video),
+                    senderHex: record.actorMemberPubkey.twHex,
+                    timestamp: record.createdAt
+                )
+            }
+        return fold(notes: notes, groupId: groupId)
     }
 }
 

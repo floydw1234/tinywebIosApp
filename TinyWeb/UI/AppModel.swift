@@ -3682,16 +3682,41 @@ public final class AppModel: ObservableObject {
     /// when I am in that group's call, syncs the mesh to the new
     /// roster (newcomers connect, leavers' pairs end, an ended
     /// call tears my side down).
-    private func foldGroupCallRosters(group: NodeGroup) {
-        let notes: [(note: GroupCallNote, senderHex: String, timestamp: UInt64)] =
-            groupThread.compactMap { item in
-                guard let note = GroupCallNote.parse(item.text) else { return nil }
-                return (note, item.senderHex, item.timestamp)
-            }
-        let rosters = GroupCallRosters.fold(notes: notes, groupId: group.group_id)
-        groupCallRostersByGroup[group.group_id] = rosters
-        guard groupCallGroupId == group.group_id, var mesh = groupCallMesh else { return }
-        guard let roster = rosters.first(where: { $0.groupCallId == mesh.groupCallId }) else { return }
+    /// Fetches the household's group-call note records
+    /// (content type 173) and refolds every known group's
+    /// roster from them, then syncs my mesh to my call's
+    /// new roster: newcomers connect, leavers' pairs end,
+    /// an ended call tears my side down. A failed fetch
+    /// leaves the last fold in place — rosters are
+    /// derived state, refreshed on every thread load and
+    /// after every note I post.
+    public func refreshGroupCallNotes() async {
+        guard let client = signedClient,
+              let identity = try? enrollmentManager.identity() else { return }
+        let fetched: [FetchedEnvelope]
+        do {
+            fetched = try await client.getContentRecent(
+                forHex: identity.device.publicKey.twHex,
+                contentType: TinyWebContentType.groupCallNote,
+                limit: 200)
+        } catch { return }
+        var recordsByGroup: [String: [GroupCallNoteRecord]] = [:]
+        for item in fetched {
+            guard let bytes = try? TinyWebHex.decode(item.envelope),
+                  let record = try? GroupCallNoteRecord(
+                    decoding: Envelope(decoding: bytes).payloadCiphertext)
+            else { continue }
+            recordsByGroup[record.groupId.twHex, default: []].append(record)
+        }
+        for group in groups {
+            groupCallRostersByGroup[group.group_id] = GroupCallRosters.fold(
+                records: recordsByGroup[group.group_id] ?? [],
+                groupId: group.group_id)
+        }
+        guard let groupId = groupCallGroupId, var mesh = groupCallMesh,
+              let roster = groupCallRostersByGroup[groupId]?
+                .first(where: { $0.groupCallId == mesh.groupCallId })
+        else { return }
         if !roster.isLive {
             teardownGroupCallLocally()
             return
@@ -3743,7 +3768,7 @@ public final class AppModel: ObservableObject {
         // activates the shared audio session like any call.
         voIPPushManager.startOutgoingCall(
             callId: groupCallId, handle: "Group call", hasVideo: media == .video)
-        await loadGroupThread(group: group)
+        await refreshGroupCallNotes()
     }
 
     /// Joins the live group call in `group`: posts a join note,
@@ -3785,7 +3810,7 @@ public final class AppModel: ObservableObject {
         for pair in added where pair.isOfferer {
             await connectGroupPair(pairCallId: pair.pairCallId, peerHex: pair.peerHex)
         }
-        await loadGroupThread(group: group)
+        await refreshGroupCallNotes()
     }
 
     /// Leaves the group call: ends my pairs and posts a leave
@@ -3803,9 +3828,24 @@ public final class AppModel: ObservableObject {
                 await sendGroupPairSignal(kind: "end", pairCallId: pairId, peerHex: peer)
             }
         }
+        // If I am the last one out, my leave empties the
+        // call: post the ended note too, carrying the peak
+        // and the duration, so every phone keeps the same
+        // summary (the Android stream does the same).
+        let rosterBefore = liveGroupCall(for: group.group_id)
+        let iAmLastOut = rosterBefore?.participants.count == 1
+            && rosterBefore?.participants.first == mesh.myHex
         teardownGroupCallLocally()
         await postGroupCallNote(group: group, note: GroupCallNote(kind: .leave, groupCallId: mesh.groupCallId))
-        await loadGroupThread(group: group)
+        if iAmLastOut, let rosterBefore {
+            let now = UInt64(Date().timeIntervalSince1970)
+            await postGroupCallNote(
+                group: group,
+                note: GroupCallNote(kind: .end, groupCallId: mesh.groupCallId),
+                participantCount: UInt64(rosterBefore.peakParticipants),
+                durationSeconds: now > rosterBefore.startedAt ? now - rosterBefore.startedAt : 0)
+        }
+        await refreshGroupCallNotes()
     }
 
     /// Starter only: ends the call for everyone — ends my pairs
@@ -3823,16 +3863,37 @@ public final class AppModel: ObservableObject {
                 await sendGroupPairSignal(kind: "end", pairCallId: pairId, peerHex: peer)
             }
         }
+        let roster = liveGroupCall(for: group.group_id)
+        let now = UInt64(Date().timeIntervalSince1970)
         teardownGroupCallLocally()
-        await postGroupCallNote(group: group, note: GroupCallNote(kind: .end, groupCallId: mesh.groupCallId))
-        await loadGroupThread(group: group)
+        await postGroupCallNote(
+            group: group,
+            note: GroupCallNote(kind: .end, groupCallId: mesh.groupCallId),
+            participantCount: UInt64(roster?.peakParticipants ?? 0),
+            durationSeconds: roster.map { now > $0.startedAt ? now - $0.startedAt : 0 } ?? 0)
+        await refreshGroupCallNotes()
     }
 
-    /// Posts one group-call note as a signed group message. The
-    /// note inherits the group ratchet's member signature, which
-    /// is what makes it a signed group-session note.
-    private func postGroupCallNote(group: NodeGroup, note: GroupCallNote) async {
-        await sendGroupMessage(group: group, text: note.text)
+    /// Posts one group-call note as a signed 173 record
+    /// (TWGCALL, actor device key, carried in the clear)
+    /// — the design the server and the Android app speak,
+    /// so every phone folds the same roster.
+    private func postGroupCallNote(
+        group: NodeGroup, note: GroupCallNote,
+        participantCount: UInt64 = 0, durationSeconds: UInt64 = 0
+    ) async {
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try GroupCallNoteRecords.buildEnvelope(
+                groupId: try TinyWebHex.decode(group.group_id),
+                groupCallId: try TinyWebHex.decode(note.groupCallId),
+                kind: note.kind,
+                participantCount: participantCount,
+                durationSeconds: durationSeconds,
+                identity: identity)
+            try await client.submitContent(bytes)
+        } catch { surface(error) }
     }
 
     /// Closes every pair engine and clears my group-call state.
@@ -4089,7 +4150,7 @@ public final class AppModel: ObservableObject {
                     replyTo: payload?.replyTo
                 )
             }
-            foldGroupCallRosters(group: group)
+            await refreshGroupCallNotes()
             await loadReactions(context: group.group_id)
         } catch { surface(error) }
     }
