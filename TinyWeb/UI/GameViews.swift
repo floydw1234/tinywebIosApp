@@ -15,6 +15,7 @@ struct GameRoomView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ErrorBanner(model: model)
                 tableSection
+                trophySection
                 lobbySection
             }
             .padding()
@@ -213,6 +214,80 @@ struct GameRoomView: View {
         }
     }
 
+
+    /// The trophy shelf: wins counted from the folded
+    /// history — no records of its own, the games are the
+    /// truth. Telephone books crown nobody.
+    private var trophySection: some View {
+        let finished = model.games.filter { $0.finished && $0.gameKind != "telephone" }
+        return Group {
+            if !finished.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Trophy shelf").font(.title3).bold()
+                    if let leader = cupLeader {
+                        Label(leader, systemImage: "trophy.fill")
+                            .font(.subheadline).fontWeight(.semibold)
+                    }
+                    ForEach(trophyLines, id: \.kind) { line in
+                        HStack {
+                            Text(gameKindTitle(line.kind))
+                            Spacer()
+                            Text(line.text).foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline)
+                    }
+                    ForEach(recentResults, id: \.self) { result in
+                        Text(result)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var cupLeader: String? {
+        var totals: [String: Int] = [:]
+        for g in model.games where g.finished && g.gameKind != "telephone" {
+            if let w = g.winnerHex { totals[w, default: 0] += 1 }
+        }
+        guard let best = totals.max(by: { $0.value < $1.value }), best.value > 0 else {
+            return nil
+        }
+        return "\(model.userName(forPubkeyHex: best.key)) leads the family cup — \(best.value) wins"
+    }
+
+    private var trophyLines: [(kind: String, text: String)] {
+        var wins: [String: [String: Int]] = [:]
+        for g in model.games where g.finished && g.gameKind != "telephone" {
+            if let w = g.winnerHex { wins[g.gameKind, default: [:]][w, default: 0] += 1 }
+        }
+        return wins.keys.sorted().map { kind in
+            let board = wins[kind]!
+            let parts = board
+                .sorted { $0.value > $1.value }
+                .map { "\(model.userName(forPubkeyHex: $0.key)) \($0.value)" }
+            return (kind, parts.joined(separator: " · "))
+        }
+    }
+
+    private var recentResults: [String] {
+        model.games
+            .filter { $0.finished && $0.gameKind != "telephone" }
+            .prefix(3)
+            .map { g in
+                if let w = g.winnerHex {
+                    let others = g.players.filter {
+                        $0.caseInsensitiveCompare(w) != .orderedSame
+                    }
+                    let loser = others.first.map {
+                        model.userName(forPubkeyHex: $0)
+                    } ?? "the table"
+                    return "\(gameKindTitle(g.gameKind)) — \(model.userName(forPubkeyHex: w)) beat \(loser)"
+                }
+                return "\(gameKindTitle(g.gameKind)) — a draw"
+            }
+    }
+
     private func playerNames(_ game: FoldedGame) -> String {
         game.players.map { model.userName(forPubkeyHex: $0) }.joined(separator: " vs ")
     }
@@ -324,6 +399,7 @@ struct GameMatchView: View {
                     if iPlay(game) && !game.finished {
                         resignRow(game)
                     }
+                    reactionRow
                     chatSection(game)
                     lobbySection
                 } else {
@@ -341,6 +417,22 @@ struct GameMatchView: View {
     private func iPlay(_ game: FoldedGame) -> Bool {
         game.players.contains {
             $0.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame
+        }
+    }
+
+    /// One-tap reactions for anyone watching — they ride
+    /// the game chat, so they land in the table talk like
+    /// anything else said at the table.
+    private var reactionRow: some View {
+        HStack(spacing: 8) {
+            ForEach(["👏", "😮", "😂", "🔥"], id: \.self) { emoji in
+                Button {
+                    Task { await model.sendGameChat(text: emoji) }
+                } label: {
+                    Text(emoji).font(.title3).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+            }
         }
     }
 
