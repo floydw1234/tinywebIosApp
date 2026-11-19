@@ -19,6 +19,7 @@ public struct FoldedGame: Equatable {
     public var domino: DominoState? // dominoes only; nil for other kinds
     public var backgammon: BackgammonState? // backgammon only; nil for other kinds
     public var battleship: BattleshipState? // battleship only; nil for other kinds
+    public var crazyEights: CrazyEightsState? // crazy eights only; nil for other kinds
 
     public init(
         gameIdHex: String, gameKind: String, players: [String], lastSeq: UInt64,
@@ -27,7 +28,8 @@ public struct FoldedGame: Equatable {
         chess: ChessState? = nil, decidedDraw: Bool = false,
         lastMoveActorHex: String? = nil, domino: DominoState? = nil,
         backgammon: BackgammonState? = nil,
-        battleship: BattleshipState? = nil
+        battleship: BattleshipState? = nil,
+        crazyEights: CrazyEightsState? = nil
     ) {
         self.gameIdHex = gameIdHex
         self.gameKind = gameKind
@@ -45,6 +47,7 @@ public struct FoldedGame: Equatable {
         self.domino = domino
         self.backgammon = backgammon
         self.battleship = battleship
+        self.crazyEights = crazyEights
     }
 }
 
@@ -69,6 +72,9 @@ public enum GameFold {
         var chess: ChessState? = setout.game_kind == "chess" ? ChessState.initial : nil
         var battleship: BattleshipState? = setout.game_kind == "battleship"
             ? BattleshipState(commits: [nil, nil], shotsBy: [[], []], reveals: [nil, nil])
+            : nil
+        var crazyEights: CrazyEightsState? = setout.game_kind == "crazyeights"
+            ? CrazyEightsState()
             : nil
         var backgammon: BackgammonState? = setout.game_kind == "backgammon"
             ? Backgammon.initialState(gameId: (try? TinyWebHex.decode(gameIdHex)) ?? Data())
@@ -232,6 +238,34 @@ public enum GameFold {
                             }
                         }
                     }
+                } else if var ce = crazyEights, players.count == 2 {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    let payloadData = (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                    if let seat = actorSeat {
+                        // Before the deal either seat may commit
+                        // or reveal; after it, only the seat whose
+                        // turn the state carries.
+                        let allowed = ce.dealt ? seat == ce.turnSeat : true
+                        if allowed {
+                            let playersData = players.map {
+                                (try? TinyWebHex.decode($0)) ?? Data()
+                            }
+                            let gid = (try? TinyWebHex.decode(gameIdHex)) ?? Data()
+                            if ce.apply(
+                                payload: payloadData, seat: seat,
+                                gameId: gid, players: playersData
+                            ) {
+                                crazyEights = ce
+                                if ce.dealt { seatToMove = ce.turnSeat }
+                                let action = payloadData.first.map { Int($0) } ?? -1
+                                if action == 3 || action == 5 {
+                                    lastMoveActorHex = rec.actor_member_pubkey
+                                }
+                            }
+                        }
+                    }
                 } else if var d = domino, players.count == 2 {
                     let actorSeat = players.firstIndex {
                         $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
@@ -313,6 +347,24 @@ public enum GameFold {
                 } else if bs.hitsScored(by: 1) >= Battleship.totalHits {
                     decided = players[1]
                 }
+            } else if let ce = crazyEights {
+                if let cheat = ce.cheatSeat {
+                    decided = players[1 - cheat]
+                } else if ce.dealt {
+                    if ce.hands[0].isEmpty {
+                        decided = players[0]
+                    } else if ce.hands[1].isEmpty {
+                        decided = players[1]
+                    } else if ce.consecutivePasses >= 2 {
+                        if ce.hands[0].count < ce.hands[1].count {
+                            decided = players[0]
+                        } else if ce.hands[1].count < ce.hands[0].count {
+                            decided = players[1]
+                        } else {
+                            decidedDraw = true
+                        }
+                    }
+                }
             }
         }
         return FoldedGame(
@@ -331,7 +383,8 @@ public enum GameFold {
             lastMoveActorHex: lastMoveActorHex,
             domino: domino,
             backgammon: backgammon,
-            battleship: battleship
+            battleship: battleship,
+            crazyEights: crazyEights
         )
     }
 

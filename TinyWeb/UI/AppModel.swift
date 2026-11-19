@@ -3140,9 +3140,12 @@ public final class AppModel: ObservableObject {
         do {
             try await reloadGames()
             var acted = false
-            if let open = games.first(where: { $0.gameIdHex == openGameIdHex }),
-               open.gameKind == "battleship" {
-                acted = await maybeBattleshipDuties(game: open)
+            if let open = games.first(where: { $0.gameIdHex == openGameIdHex }) {
+                if open.gameKind == "battleship" {
+                    acted = await maybeBattleshipDuties(game: open)
+                } else if open.gameKind == "crazyeights" {
+                    acted = await maybeCrazyEightsDuties(game: open)
+                }
             }
             if !acted {
                 await maybePostGameFinish()
@@ -3376,6 +3379,75 @@ public final class AppModel: ObservableObject {
         return false
     }
 
+
+
+    // MARK: - Crazy Eights salts and automatic reveals
+
+    /// Set out a new crazy eights game: I sit at seat 0 and
+    /// play first once the deck is dealt.
+    public func setOutCrazyEights(opponent: NodeUser) async {
+        await setOut(gameKind: "crazyeights", opponent: opponent)
+    }
+
+    public func postCrazyAction(game: FoldedGame, payload: Data) async {
+        await postGameRecord(game: game, kind: "move", payload: payload)
+    }
+
+    /// The salt lives only on this phone, under the game id,
+    /// until it is revealed.
+    public func crazySalt(gameIdHex: String) -> Data? {
+        guard let hex = UserDefaults.standard.string(forKey: "eights.salt.\(gameIdHex)"),
+              let salt = try? TinyWebHex.decode(hex) else {
+            return nil
+        }
+        return salt
+    }
+
+    /// Lock in a fresh salt: store it locally, then post its
+    /// commitment hash. The salt itself stays secret until
+    /// both sides are locked in.
+    public func commitCrazyEights(game: FoldedGame) async {
+        guard let meHex = myPubkeyHex,
+              let member = try? TinyWebHex.decode(meHex),
+              let gid = try? TinyWebHex.decode(game.gameIdHex) else { return }
+        let salt = Data((0..<32).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
+        UserDefaults.standard.set(salt.twHex, forKey: "eights.salt.\(game.gameIdHex)")
+        let hash = CrazyEights.saltCommitment(gameId: gid, member: member, salt: salt)
+        await postCrazyAction(game: game, payload: CrazyEights.encodeCommit(hash))
+    }
+
+    public func playCrazyCard(game: FoldedGame, card: Int, declaredSuit: Int?) async {
+        await postCrazyAction(
+            game: game,
+            payload: CrazyEights.encodePlay(card: card, declaredSuit: declaredSuit)
+        )
+    }
+
+    public func drawCrazyCard(game: FoldedGame) async {
+        await postCrazyAction(game: game, payload: CrazyEights.encodeDraw())
+    }
+
+    public func passCrazy(game: FoldedGame) async {
+        await postCrazyAction(game: game, payload: CrazyEights.encodePass())
+    }
+
+    /// Once both salts are locked in, revealing mine is
+    /// safe — neither side can change theirs anymore — so
+    /// the phone posts the reveal on its own during the
+    /// game refresh. Returns true when it posted, so the
+    /// caller leaves the finish record for the next poll.
+    public func maybeCrazyEightsDuties(game: FoldedGame) async -> Bool {
+        guard let ce = game.crazyEights,
+              let meHex = myPubkeyHex,
+              let mySeat = game.players.firstIndex(where: {
+                  $0.caseInsensitiveCompare(meHex) == .orderedSame
+              }),
+              ce.commits[0] != nil, ce.commits[1] != nil,
+              ce.salts[mySeat] == nil,
+              let salt = crazySalt(gameIdHex: game.gameIdHex) else { return false }
+        await postCrazyAction(game: game, payload: CrazyEights.encodeReveal(salt))
+        return true
+    }
 
     public func resignGame(game: FoldedGame) async {
         await postGameRecord(game: game, kind: "resign", payload: Data())
