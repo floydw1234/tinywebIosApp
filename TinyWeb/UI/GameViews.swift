@@ -1,0 +1,391 @@
+import SwiftUI
+
+/// The game room: a table with the family's games on it, a
+/// standing voice lobby (the bulletin group call, which never
+/// rings anyone), and — one push deeper — the checkers board
+/// with its own table talk. Playing, typing, and talking all
+/// happen in this one room.
+struct GameRoomView: View {
+    @ObservedObject var model: AppModel
+    @State private var pickingOpponent = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                ErrorBanner(model: model)
+                tableSection
+                lobbySection
+            }
+            .padding()
+        }
+        .background(AppBackground())
+        .navigationTitle("Game Room")
+        .task {
+            model.startGamePolling()
+            await model.refreshGames()
+            if let bulletin = model.houseLayout.bulletin {
+                await model.loadGroupThread(group: bulletin)
+            }
+        }
+    }
+
+    private var tableSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("The table").font(.title3).bold()
+            if model.games.isEmpty {
+                Text("No games yet. Set out the checkers and someone will wander over.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(model.games, id: \.gameIdHex) { game in
+                NavigationLink(value: HouseDestination.gameMatch(game.gameIdHex)) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkerboard.rectangle").font(.title2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Checkers — \(playerNames(game))")
+                                .font(.headline).lineLimit(1)
+                            Text(gameStatusText(model: model, game: game))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+                }
+                .buttonStyle(.plain)
+            }
+            if pickingOpponent {
+                Text("Who are you playing?").font(.headline)
+                ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
+                    Button {
+                        pickingOpponent = false
+                        Task { await model.setOutCheckers(opponent: user) }
+                    } label: {
+                        Text(user.username).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                }
+                Button("Cancel") { pickingOpponent = false }
+            } else {
+                Button {
+                    pickingOpponent = true
+                } label: {
+                    Label("Set out checkers", systemImage: "plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+            }
+        }
+    }
+
+    private var lobbySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Voice lobby").font(.title3).bold()
+            Text("The lobby is the room's standing call — join it and talk while you play. It never rings anyone.")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.isInGroupCall && model.groupCallMinimized {
+                LobbyBarView(model: model)
+            }
+            if let bulletin = model.houseLayout.bulletin {
+                GroupCallBanner(model: model, group: bulletin)
+            } else {
+                Text("The lobby rides on the family bulletin — it will be ready once the living room chat exists.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func playerNames(_ game: FoldedGame) -> String {
+        game.players.map { model.userName(forPubkeyHex: $0) }.joined(separator: " vs ")
+    }
+}
+
+/// The lobby, minimized: the call keeps running while the
+/// room (or the board) holds the screen.
+struct LobbyBarView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "person.3.fill").foregroundStyle(.green)
+            Text("In the voice lobby").font(.subheadline).bold()
+            Spacer()
+            Button(model.isMuted ? "Unmute" : "Mute") { model.toggleGroupMute() }
+                .buttonStyle(.glass)
+            Button("Show") { model.groupCallMinimized = false }
+                .buttonStyle(.glass)
+            Button("Leave", role: .destructive) {
+                Task { await model.leaveGroupCall() }
+            }
+            .buttonStyle(.glass)
+        }
+        .padding(12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// One line of status for a folded game, shared by the table
+/// and the match.
+@MainActor
+func gameStatusText(model: AppModel, game: FoldedGame) -> String {
+    let winner = game.winnerHex ?? game.decidedWinnerHex
+    if game.finished || winner != nil {
+        guard let winner else { return "A draw." }
+        return "\(model.userName(forPubkeyHex: winner)) won."
+    }
+    if game.gap { return "Waiting for moves to arrive from the box…" }
+    if game.players.indices.contains(game.seatToMove) {
+        let next = game.players[game.seatToMove]
+        if next.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame {
+            return "Your move."
+        }
+        return "Waiting for \(model.userName(forPubkeyHex: next))…"
+    }
+    return ""
+}
+
+/// The checkers match: the board, the table talk, and the
+/// lobby — one screen, like sitting at the table.
+struct GameMatchView: View {
+    @ObservedObject var model: AppModel
+    let gameIdHex: String
+    @State private var chatText = ""
+    @State private var confirmResign = false
+
+    private var game: FoldedGame? {
+        model.games.first { $0.gameIdHex == gameIdHex }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ErrorBanner(model: model)
+                if let game {
+                    Text(game.players.map { model.userName(forPubkeyHex: $0) }.joined(separator: "  vs  "))
+                        .font(.headline)
+                    Text(gameStatusText(model: model, game: game))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    CheckersBoardView(model: model, game: game)
+                    if iPlay(game) && !game.finished {
+                        resignRow(game)
+                    }
+                    chatSection(game)
+                    lobbySection
+                } else {
+                    Text("This game is not on the box yet — head back to the Game Room and it will catch up.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .padding()
+        }
+        .background(AppBackground())
+        .navigationTitle("Checkers")
+        .task { model.openGame(gameIdHex) }
+    }
+
+    private func iPlay(_ game: FoldedGame) -> Bool {
+        game.players.contains {
+            $0.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame
+        }
+    }
+
+    private func resignRow(_ game: FoldedGame) -> some View {
+        HStack(spacing: 8) {
+            if confirmResign {
+                Button("Yes, resign", role: .destructive) {
+                    confirmResign = false
+                    Task { await model.resignGame(game: game) }
+                }
+                .buttonStyle(.glassProminent)
+                Button("Keep playing") { confirmResign = false }
+                    .buttonStyle(.glass)
+            } else {
+                Button("Resign", role: .destructive) { confirmResign = true }
+                    .buttonStyle(.glass)
+            }
+            Spacer()
+        }
+    }
+
+    private func chatSection(_ game: FoldedGame) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Talk at the table").font(.title3).bold()
+            if model.gameChatLines.isEmpty {
+                Text("Nothing yet — say good game.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(model.gameChatLines, id: \.chat_id) { line in
+                HStack(alignment: .top, spacing: 6) {
+                    Text(line.member_pubkey.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame
+                        ? "You"
+                        : model.userName(forPubkeyHex: line.member_pubkey))
+                        .font(.subheadline).bold()
+                    Text(line.text).font(.subheadline)
+                }
+            }
+            HStack(spacing: 8) {
+                TextField("Message", text: $chatText)
+                    .textFieldStyle(.roundedBorder)
+                Button("Send") {
+                    let text = chatText
+                    chatText = ""
+                    Task { await model.sendGameChat(text: text) }
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private var lobbySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Voice lobby").font(.title3).bold()
+            if model.isInGroupCall && model.groupCallMinimized {
+                LobbyBarView(model: model)
+            }
+            if let bulletin = model.houseLayout.bulletin {
+                GroupCallBanner(model: model, group: bulletin)
+            }
+        }
+    }
+}
+
+/// The 8×8 board. My pieces sit at the bottom; a spectator
+/// sees seat 0 at the bottom. Tapping builds the move's path
+/// step by step — the legal paths for the position say which
+/// squares may come next, and a complete path posts at once
+/// (capture paths are maximal, so a complete path is never a
+/// prefix of another legal move).
+struct CheckersBoardView: View {
+    @ObservedObject var model: AppModel
+    let game: FoldedGame
+    @State private var path: [Int] = []
+
+    private var mySeat: Int {
+        game.players.firstIndex {
+            $0.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame
+        } ?? -1
+    }
+
+    private var myTurn: Bool {
+        !game.finished && mySeat >= 0 && game.seatToMove == mySeat
+    }
+
+    private var legal: [[Int]] {
+        guard myTurn, let board = game.board else { return [] }
+        return Checkers.legalMoves(board: board, seat: mySeat)
+    }
+
+    private var nextSquares: Set<Int> {
+        if path.isEmpty { return Set(legal.map { $0[0] }) }
+        return Set(
+            legal
+                .filter { $0.count > path.count && Array($0.prefix(path.count)) == path }
+                .map { $0[path.count] }
+        )
+    }
+
+    private func tap(_ sq: Int) {
+        guard myTurn, sq >= 0 else { return }
+        if !path.isEmpty && sq == path[0] {
+            path = []
+            return
+        }
+        let candidate = path + [sq]
+        let completions = legal.filter {
+            $0.count >= candidate.count && Array($0.prefix(candidate.count)) == candidate
+        }
+        if completions.isEmpty {
+            if legal.contains(where: { $0[0] == sq }) { path = [sq] }
+            return
+        }
+        path = candidate
+        let isComplete = legal.contains(path)
+            && !legal.contains { $0.count > path.count && Array($0.prefix(path.count)) == path }
+        if isComplete {
+            let move = path
+            path = []
+            Task { await model.makeGameMove(game: game, path: move) }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let board = game.board {
+                VStack(spacing: 0) {
+                    ForEach(0..<8, id: \.self) { displayRow in
+                        HStack(spacing: 0) {
+                            ForEach(0..<8, id: \.self) { displayCol in
+                                cell(board: board, displayRow: displayRow, displayCol: displayCol)
+                            }
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary, lineWidth: 2))
+            }
+            if myTurn {
+                Text(path.isEmpty
+                    ? "Your move — tap one of your pieces."
+                    : "Keep tapping the squares your piece lands on.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of: game.lastSeq) { _, _ in path = [] }
+    }
+
+    private func cell(board: [Int], displayRow: Int, displayCol: Int) -> some View {
+        let flip = mySeat == 1
+        let row = flip ? 7 - displayRow : displayRow
+        let col = flip ? 7 - displayCol : displayCol
+        let sq = Checkers.squareAt(row: row, col: col)
+        let inPath = sq >= 0 && path.contains(sq)
+        let isNext = sq >= 0 && nextSquares.contains(sq)
+        let background: Color = inPath
+            ? Color(red: 0.55, green: 0.76, blue: 0.29)
+            : (sq >= 0
+                ? Color(red: 0.71, green: 0.53, blue: 0.39)
+                : Color(red: 0.94, green: 0.85, blue: 0.71))
+        return ZStack {
+            Rectangle().fill(background)
+            if isNext && !inPath {
+                Circle()
+                    .fill(Color(red: 0.2, green: 0.41, blue: 0.12).opacity(0.55))
+                    .frame(width: 10, height: 10)
+            }
+            if sq >= 0 && board[sq] != Checkers.empty {
+                pieceView(board[sq])
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .onTapGesture { tap(sq) }
+    }
+
+    private func pieceView(_ piece: Int) -> some View {
+        let seat = Checkers.seatOf(piece)
+        let king = Checkers.isKing(piece)
+        return ZStack {
+            Circle()
+                .fill(seat == 0
+                    ? Color(red: 0.24, green: 0.15, blue: 0.14)
+                    : Color(red: 1.0, green: 0.97, blue: 0.88))
+                .overlay(
+                    Circle().stroke(
+                        seat == 0
+                            ? Color(red: 0.11, green: 0.06, blue: 0.05)
+                            : Color(red: 0.74, green: 0.67, blue: 0.64),
+                        lineWidth: 2)
+                )
+                .padding(4)
+            if king {
+                Text("K")
+                    .font(.headline).bold()
+                    .foregroundStyle(seat == 0
+                        ? Color(red: 1.0, green: 0.84, blue: 0.31)
+                        : Color(red: 0.55, green: 0.43, blue: 0.39))
+            }
+        }
+    }
+}

@@ -18,6 +18,7 @@ struct HouseView: View {
                         bedroomsSection
                         livingRoomCard
                         kitchenCard
+                        gameRoomCard
                         bottomRow
                     }
                     .padding()
@@ -29,13 +30,17 @@ struct HouseView: View {
                 if model.users.isEmpty { await model.refreshAll() }
                 model.refreshHouseBadges()
             }
-            .onAppear { model.refreshHouseBadges() }
+            .onAppear { model.refreshHouseBadges(); model.stopGamePolling() }
             .navigationDestination(for: HouseDestination.self) { destination in
                 switch destination {
                 case .livingRoom:
                     LivingRoomView(model: model)
                 case .kitchen:
                     KitchenView(model: model)
+                case .gameRoom:
+                    GameRoomView(model: model)
+                case .gameMatch(let gameId):
+                    GameMatchView(model: model, gameIdHex: gameId)
                 case .frontDoor:
                     FrontDoorView(model: model)
                 case .utilityRoom:
@@ -112,6 +117,25 @@ struct HouseView: View {
             title: "Kitchen", systemImage: "refrigerator",
             subtitle: "Calendar on the fridge"
         )
+    }
+
+    private var gameRoomCard: some View {
+        roomCard(
+            destination: .gameRoom, room: .gameRoom,
+            title: "Game Room", systemImage: "gamecontroller",
+            subtitle: gameRoomSubtitle
+        )
+    }
+
+    private var gameRoomSubtitle: String {
+        if let bulletin = model.houseLayout.bulletin,
+           model.liveGroupCall(for: bulletin.group_id) != nil {
+            return "Voice lobby is live"
+        }
+        let open = model.games.filter { !$0.finished }.count
+        return open > 0
+            ? "\(open) game\(open == 1 ? "" : "s") on the table"
+            : "Checkers at the table"
     }
 
     private var bottomRow: some View {

@@ -549,7 +549,7 @@ public final class AppModel: ObservableObject {
 
     /// Every room that can carry a badge for the active family.
     public var allHouseRooms: [HouseRoomID] {
-        [.livingRoom, .kitchen, .frontDoor, .utilityRoom]
+        [.livingRoom, .kitchen, .frontDoor, .utilityRoom, .gameRoom]
             + users.map { HouseRoomID.bedroom($0.pubkey) }
     }
 
@@ -588,6 +588,7 @@ public final class AppModel: ObservableObject {
         badges[.kitchen] = HouseBadges.countNew(events: events, since: kitchenSince)
         badges[.frontDoor] = 0
         badges[.utilityRoom] = 0
+        badges[.gameRoom] = 0
         houseBadges = badges
     }
 
@@ -1539,6 +1540,7 @@ public final class AppModel: ObservableObject {
         await loadEvents()
         await loadLocations()
         await loadHouseRecentMessages()
+        await refreshGames()
         refreshHouseBadges()
     }
 
@@ -3113,6 +3115,138 @@ public final class AppModel: ObservableObject {
         }
     }
 
+
+    // MARK: Games (checkers first)
+
+    @Published public private(set) var games: [FoldedGame] = []
+    @Published public private(set) var openGameIdHex: String = ""
+    @Published public private(set) var gameChatLines: [NodeGameChatLine] = []
+    /// True while the group call (the lobby) keeps running with
+    /// its grid hidden, so the board can hold the screen.
+    @Published public var groupCallMinimized: Bool = false
+    private var gamePollTask: Task<Void, Never>?
+
+    private func reloadGames() async throws {
+        guard let client = signedClient else { return }
+        let records = try await client.getGames()
+        games = GameFold.foldAll(records: records)
+        if !openGameIdHex.isEmpty {
+            gameChatLines = try await client.getGameChat(gameIdHex: openGameIdHex)
+        }
+    }
+
+    /// Refresh the table; failures stay quiet (the poll retries).
+    public func refreshGames() async {
+        do {
+            try await reloadGames()
+            await maybePostGameFinish()
+        } catch { /* the next poll retries */ }
+    }
+
+    /// When the open game's board has decided a winner but no
+    /// finish record exists yet, the winner's phone posts it —
+    /// one rule, so the two phones never race to close the game.
+    private func maybePostGameFinish() async {
+        switch housePath.last {
+        case .gameRoom, .gameMatch(_): break
+        default: return
+        }
+        guard let me = myPubkeyHex,
+              let game = games.first(where: { $0.gameIdHex == openGameIdHex }),
+              !game.finished, !game.gap,
+              let winner = game.decidedWinnerHex,
+              winner.caseInsensitiveCompare(me) == .orderedSame,
+              let client = signedClient
+        else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let record = GameRecord(
+                gameId: try TinyWebHex.decode(game.gameIdHex),
+                seq: game.lastSeq + 1, kind: "finish",
+                payload: try TinyWebHex.decode(winner))
+            try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
+            try await reloadGames()
+        } catch { /* the room shows the decided board either way */ }
+    }
+
+    public func startGamePolling() {
+        if gamePollTask != nil { return }
+        gamePollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.refreshGames()
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
+    }
+
+    public func stopGamePolling() {
+        gamePollTask?.cancel()
+        gamePollTask = nil
+    }
+
+    /// Sitting down at a match: remember it, start watching it,
+    /// and hand the screen back from the lobby grid if the call
+    /// is up (the call keeps running).
+    public func openGame(_ gameIdHex: String) {
+        openGameIdHex = gameIdHex.lowercased()
+        if isInGroupCall { groupCallMinimized = true }
+        startGamePolling()
+        Task { await refreshGames() }
+    }
+
+    /// Set out a new checkers game: I sit at seat 0 (bottom,
+    /// first move) and the match opens at once.
+    public func setOutCheckers(opponent: NodeUser) async {
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
+            let record = GameRecord(
+                gameId: gameId, seq: 0, kind: "setout", gameKind: "checkers",
+                players: [identity.member.publicKey, try TinyWebHex.decode(opponent.pubkey)])
+            try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
+            openGameIdHex = gameId.twHex
+            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            startGamePolling()
+            await refreshGames()
+        } catch { surface(error) }
+    }
+
+    public func makeGameMove(game: FoldedGame, path: [Int]) async {
+        await postGameRecord(game: game, kind: "move", payload: Checkers.encodeMove(path))
+    }
+
+    public func resignGame(game: FoldedGame) async {
+        await postGameRecord(game: game, kind: "resign", payload: Data())
+    }
+
+    private func postGameRecord(game: FoldedGame, kind: String, payload: Data) async {
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let record = GameRecord(
+                gameId: try TinyWebHex.decode(game.gameIdHex),
+                seq: game.lastSeq + 1, kind: kind, payload: payload)
+            try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
+            await refreshGames()
+        } catch { surface(error) }
+    }
+
+    public func sendGameChat(text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !openGameIdHex.isEmpty, let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let chat = GameChat(
+                gameId: try TinyWebHex.decode(openGameIdHex),
+                chatId: Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) }),
+                text: trimmed)
+            try await client.submitContent(Games.buildChatEnvelope(chat: chat, identity: identity))
+            await refreshGames()
+        } catch { surface(error) }
+    }
+
     // MARK: Group calls (mesh v1)
 
     /// The live group-call roster for a group, if one stands.
@@ -3199,6 +3333,7 @@ public final class AppModel: ObservableObject {
         groupCallStartedAt = Date()
         isMuted = false
         isCameraOn = true
+        groupCallMinimized = false
         groupCallMesh = GroupCallMesh(groupCallId: groupCallId, myHex: me)
         // One CallKit call for the whole mesh, so CallKit
         // activates the shared audio session like any call.
@@ -3237,6 +3372,7 @@ public final class AppModel: ObservableObject {
         isCameraOn = true
         var mesh = GroupCallMesh(groupCallId: roster.groupCallId, myHex: me)
         let added = mesh.syncRoster(roster)
+        groupCallMinimized = false
         groupCallMesh = mesh
         // One CallKit call for the whole mesh, so CallKit
         // activates the shared audio session like any call.

@@ -7,6 +7,7 @@ import Foundation
 public enum HouseRoomID: Hashable, Equatable {
     case livingRoom
     case kitchen
+    case gameRoom
     case frontDoor
     case utilityRoom
     case bedroom(String) // member pubkey hex
@@ -16,6 +17,7 @@ public enum HouseRoomID: Hashable, Equatable {
         switch self {
         case .livingRoom: return "livingRoom"
         case .kitchen: return "kitchen"
+        case .gameRoom: return "gameRoom"
         case .frontDoor: return "frontDoor"
         case .utilityRoom: return "utilityRoom"
         case .bedroom(let pubkeyHex): return "bedroom-\(pubkeyHex)"
@@ -26,6 +28,7 @@ public enum HouseRoomID: Hashable, Equatable {
         switch self {
         case .livingRoom: return "Living Room"
         case .kitchen: return "Kitchen"
+        case .gameRoom: return "Game Room"
         case .frontDoor: return "Front Door"
         case .utilityRoom: return "Utility Room"
         case .bedroom: return "Bedroom"
@@ -37,6 +40,8 @@ public enum HouseRoomID: Hashable, Equatable {
 public enum HouseDestination: Hashable {
     case livingRoom
     case kitchen
+    case gameRoom
+    case gameMatch(String) // game id hex
     case frontDoor
     case utilityRoom
     case bedroom(String) // member pubkey hex

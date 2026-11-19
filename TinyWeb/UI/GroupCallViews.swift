@@ -106,13 +106,20 @@ struct GroupCallOverlayView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        if model.isInGroupCall {
+        if model.isInGroupCall && !model.groupCallMinimized {
             ZStack {
                 AppBackground()
                 VStack(spacing: 12) {
-                    Text("Group call")
-                        .font(.headline)
-                        .padding(.top, 12)
+                    HStack {
+                        Text("Group call")
+                            .font(.headline)
+                        Spacer()
+                        Button("Hide") { model.groupCallMinimized = true }
+                            .buttonStyle(.glass)
+                            .accessibilityIdentifier("groupcall.control.hide")
+                    }
+                    .padding(.top, 12)
+                    .padding(.horizontal)
                     tileGrid
                     Spacer()
                     controls
