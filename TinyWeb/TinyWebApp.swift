@@ -30,6 +30,7 @@ struct AppShell: View {
                 ZStack {
                     HouseView(model: model)
                     CallOverlayView(model: model)
+                    GroupCallOverlayView(model: model)
                 }
             }
         }

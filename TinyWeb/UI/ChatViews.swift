@@ -422,9 +422,19 @@ struct GroupThreadView: View {
         Dictionary(model.groupThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// Summary line for an ended call's note, from its folded
+    /// roster; nil while the call still stands.
+    private func groupCallSummary(for note: GroupCallNote) -> String? {
+        guard let roster = model.groupCallRostersByGroup[group.group_id]?
+            .first(where: { $0.groupCallId == note.groupCallId }),
+              let endedAt = roster.endedAt else { return nil }
+        return roster.summaryLine(now: endedAt)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ErrorBanner(model: model).padding(.top, 8)
+            GroupCallBanner(model: model, group: group)
             if model.groupThread.isEmpty {
                 ContentUnavailableView(
                     "No Group Messages", systemImage: "person.3.slash",
@@ -440,6 +450,14 @@ struct GroupThreadView: View {
                             ScrollView {
                                 VStack(spacing: 8) {
                                     ForEach(model.groupThread) { item in
+                                        Group {
+                                        if let note = GroupCallNote.parse(item.text) {
+                                            GroupCallNoteRow(
+                                                note: note,
+                                                senderName: model.userName(forPubkeyHex: item.senderHex),
+                                                summaryLine: groupCallSummary(for: note)
+                                            )
+                                        } else {
                                         VStack(alignment: item.isMine ? .trailing : .leading, spacing: 2) {
                                             if !item.isMine {
                                                 Text(model.userName(forPubkeyHex: item.senderHex))
@@ -472,6 +490,8 @@ struct GroupThreadView: View {
                                                     }
                                                 }
                                             )
+                                        }
+                                        }
                                         }
                                         .id(item.id)
                                     }

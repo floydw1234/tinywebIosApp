@@ -292,6 +292,24 @@ public final class AppModel: ObservableObject {
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Calls")
     private var householdDeviceCache: [String: [String]] = [:]
 
+    // Group calls (mesh v1): rosters folded from group-session
+    // notes, plus my per-pair engines while I am in a call.
+    /// Folded rosters by group id hex, in start order.
+    @Published public private(set) var groupCallRostersByGroup: [String: [GroupCallRoster]] = [:]
+    /// My mesh state while in a group call; nil when not in one.
+    @Published public private(set) var groupCallMesh: GroupCallMesh?
+    /// The group my current group call belongs to.
+    @Published public private(set) var groupCallGroupId: String?
+    @Published public private(set) var groupCallMedia: CallMedia = .video
+    /// Remote video tracks by peer member hex, for the tile grid.
+    @Published public private(set) var groupCallRemoteTracks: [String: RTCVideoTrack] = [:]
+    private var groupCallEngines: [String: CallEngine] = [:]
+    private var groupCallPeerDeviceHex: [String: String] = [:]
+    private var groupCallPendingOffers: [String: (sdp: String, fingerprint: String, fromDeviceHex: String)] = [:]
+    private var groupCallQueuedCandidates: [String: [String]] = [:]
+    private var groupCallRestartMachines: [String: CallRestartStateMachine] = [:]
+    private var groupCallStartedAt: Date?
+
     private var pollTask: Task<Void, Never>?
     /// Group-session file of the family that was active when
     /// this model was built; other families get siblings of it.
@@ -2794,6 +2812,10 @@ public final class AppModel: ObservableObject {
     /// and an invite's fingerprint is checked in `answerCall`
     /// when the call is answered, never before it rings.
     public func handleCallSignal(_ signal: NodeCallSignal) async {
+        // Group-call pair signals never ring and never take the
+        // 1:1 path: the mesh routes them, or swallows them when
+        // I am not in that group call.
+        if await handleGroupCallSignal(signal) { return }
         let now = UInt64(Date().timeIntervalSince1970)
         switch signal.kind {
         case "invite":
@@ -2805,7 +2827,7 @@ public final class AppModel: ObservableObject {
             // invite is a missed call.
             switch Calls.inviteDisposition(
                 signalCallId: signal.call_id, activeCallId: activeCallIdHex,
-                hasActiveCall: callPhase.isActive,
+                hasActiveCall: callPhase.isActive || groupCallMesh != nil,
                 createdAt: signal.created_at, now: now
             ) {
             case .ignoreDuplicate:
@@ -2995,6 +3017,384 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Group calls (mesh v1)
+
+    /// The live group-call roster for a group, if one stands.
+    public func liveGroupCall(for groupId: String) -> GroupCallRoster? {
+        GroupCallRosters.liveRoster(in: groupCallRostersByGroup[groupId] ?? [])
+    }
+
+    /// True while I am in any group call.
+    public var isInGroupCall: Bool { groupCallMesh != nil }
+
+    /// Tiles for the in-call grid, or empty when not in a call.
+    public var groupCallTiles: [GroupCallTile] {
+        guard let mesh = groupCallMesh,
+              let roster = liveGroupCall(for: groupCallGroupId ?? "")
+                ?? groupCallRostersByGroup[groupCallGroupId ?? ""]?.last
+        else { return [] }
+        return GroupCallTile.tiles(roster: roster, mesh: mesh) { [weak self] hex in
+            self?.userName(forPubkeyHex: hex) ?? TinyWebHex.short(hex)
+        }
+    }
+
+    /// Whether the starter controls (End for everyone) show.
+    public var groupCallIAmStarter: Bool {
+        guard let groupId = groupCallGroupId, let me = myPubkeyHex else { return false }
+        return groupCallRostersByGroup[groupId]?.last?.starterHex == me
+    }
+
+    /// Refolds one group's rosters from its loaded thread and,
+    /// when I am in that group's call, syncs the mesh to the new
+    /// roster (newcomers connect, leavers' pairs end, an ended
+    /// call tears my side down).
+    private func foldGroupCallRosters(group: NodeGroup) {
+        let notes: [(note: GroupCallNote, senderHex: String, timestamp: UInt64)] =
+            groupThread.compactMap { item in
+                guard let note = GroupCallNote.parse(item.text) else { return nil }
+                return (note, item.senderHex, item.timestamp)
+            }
+        let rosters = GroupCallRosters.fold(notes: notes, groupId: group.group_id)
+        groupCallRostersByGroup[group.group_id] = rosters
+        guard groupCallGroupId == group.group_id, var mesh = groupCallMesh else { return }
+        guard let roster = rosters.first(where: { $0.groupCallId == mesh.groupCallId }) else { return }
+        if !roster.isLive {
+            teardownGroupCallLocally()
+            return
+        }
+        let added = mesh.syncRoster(roster)
+        groupCallMesh = mesh
+        for pair in added where pair.isOfferer {
+            Task { await self.connectGroupPair(pairCallId: pair.pairCallId, peerHex: pair.peerHex) }
+        }
+        // Pairs whose peer left: close just that engine.
+        for (pairId, peer) in mesh.peerByPair where !roster.participants.contains(peer) {
+            groupCallEngines[pairId]?.close()
+            groupCallEngines.removeValue(forKey: pairId)
+            groupCallRemoteTracks.removeValue(forKey: peer)
+        }
+    }
+
+    /// Starts a group call in `group`: posts the signed start
+    /// note with a fresh group call id, then waits in the call
+    /// for others to join. Never rings anyone.
+    public func startGroupCall(group: NodeGroup, media: CallMedia) async {
+        guard callPhase == .idle, groupCallMesh == nil else { return }
+        guard liveGroupCall(for: group.group_id) == nil else {
+            errorMessage = "A group call is already going on here — join it instead."
+            return
+        }
+        guard let me = myPubkeyHex else { return }
+        if media == .video {
+            guard await AVCaptureDevice.requestAccess(for: .video) else {
+                errorMessage = "Camera permission is needed for a video call."
+                return
+            }
+        }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            errorMessage = "Microphone permission is needed for a call."
+            return
+        }
+        let groupCallId = GroupCallNote.freshGroupCallId()
+        await postGroupCallNote(group: group, note: GroupCallNote(kind: .start, groupCallId: groupCallId, media: media))
+        guard errorMessage == nil else { return }
+        groupCallGroupId = group.group_id
+        groupCallMedia = media
+        groupCallStartedAt = Date()
+        isMuted = false
+        isCameraOn = true
+        groupCallMesh = GroupCallMesh(groupCallId: groupCallId, myHex: me)
+        await loadGroupThread(group: group)
+    }
+
+    /// Joins the live group call in `group`: posts a join note,
+    /// then connects a pair to everyone currently in the call.
+    public func joinGroupCall(group: NodeGroup) async {
+        guard callPhase == .idle, groupCallMesh == nil else { return }
+        guard let me = myPubkeyHex, let roster = liveGroupCall(for: group.group_id) else { return }
+        guard roster.canJoin(memberHex: me) else {
+            errorMessage = roster.isFull
+                ? GroupCallRoster.fullMessage
+                : "You are already in this group call."
+            return
+        }
+        if roster.media == .video {
+            guard await AVCaptureDevice.requestAccess(for: .video) else {
+                errorMessage = "Camera permission is needed for a video call."
+                return
+            }
+        }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            errorMessage = "Microphone permission is needed for a call."
+            return
+        }
+        await postGroupCallNote(group: group, note: GroupCallNote(kind: .join, groupCallId: roster.groupCallId))
+        guard errorMessage == nil else { return }
+        groupCallGroupId = group.group_id
+        groupCallMedia = roster.media
+        groupCallStartedAt = Date()
+        isMuted = false
+        isCameraOn = true
+        var mesh = GroupCallMesh(groupCallId: roster.groupCallId, myHex: me)
+        let added = mesh.syncRoster(roster)
+        groupCallMesh = mesh
+        for pair in added where pair.isOfferer {
+            await connectGroupPair(pairCallId: pair.pairCallId, peerHex: pair.peerHex)
+        }
+        await loadGroupThread(group: group)
+    }
+
+    /// Leaves the group call: ends my pairs and posts a leave
+    /// note. If I was the last person in, the fold ends the call
+    /// and the room keeps the summary line.
+    public func leaveGroupCall() async {
+        guard let groupId = groupCallGroupId, groupCallMesh != nil,
+              let group = groups.first(where: { $0.group_id == groupId }) else {
+            teardownGroupCallLocally()
+            return
+        }
+        guard let mesh = groupCallMesh else { return }
+        for pairId in mesh.pairCallIds {
+            if let peer = mesh.peerByPair[pairId] {
+                await sendGroupPairSignal(kind: "end", pairCallId: pairId, peerHex: peer)
+            }
+        }
+        teardownGroupCallLocally()
+        await postGroupCallNote(group: group, note: GroupCallNote(kind: .leave, groupCallId: mesh.groupCallId))
+        await loadGroupThread(group: group)
+    }
+
+    /// Starter only: ends the call for everyone — ends my pairs
+    /// and posts the ended note; the fold then tears down every
+    /// other participant's side and leaves the summary line.
+    public func endGroupCallForEveryone() async {
+        guard let groupId = groupCallGroupId, let mesh = groupCallMesh,
+              let group = groups.first(where: { $0.group_id == groupId }) else { return }
+        guard groupCallIAmStarter else {
+            errorMessage = "Only the person who started this call can end it for everyone."
+            return
+        }
+        for pairId in mesh.pairCallIds {
+            if let peer = mesh.peerByPair[pairId] {
+                await sendGroupPairSignal(kind: "end", pairCallId: pairId, peerHex: peer)
+            }
+        }
+        teardownGroupCallLocally()
+        await postGroupCallNote(group: group, note: GroupCallNote(kind: .end, groupCallId: mesh.groupCallId))
+        await loadGroupThread(group: group)
+    }
+
+    /// Posts one group-call note as a signed group message. The
+    /// note inherits the group ratchet's member signature, which
+    /// is what makes it a signed group-session note.
+    private func postGroupCallNote(group: NodeGroup, note: GroupCallNote) async {
+        await sendGroupMessage(group: group, text: note.text)
+    }
+
+    /// Closes every pair engine and clears my group-call state.
+    /// Posts nothing; callers post their leave/end note.
+    private func teardownGroupCallLocally() {
+        for engine in groupCallEngines.values { engine.close() }
+        groupCallEngines = [:]
+        groupCallPeerDeviceHex = [:]
+        groupCallPendingOffers = [:]
+        groupCallQueuedCandidates = [:]
+        groupCallRestartMachines = [:]
+        groupCallRemoteTracks = [:]
+        groupCallMesh = nil
+        groupCallGroupId = nil
+        groupCallStartedAt = nil
+    }
+
+    /// Sends one pair signal through the existing signed 1:1
+    /// signal path, addressed to the peer's known device (or
+    /// their first household device when not yet known).
+    private func sendGroupPairSignal(
+        kind: String, pairCallId: String, peerHex: String,
+        fingerprint: String = "", payload: String = ""
+    ) async {
+        guard let callId = try? TinyWebHex.decode(pairCallId),
+              let toMember = try? TinyWebHex.decode(peerHex) else { return }
+        let deviceHex: String?
+        if let known = groupCallPeerDeviceHex[pairCallId] {
+            deviceHex = known
+        } else {
+            deviceHex = await devices(forMemberHex: peerHex).first
+        }
+        guard let deviceHex, let toDevice = try? TinyWebHex.decode(deviceHex) else { return }
+        groupCallPeerDeviceHex[pairCallId] = deviceHex
+        await sendSignal(kind: kind, callId: callId, toMember: toMember, toDevice: toDevice, fingerprint: fingerprint, payload: payload)
+    }
+
+    /// Creates the engine for one pair and, when I am the
+    /// offerer, makes the offer and sends the pair invite. The
+    /// answerer side is driven by the incoming invite instead.
+    private func connectGroupPair(pairCallId: String, peerHex: String) async {
+        guard groupCallMesh != nil, groupCallEngines[pairCallId] == nil else { return }
+        let iceServers = await relayIceServers()
+        guard groupCallMesh != nil else { return }
+        let engine = makeGroupEngine(pairCallId: pairCallId, peerHex: peerHex)
+        groupCallEngines[pairCallId] = engine
+        engine.prepare(wantsVideo: groupCallMedia == .video, iceServers: iceServers)
+        if groupCallMesh?.myHex != nil,
+           GroupCallPairing.isOfferer(myHex: groupCallMesh!.myHex, peerHex: peerHex) {
+            do {
+                let offer = try await engine.makeOffer()
+                guard !offer.sdp.isEmpty, !offer.fingerprint.isEmpty else { throw CallEngineError.noDescription }
+                await sendGroupPairSignal(kind: "invite", pairCallId: pairCallId, peerHex: peerHex, fingerprint: offer.fingerprint, payload: offer.sdp)
+            } catch {
+                Self.callsLog.error("Group pair \(String(pairCallId.prefix(8)), privacy: .public) offer failed: \(error.localizedDescription, privacy: .public)")
+                markGroupPair(pairCallId: pairCallId, state: .failed)
+            }
+        }
+    }
+
+    private func markGroupPair(pairCallId: String, state: GroupPairState) {
+        guard var mesh = groupCallMesh else { return }
+        mesh.setPairState(pairCallId: pairCallId, state: state)
+        groupCallMesh = mesh
+    }
+
+    private func makeGroupEngine(pairCallId: String, peerHex: String) -> CallEngine {
+        let engine = CallEngine()
+        engine.onLocalCandidate = { [weak self] json in
+            Task { @MainActor in
+                guard let self else { return }
+                await self.sendGroupPairSignal(kind: "candidate", pairCallId: pairCallId, peerHex: peerHex, payload: json)
+            }
+        }
+        engine.onRemoteVideoTrack = { [weak self] track in
+            Task { @MainActor in
+                guard let self else { return }
+                if let track { self.groupCallRemoteTracks[peerHex] = track }
+                else { self.groupCallRemoteTracks.removeValue(forKey: peerHex) }
+                self.objectWillChange.send()
+            }
+        }
+        engine.onConnectionState = { [weak self] state in
+            Task { @MainActor in
+                guard let self, self.groupCallMesh != nil else { return }
+                switch state {
+                case .connected: self.markGroupPair(pairCallId: pairCallId, state: .connected)
+                case .disconnected: self.markGroupPair(pairCallId: pairCallId, state: .reconnecting)
+                case .failed:
+                    // One pair dropping never ends the call.
+                    self.markGroupPair(pairCallId: pairCallId, state: .failed)
+                case .closed: self.markGroupPair(pairCallId: pairCallId, state: .ended)
+                case .connecting: break
+                }
+            }
+        }
+        return engine
+    }
+
+    /// Local video track for the grid's self tile (first engine's
+    /// preview; every pair shares the same camera settings).
+    public var groupCallLocalVideoTrack: RTCVideoTrack? {
+        groupCallEngines.values.first?.localVideoTrackForPreview
+    }
+
+    /// Routes one signal to the group mesh. Returns true when
+    /// the signal belongs to a group pair (handled or knowingly
+    /// swallowed), false when the 1:1 path should see it.
+    public func handleGroupCallSignal(_ signal: NodeCallSignal) async -> Bool {
+        // Known group pair? Check my active mesh first, then the
+        // pair indexes of every live roster I have folded.
+        var knownGroupCallId: String?
+        if let mesh = groupCallMesh, mesh.pairStates[signal.call_id] != nil {
+            knownGroupCallId = mesh.groupCallId
+        } else {
+            for rosters in groupCallRostersByGroup.values {
+                for roster in rosters where roster.isLive {
+                    if GroupCallPairing.pairIndex(roster: roster)[signal.call_id] != nil {
+                        knownGroupCallId = roster.groupCallId
+                    }
+                }
+            }
+        }
+        guard knownGroupCallId != nil else { return false }
+        guard let mesh = groupCallMesh, mesh.pairStates[signal.call_id] != nil,
+              let peerHex = mesh.peerByPair[signal.call_id] else {
+            // A pair signal for a call I am not in: swallow it —
+            // group calls never ring and never busy-decline.
+            return true
+        }
+        let pairId = signal.call_id
+        groupCallPeerDeviceHex[pairId] = signal.from_device_pubkey
+        switch signal.kind {
+        case "invite", "restart":
+            guard !signal.payload.isEmpty,
+                  Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
+                Self.callsLog.error("Group pair \(String(pairId.prefix(8)), privacy: .public) offer failed fingerprint verification and was dropped")
+                return true
+            }
+            if groupCallEngines[pairId] == nil {
+                await connectGroupPair(pairCallId: pairId, peerHex: peerHex)
+            }
+            guard let engine = groupCallEngines[pairId] else { return true }
+            do {
+                try await engine.setRemoteOffer(signal.payload)
+                let answer = try await engine.makeAnswer()
+                guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
+                await sendGroupPairSignal(kind: "accept", pairCallId: pairId, peerHex: peerHex, fingerprint: answer.fingerprint, payload: answer.sdp)
+                for candidate in groupCallQueuedCandidates.removeValue(forKey: pairId) ?? [] {
+                    await engine.addCandidate(json: candidate)
+                }
+            } catch {
+                Self.callsLog.error("Group pair \(String(pairId.prefix(8)), privacy: .public) answer failed: \(error.localizedDescription, privacy: .public)")
+                markGroupPair(pairCallId: pairId, state: .failed)
+            }
+        case "accept":
+            guard !signal.payload.isEmpty,
+                  Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
+                Self.callsLog.error("Group pair \(String(pairId.prefix(8)), privacy: .public) answer failed fingerprint verification and was dropped")
+                return true
+            }
+            guard let engine = groupCallEngines[pairId] else { return true }
+            do {
+                try await engine.setRemoteAnswer(signal.payload)
+                for candidate in groupCallQueuedCandidates.removeValue(forKey: pairId) ?? [] {
+                    await engine.addCandidate(json: candidate)
+                }
+            } catch {
+                Self.callsLog.error("Group pair \(String(pairId.prefix(8)), privacy: .public) remote answer failed: \(error.localizedDescription, privacy: .public)")
+                markGroupPair(pairCallId: pairId, state: .failed)
+            }
+        case "candidate":
+            guard !signal.payload.isEmpty else { return true }
+            if let engine = groupCallEngines[pairId] {
+                await engine.addCandidate(json: signal.payload)
+            } else {
+                groupCallQueuedCandidates[pairId, default: []].append(signal.payload)
+            }
+        case "decline", "end":
+            // Only this pair ends; the call goes on without them.
+            groupCallEngines[pairId]?.close()
+            groupCallEngines.removeValue(forKey: pairId)
+            groupCallRemoteTracks.removeValue(forKey: peerHex)
+            markGroupPair(pairCallId: pairId, state: .ended)
+        default:
+            break
+        }
+        return true
+    }
+
+    /// Group-call mute/camera, applied to every pair engine so
+    /// audio is never degraded per pair to save video.
+    public func toggleGroupMute() {
+        isMuted.toggle()
+        for engine in groupCallEngines.values { engine.setMuted(isMuted) }
+    }
+
+    public func toggleGroupCamera() {
+        isCameraOn.toggle()
+        for engine in groupCallEngines.values { engine.setCameraEnabled(isCameraOn) }
+    }
+
+    public func flipGroupCamera() {
+        for engine in groupCallEngines.values { engine.flipCamera() }
+    }
+
     public func createGroup(name: String, memberPubkeys: [String]) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !memberPubkeys.isEmpty, let client = signedClient else { return }
@@ -3037,6 +3437,7 @@ public final class AppModel: ObservableObject {
                     replyTo: payload?.replyTo
                 )
             }
+            foldGroupCallRosters(group: group)
             await loadReactions(context: group.group_id)
         } catch { surface(error) }
     }
