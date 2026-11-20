@@ -39,11 +39,15 @@ struct GameRoomView: View {
     private var tableSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("The table").font(.title3).bold()
-            if model.games.isEmpty {
-                Text("No games yet. Set out the checkers and someone will wander over.")
+            // Finished games put themselves away (William,
+            // Nov 20, 2026): the table holds only games still
+            // being played; finished ones live on the shelf.
+            let onTable = model.games.filter { !$0.finished }
+            if onTable.isEmpty {
+                Text("No games on the table right now. Set one out and someone will wander over.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
-            ForEach(model.games, id: \.gameIdHex) { game in
+            ForEach(onTable, id: \.gameIdHex) { game in
                 NavigationLink(value: HouseDestination.gameMatch(game.gameIdHex)) {
                     HStack(spacing: 12) {
                         if game.gameKind == "chess" {
