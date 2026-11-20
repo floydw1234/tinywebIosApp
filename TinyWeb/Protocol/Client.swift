@@ -320,6 +320,26 @@ public struct FamilyConfig: Codable, Equatable {
     }
 }
 
+/// Box-to-box sync snapshot from `GET /sync/status` (signed).
+public struct SyncPeerStatus: Codable, Equatable {
+    public var hostname: String
+    public var api_port: Int
+    public var trusted: Bool
+    public var last_round_unix: Int?
+    public var in_sync: Bool?
+    public var pulled: Int?
+    public var refused: Int?
+    public var blobs: Int?
+    public var blobs_refused: Int?
+    public var error: String?
+}
+
+public struct SyncStatus: Codable, Equatable {
+    public var own_records: Int
+    public var own_blobs: Int
+    public var peers: [SyncPeerStatus]
+}
+
 public struct NodeUser: Codable, Equatable {
     public var pubkey: String
     public var username: String
@@ -1487,6 +1507,15 @@ public extension TinyWebClient {
                 "signature": auth.signature,
             ]),
             contentType: "application/json", signed: true
+        ))
+    }
+
+    // Sync
+
+    /// GET /sync/status (signed).
+    func getSyncStatus() async throws -> SyncStatus {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/sync/status", signed: true
         ))
     }
 }
