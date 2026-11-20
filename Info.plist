@@ -20,6 +20,8 @@
 	<array>
 		<string>voip</string>
 	</array>
+	<key>UILaunchScreen</key>
+	<dict/>
 	<key>TWApiKey</key>
 	<string>$(TW_API_KEY)</string>
 	<key>TWNodeBase</key>
