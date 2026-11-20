@@ -230,9 +230,10 @@ final class GroupCallTests: XCTestCase {
 
 
 /// The group-call control bar's shape: same discipline as
-/// the 1-to-1 bar — mute always, camera/flip only on
-/// video, Leave last and the only destructive control,
-/// titles never state-dependent.
+/// the 1-to-1 bar — mute always, Leave last and the only
+/// destructive control, titles never state-dependent.
+/// Group calls are voice-only (William, Nov 20, 2026):
+/// no camera or flip items, whatever the media.
 final class GroupCallControlsTests: XCTestCase {
 
     func testVoiceBarIsMuteAndLeave() {
@@ -243,10 +244,12 @@ final class GroupCallControlsTests: XCTestCase {
         XCTAssertEqual(items.filter { $0.isDestructive }.map(\.kind), [.leave])
     }
 
-    func testVideoBarAddsCameraAndFlip() {
+    func testVideoMediaStillGetsNoCameraItems() {
+        // Voice-only lobby: even a video-media call shows
+        // just mute and leave — there is no camera to flip.
         let items = GroupCallControls.items(
             isMuted: true, isCameraOn: true, media: .video)
-        XCTAssertEqual(items.map(\.kind), [.mute, .camera, .flip, .leave])
+        XCTAssertEqual(items.map(\.kind), [.mute, .leave])
         XCTAssertEqual(items.first?.systemImage, "mic.slash.fill")
         XCTAssertEqual(items.last?.isDestructive, true)
     }
