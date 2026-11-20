@@ -6,8 +6,9 @@ import WebRTC
 /// when no call is live — joining an empty room starts the
 /// call behind the scenes; the user never picks between
 /// creating and joining. Group calls never ring, so this
-/// banner (in the room and in the living room) is how people
-/// find one.
+/// banner (in the game room and on the match screen)
+/// is how people find one. The living room has no voice
+/// lobby (William, Nov 20, 2026).
 struct GroupCallBanner: View {
     @ObservedObject var model: AppModel
     let group: NodeGroup

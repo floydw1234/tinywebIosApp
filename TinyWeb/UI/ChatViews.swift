@@ -461,7 +461,9 @@ struct GroupThreadView: View {
     var body: some View {
         VStack(spacing: 0) {
             ErrorBanner(model: model).padding(.top, 8)
-            GroupCallBanner(model: model, group: group)
+            // No voice lobby in the living room (William,
+            // Nov 20, 2026): the banner lives in the game
+            // room and on the match screen only.
             if model.groupThread.isEmpty {
                 ContentUnavailableView(
                     "No Group Messages", systemImage: "person.3.slash",
