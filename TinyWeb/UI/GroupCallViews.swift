@@ -2,9 +2,12 @@ import SwiftUI
 import WebRTC
 
 /// Banner for one group: "Group call going on — Join" while a
-/// call stands, a plain full note at the cap, or Start buttons
-/// when no call is live. Group calls never ring, so this banner
-/// (in the room and in the living room) is how people find one.
+/// call stands, a plain full note at the cap, or a single Join
+/// when no call is live — joining an empty room starts the
+/// call behind the scenes; the user never picks between
+/// creating and joining. Group calls never ring, so this
+/// banner (in the room and in the living room) is how people
+/// find one.
 struct GroupCallBanner: View {
     @ObservedObject var model: AppModel
     let group: NodeGroup
@@ -43,28 +46,17 @@ struct GroupCallBanner: View {
                     .accessibilityIdentifier("groupcall.full.\(group.group_id)")
             }
         } else {
-            HStack(spacing: 10) {
-                Button {
-                    Task { await model.startGroupCall(group: group, media: .voice) }
-                } label: {
-                    Label("Group voice", systemImage: "phone")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(model.callPhase.isActive)
-                .accessibilityIdentifier("groupcall.startVoice.\(group.group_id)")
-                Button {
-                    Task { await model.startGroupCall(group: group, media: .video) }
-                } label: {
-                    Label("Group video", systemImage: "video")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(model.callPhase.isActive)
-                .accessibilityIdentifier("groupcall.startVideo.\(group.group_id)")
+            Button {
+                Task { await model.joinOrStartGroupCall(group: group) }
+            } label: {
+                Label("Join", systemImage: "phone.fill")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.glassProminent)
+            .disabled(model.callPhase.isActive)
             .padding(.horizontal)
             .padding(.top, 8)
+            .accessibilityIdentifier("groupcall.join.\(group.group_id)")
             if let last = model.groupCallRostersByGroup[group.group_id]?.last,
                !last.isLive {
                 // The room keeps the last call's summary.

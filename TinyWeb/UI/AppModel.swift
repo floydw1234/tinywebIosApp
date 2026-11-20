@@ -3754,6 +3754,19 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// The lobby door: one Join for the user. If a call is
+    /// already standing in the group, join it; if the room
+    /// is empty, this starts the call. Whether a call is
+    /// being created is an implementation detail the room
+    /// never shows (William, Nov 20, 2026).
+    public func joinOrStartGroupCall(group: NodeGroup) async {
+        if liveGroupCall(for: group.group_id) != nil {
+            await joinGroupCall(group: group)
+        } else {
+            await startGroupCall(group: group, media: .voice)
+        }
+    }
+
     /// Starts a group call in `group`: posts the signed start
     /// note with a fresh group call id, then waits in the call
     /// for others to join. Never rings anyone.
