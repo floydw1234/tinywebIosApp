@@ -28,6 +28,7 @@ struct SettingsView: View {
                     VStack(spacing: 16) {
                         ErrorBanner(model: model)
                         yourFamiliesCard
+                        boxSyncCard
                         LocationSharingSection(model: model)
                         if model.isPending {
                             PendingCard(model: model)
@@ -39,10 +40,16 @@ struct SettingsView: View {
                     }
                     .padding()
                 }
-                .refreshable { await model.loadUsers() }
+                .refreshable {
+                    await model.loadUsers()
+                    await model.loadSyncStatus()
+                }
             }
             .navigationTitle("Settings")
-            .task { if model.users.isEmpty { await model.loadUsers() } }
+            .task {
+                if model.users.isEmpty { await model.loadUsers() }
+                await model.loadSyncStatus()
+            }
             .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(
                     title: "Scan a code",
@@ -85,6 +92,49 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var boxSyncCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Box sync").font(.title3).bold()
+                if let message = model.syncStatusError {
+                    Text(message)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else if let status = model.syncStatus {
+                    Text(BoxSyncFormatting.ownBoxLine(
+                        records: status.own_records, blobs: status.own_blobs))
+                        .font(.subheadline)
+                    if status.peers.isEmpty {
+                        Text("No other boxes yet.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(status.peers.indices, id: \.self) { index in
+                            peerBlock(status.peers[index])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func peerBlock(_ peer: SyncPeerStatus) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(peer.hostname).font(.subheadline).bold()
+                Spacer()
+                Text(BoxSyncFormatting.trustedLabel(peer.trusted))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let unix = peer.last_round_unix {
+                Text(BoxSyncFormatting.lastSyncLine(unix: unix, formatTime: AppModel.formatTime))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(BoxSyncFormatting.peerStateLine(peer))
+                .font(.subheadline)
+        }
+        .padding(.top, 4)
     }
 
     private var joinOrSetUpCard: some View {

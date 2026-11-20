@@ -165,9 +165,13 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var joinApprovalErrors: [String: String] = [:]
     private var presenceCancellables: Set<AnyCancellable> = []
 
-    // Family configuration
+      // Family configuration
     @Published public private(set) var familyConfig: FamilyConfig = .unrestricted
     @Published public private(set) var configWarning: String?
+
+    // Box sync (Utility Room)
+    @Published public private(set) var syncStatus: SyncStatus?
+    @Published public private(set) var syncStatusError: String?
 
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
@@ -1564,6 +1568,19 @@ public final class AppModel: ObservableObject {
     public func loadUsers() async {
         guard let client = signedClient else { return }
         do { users = try await client.getUsers() } catch { surface(error) }
+    }
+
+    /// Loads box sync status for the Utility Room. Failures are
+    /// surfaced on the card only — they do not use the global banner.
+    public func loadSyncStatus() async {
+        guard let client = signedClient else { return }
+        do {
+            syncStatus = try await client.getSyncStatus()
+            syncStatusError = nil
+        } catch {
+            syncStatus = nil
+            syncStatusError = "Couldn't reach the box to check sync."
+        }
     }
 
     public func loadConversations() async {
