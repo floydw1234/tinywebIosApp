@@ -3191,6 +3191,11 @@ public final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refreshGames()
+                // The voice lobby lives on group call notes:
+                // keep them fresh while in the game room so
+                // the banner shows a call the moment another
+                // phone starts or joins it.
+                await self.refreshGroupCallNotes()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
@@ -3250,6 +3255,21 @@ public final class AppModel: ObservableObject {
     }
 
     private func setOut(gameKind: String, opponent: NodeUser) async {
+        // One live match per kind against the same player:
+        // if one is already on the table, go back to it
+        // instead of setting out a second one.
+        await refreshGames()
+        if let me = myPubkeyHex,
+           let existing = games.first(where: {
+               !$0.finished && $0.gameKind == gameKind && $0.players.count == 2
+                   && Set($0.players.map { $0.lowercased() })
+                       == Set([me.lowercased(), opponent.pubkey.lowercased()])
+           }) {
+            openGameIdHex = existing.gameIdHex
+            housePath = [.gameRoom, .gameMatch(existing.gameIdHex)]
+            startGamePolling()
+            return
+        }
         guard let client = signedClient else { return }
         do {
             let identity = try enrollmentManager.identity()

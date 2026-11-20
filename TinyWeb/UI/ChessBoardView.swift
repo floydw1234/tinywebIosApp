@@ -1,15 +1,19 @@
 import SwiftUI
 
-/// The chess glyph for a piece code (filled glyphs; the
-/// color carries the side).
+/// The chess glyph for a piece code: outline glyphs for
+/// White, filled glyphs for Black. (The filled pawn glyph
+/// has an emoji presentation that ignores the text color,
+/// so tinting one glyph set for both sides left White's
+/// pawns black.)
 func chessGlyph(_ piece: Int) -> String {
+    let white = Chess.seatOf(piece) == 0
     switch Chess.kindOf(piece) {
-    case Chess.pawn: return "♟"
-    case Chess.knight: return "♞"
-    case Chess.bishop: return "♝"
-    case Chess.rook: return "♜"
-    case Chess.queen: return "♛"
-    case Chess.king: return "♚"
+    case Chess.pawn: return white ? "♙" : "♟"
+    case Chess.knight: return white ? "♘" : "♞"
+    case Chess.bishop: return white ? "♗" : "♝"
+    case Chess.rook: return white ? "♖" : "♜"
+    case Chess.queen: return white ? "♕" : "♛"
+    case Chess.king: return white ? "♔" : "♚"
     default: return ""
     }
 }
@@ -119,7 +123,7 @@ struct ChessBoardView: View {
 
     private func cell(state: ChessState, displayRow: Int, displayCol: Int) -> some View {
         let flip = mySeat == 1
-        let row = flip ? 7 - displayRow : displayRow
+        let row = flip ? displayRow : 7 - displayRow
         let col = flip ? 7 - displayCol : displayCol
         let sq = Chess.squareAt(file: col, rank: row)
         let piece = state.board[sq]
