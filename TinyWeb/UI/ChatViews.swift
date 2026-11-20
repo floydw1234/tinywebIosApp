@@ -218,7 +218,18 @@ struct DirectThreadView: View {
             }
         }
         .refreshable { await model.loadDirectThread(partnerHex: partnerHex) }
-        .task { await model.loadDirectThread(partnerHex: partnerHex) }
+        .task {
+            // Chat auto-refresh (William, Nov 20, 2026):
+            // while the thread is on screen, reload every
+            // five seconds so new messages just appear -
+            // no leaving and coming back.
+            await model.loadDirectThread(partnerHex: partnerHex)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { break }
+                await model.loadDirectThread(partnerHex: partnerHex)
+            }
+        }
     }
 }
 
@@ -559,7 +570,15 @@ struct GroupThreadView: View {
             }
         }
         .refreshable { await model.loadGroupThread(group: group) }
-        .task { await model.loadGroupThread(group: group) }
+        .task {
+            // Same auto-refresh as the direct thread.
+            await model.loadGroupThread(group: group)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { break }
+                await model.loadGroupThread(group: group)
+            }
+        }
     }
 }
 
