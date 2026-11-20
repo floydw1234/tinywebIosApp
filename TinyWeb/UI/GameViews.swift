@@ -341,13 +341,10 @@ struct GameRoomView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                Button {
-                    pickingFor = "charades"
-                } label: {
-                    Label("Set out charades", systemImage: "theatermasks")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
+                // Charades is off the list while the lobby
+                // is voice-only (William, Nov 20, 2026) —
+                // it needs a camera. The game itself stays
+                // in the code for if video returns.
             }
         }
     }

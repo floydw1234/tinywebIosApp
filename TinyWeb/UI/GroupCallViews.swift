@@ -118,10 +118,11 @@ struct GroupCallControlItem: Identifiable, Equatable {
 }
 
 /// The group-call control bar's contents: mute always,
-/// camera and flip on video calls, Leave last and
-/// destructive. The starter's End-for-everyone is a
-/// separate action above the bar, not a second red
-/// button inside it.
+/// Leave last and destructive. Group calls are voice-only
+/// (William, Nov 20, 2026) — no camera or flip items,
+/// whatever the call's media says. The starter's
+/// End-for-everyone is a separate action above the bar,
+/// not a second red button inside it.
 enum GroupCallControls {
     static func items(
         isMuted: Bool, isCameraOn: Bool, media: CallMedia
@@ -133,18 +134,6 @@ enum GroupCallControls {
                 isDestructive: false
             ),
         ]
-        if media == .video {
-            items.append(GroupCallControlItem(
-                kind: .camera, title: "Camera",
-                systemImage: isCameraOn ? "video.fill" : "video.slash.fill",
-                isDestructive: false
-            ))
-            items.append(GroupCallControlItem(
-                kind: .flip, title: "Flip",
-                systemImage: "camera.rotate.fill",
-                isDestructive: false
-            ))
-        }
         items.append(GroupCallControlItem(
             kind: .leave, title: "Leave",
             systemImage: "phone.down.fill",
