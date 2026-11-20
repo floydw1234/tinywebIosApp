@@ -83,6 +83,7 @@ struct DirectThreadView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
     @State private var draft = ""
+    @State private var atBottom = true
     @State private var replyState = ComposerReplyState()
     @State private var revealTimestamps = false
     @State private var focusedMessageId: String?
@@ -152,6 +153,20 @@ struct DirectThreadView: View {
                             }
                             .scrollDisabled(focusedMessageId != nil)
                             .defaultScrollAnchor(.bottom)
+                            .onScrollGeometryChange(for: Bool.self) { geometry in
+                                geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 60
+                            } action: { _, nowAtBottom in
+                                atBottom = nowAtBottom
+                            }
+                            .onChange(of: model.directThread.count) { _, _ in
+                                // Follow the newest message
+                                // (William, Nov 20, 2026): pinned
+                                // to the bottom, new arrivals keep
+                                // you there; your own sends always
+                                // land in view.
+                                guard let last = model.directThread.last, atBottom || last.isMine else { return }
+                                withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                            }
                         }
                         if let focusedId = focusedMessageId,
                            let item = model.directThread.first(where: { $0.id == focusedId }),
@@ -424,6 +439,7 @@ struct GroupThreadView: View {
     @ObservedObject var model: AppModel
     let group: NodeGroup
     @State private var draft = ""
+    @State private var atBottom = true
     @State private var replyState = ComposerReplyState()
     @State private var revealTimestamps = false
     @State private var focusedMessageId: String?
@@ -518,6 +534,20 @@ struct GroupThreadView: View {
                             }
                             .scrollDisabled(focusedMessageId != nil)
                             .defaultScrollAnchor(.bottom)
+                            .onScrollGeometryChange(for: Bool.self) { geometry in
+                                geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 60
+                            } action: { _, nowAtBottom in
+                                atBottom = nowAtBottom
+                            }
+                            .onChange(of: model.groupThread.count) { _, _ in
+                                // Follow the newest message
+                                // (William, Nov 20, 2026): pinned
+                                // to the bottom, new arrivals keep
+                                // you there; your own sends always
+                                // land in view.
+                                guard let last = model.groupThread.last, atBottom || last.isMine else { return }
+                                withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                            }
                         }
                         if let focusedId = focusedMessageId,
                            let item = model.groupThread.first(where: { $0.id == focusedId }),
