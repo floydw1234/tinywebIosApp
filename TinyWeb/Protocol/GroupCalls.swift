@@ -40,7 +40,7 @@ public struct GroupCallNote: Equatable {
     /// Call media; only meaningful on `start`.
     public var media: CallMedia
 
-    public init(kind: Kind, groupCallId: String, media: CallMedia = .video) {
+    public init(kind: Kind, groupCallId: String, media: CallMedia = .voice) {
         self.kind = kind
         self.groupCallId = groupCallId.lowercased()
         self.media = media
@@ -129,9 +129,8 @@ extension GroupCallNote.Kind {
 /// carried in the clear — the design the server and the
 /// Android app already speak, so an iPhone and a Pixel
 /// fold the same notes into the same roster. The record
-/// has no media field: a group call is video-capable and
-/// each person's camera state decides what they send
-/// (the Android model).
+/// has no media field: folded rosters default to
+/// voice-only group calls.
 public struct GroupCallNoteRecord: Equatable {
     public var groupId: Data // 16 bytes
     public var groupCallId: Data // 16 bytes
@@ -424,9 +423,8 @@ public enum GroupCallRosters {
     /// only this group's records, checks each signature,
     /// sorts them into the shared replay order, and runs
     /// the same fold as the text era. Records carry no
-    /// media, so a folded roster is video-capable (.video)
-    /// and each person's camera state decides what they
-    /// send — the Android model.
+    /// media, so a folded roster defaults to voice-only
+    /// (.voice).
     public static func fold(
         records: [GroupCallNoteRecord], groupId: String
     ) -> [GroupCallRoster] {
@@ -441,7 +439,7 @@ public enum GroupCallRosters {
                 return (
                     note: GroupCallNote(
                         kind: kind, groupCallId: record.groupCallId.twHex,
-                        media: .video),
+                        media: .voice),
                     senderHex: record.actorMemberPubkey.twHex,
                     timestamp: record.createdAt
                 )

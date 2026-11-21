@@ -359,7 +359,7 @@ final class GroupCallRecordTests: XCTestCase {
         XCTAssertEqual(
             live.first?.participants,
             [alice.member.publicKey.twHex, bob.member.publicKey.twHex])
-        XCTAssertEqual(live.first?.media, .video)
+        XCTAssertEqual(live.first?.media, .voice)
         XCTAssertEqual(live.first?.isLive, true)
 
         let left = try makeRecord(bob, groupId: groupId, callId: callId, kind: .leave, at: 120)

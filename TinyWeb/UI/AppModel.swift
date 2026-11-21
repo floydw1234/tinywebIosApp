@@ -309,7 +309,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var groupCallMesh: GroupCallMesh?
     /// The group my current group call belongs to.
     @Published public private(set) var groupCallGroupId: String?
-    @Published public private(set) var groupCallMedia: CallMedia = .video
+    @Published public private(set) var groupCallMedia: CallMedia = .voice
     /// Remote video tracks by peer member hex, for the tile grid.
     @Published public private(set) var groupCallRemoteTracks: [String: RTCVideoTrack] = [:]
     private var groupCallEngines: [String: CallEngine] = [:]
@@ -3811,7 +3811,7 @@ public final class AppModel: ObservableObject {
         groupCallMedia = media
         groupCallStartedAt = Date()
         isMuted = false
-        isCameraOn = true
+        isCameraOn = media == .video
         groupCallMinimized = false
         groupCallMesh = GroupCallMesh(groupCallId: groupCallId, myHex: me)
         // One CallKit call for the whole mesh, so CallKit
@@ -3848,7 +3848,7 @@ public final class AppModel: ObservableObject {
         groupCallMedia = roster.media
         groupCallStartedAt = Date()
         isMuted = false
-        isCameraOn = true
+        isCameraOn = roster.media == .video
         var mesh = GroupCallMesh(groupCallId: roster.groupCallId, myHex: me)
         let added = mesh.syncRoster(roster)
         groupCallMinimized = false
