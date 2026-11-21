@@ -115,6 +115,54 @@ public final class HouseBadgeStore {
     }
 }
 
+/// Local dismiss for the house intercom banner, per family.
+public final class AnnouncementDismissStore {
+    public let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    private func key(familyId: String) -> String {
+        "house.announcement.dismissed.v1.\(familyId)"
+    }
+
+    public func dismissedAnnouncementId(familyId: String) -> String? {
+        defaults.string(forKey: key(familyId: familyId))
+    }
+
+    public func dismiss(familyId: String, announcementId: String) {
+        defaults.set(announcementId, forKey: key(familyId: familyId))
+    }
+
+    public func clearDismissed(familyId: String) {
+        defaults.removeObject(forKey: key(familyId: familyId))
+    }
+}
+
+/// Household parent checks from `GET /household/devices`.
+/// Parents are members with no recorded parents — the same rule
+/// the node uses for TV remote takeover and announcement publish.
+public enum HouseholdMembers {
+    public static func isParent(memberHex: String, in members: [HouseholdMember]) -> Bool {
+        guard let row = members.first(where: { $0.member == memberHex }) else { return false }
+        return row.parents.isEmpty
+    }
+}
+
+/// Which announcement to show on the house home screen: the newest
+/// item unless that exact id was dismissed on this phone.
+public enum HouseAnnouncements {
+    public static func bannerCandidate(
+        announcements: [NodeAnnouncement],
+        dismissedId: String?
+    ) -> NodeAnnouncement? {
+        guard let newest = announcements.first else { return nil }
+        if dismissedId == newest.announcement_id { return nil }
+        return newest
+    }
+}
+
 /// Pure badge counting: how many things are newer than the last
 /// time the user entered the room.
 public enum HouseBadges {

@@ -313,6 +313,43 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWANN (house announcements, content type 179)
+
+    /// SHA256("TWANN\0" || announcement_id (16 raw) ||
+    /// lp(text utf8) || u64le(created_at) ||
+    /// actor_member_pubkey || actor_device_pubkey),
+    /// where lp is a u32le length prefix + bytes. Signature
+    /// excluded; signed with the actor DEVICE key.
+    public static func announcementDigest(record: HouseAnnouncementRecord) -> Data {
+        announcementDigest(
+            announcementId: record.announcementId,
+            text: record.text,
+            createdAt: record.createdAt,
+            actorMemberPubkey: record.actorMemberPubkey,
+            actorDevicePubkey: record.actorDevicePubkey
+        )
+    }
+
+    public static func announcementDigest(
+        announcementId: Data,
+        text: String,
+        createdAt: UInt64,
+        actorMemberPubkey: Data,
+        actorDevicePubkey: Data
+    ) -> Data {
+        var parts: [Data] = [Data("TWANN\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(announcementId)
+        lp(Data(text.utf8))
+        parts.append(u64le(createdAt))
+        parts.append(actorMemberPubkey)
+        parts.append(actorDevicePubkey)
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWGCALL (group-call notes, content type 173)
 
     /// SHA256("TWGCALL\0" || group_id || group_call_id ||
