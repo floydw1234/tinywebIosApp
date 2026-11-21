@@ -151,7 +151,7 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(record.memberSeed, seeded.member.seed)
         XCTAssertEqual(record.deviceSeed, seeded.device.seed)
         XCTAssertEqual(record.nodeURLString, "https://node-a.test/api")
-        XCTAssertEqual(record.label, "William · https://node-a.test/api")
+        XCTAssertEqual(record.label, "https://node-a.test/api · William")
         // The legacy accounts themselves are untouched.
         let legacyMetaAfter = try legacyStore.loadMeta()
         XCTAssertEqual(legacyMetaAfter, seeded.meta)
@@ -274,6 +274,49 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(model.signedClient?.identity?.memberPubkeyHex, metaA.memberPubkey)
         let usersBackOnA = model.users.map(\.username)
         XCTAssertEqual(usersBackOnA, ["Ay Person"])
+    }
+
+    // MARK: Store add / switch / remove
+
+    func testFamilyStoreAddSwitchAndRemove() throws {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let meta = EnrollmentMeta(
+            displayName: "One", deviceLabel: "Phone",
+            memberPubkey: member.publicKey.twHex,
+            devicePubkey: device.publicKey.twHex, phase: .enrolled)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed)
+        _ = try families.addFamily(recordA)
+        XCTAssertEqual(families.activeFamilyId, recordA.id)
+        XCTAssertEqual(families.families.count, 1)
+
+        let memberB = try SodiumKit.generateSignKeyPair()
+        let deviceB = try SodiumKit.generateSignKeyPair()
+        let metaB = EnrollmentMeta(
+            displayName: "Two", deviceLabel: "Phone",
+            memberPubkey: memberB.publicKey.twHex,
+            devicePubkey: deviceB.publicKey.twHex, phase: .enrolled)
+        let recordB = FamilyRecord(
+            nodeURLString: "https://node-b.test/api", meta: metaB,
+            memberSeed: memberB.seed, deviceSeed: deviceB.seed)
+        _ = try families.addFamily(recordB, makeActive: false)
+        XCTAssertEqual(families.activeFamilyId, recordA.id)
+
+        try families.setActive(id: recordB.id)
+        XCTAssertEqual(families.activeFamilyId, recordB.id)
+        XCTAssertEqual(families.activeRecord?.nodeURLString, "https://node-b.test/api")
+
+        try families.removeFamily(id: recordB.id)
+        XCTAssertEqual(families.families.count, 1)
+        XCTAssertEqual(families.activeFamilyId, recordA.id)
+        XCTAssertNil(families.record(id: recordB.id))
+
+        try families.removeFamily(id: recordA.id)
+        XCTAssertTrue(families.families.isEmpty)
+        XCTAssertNil(families.activeFamilyId)
     }
 
     // MARK: Gate only at zero families

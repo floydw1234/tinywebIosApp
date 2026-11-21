@@ -69,8 +69,9 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(family.meta.displayName)
                                 Text(family.nodeURLString)
+                                    .font(.subheadline)
+                                Text(family.meta.displayName)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -140,13 +141,13 @@ struct SettingsView: View {
     private var joinOrSetUpCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Set up a family").font(.title3).bold()
-                Text("Scan the code inside a family box to set up a new family.")
+                Text("Join or set up").font(.title3).bold()
+                Text("Scan a setup code from a family box, or a parent invite, to add another family.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button {
                     showEntryScanner = true
                 } label: {
-                    Label("Scan a code to set up", systemImage: "qrcode.viewfinder")
+                    Label("Scan a code", systemImage: "qrcode.viewfinder")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
