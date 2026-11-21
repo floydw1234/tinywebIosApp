@@ -33,6 +33,8 @@ public enum TinyWebContentType {
     public static let gameRecord: UInt32 = 174
     public static let gameChat: UInt32 = 175
     public static let photoComment: UInt32 = 176
+    public static let lobbyPresence: UInt32 = 177
+    public static let lobbySignal: UInt32 = 178
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1213,6 +1215,35 @@ public extension TinyWebClient {
             query: "game=\(gameIdHex)&since=\(since)", signed: true
         ))
         return reply.lines
+    }
+
+    // Game-room voice lobby (content types 177/178)
+
+    /// GET /lobby/presence?room= (signed, device auth).
+    func getLobbyPresence(room: String = GameRoomLobby.roomName) async throws -> [NodeLobbyOccupant] {
+        struct Reply: Decodable { var room: String?; var occupants: [NodeLobbyOccupant]; var count: Int? }
+        func encode(_ value: String) -> String {
+            value.addingPercentEncoding(
+                withAllowedCharacters: CharacterSet(
+                    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+                )
+            ) ?? value
+        }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/lobby/presence",
+            query: "room=\(encode(room))", signed: true
+        ))
+        return reply.occupants
+    }
+
+    /// GET /lobby/signals (signed, device auth). Pending signals
+    /// addressed to this device, oldest first.
+    func getLobbySignals() async throws -> [NodeLobbySignal] {
+        struct Reply: Decodable { var signals: [NodeLobbySignal]; var count: Int? }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/lobby/signals", signed: true
+        ))
+        return reply.signals
     }
 
     // Photo wall (blobs + comments, content type 176)
