@@ -35,6 +35,7 @@ public enum TinyWebContentType {
     public static let photoComment: UInt32 = 176
     public static let lobbyPresence: UInt32 = 177
     public static let lobbySignal: UInt32 = 178
+    public static let announcement: UInt32 = 179
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1139,6 +1140,20 @@ public extension TinyWebClient {
             method: "POST", nodePath: "/content/submit",
             body: protobufBody(envelopeBytes), contentType: "application/x-protobuf", signed: true
         ))
+    }
+
+    // House intercom (content type 179)
+
+    /// GET /announcements (signed). Newest first, capped by the node.
+    func getAnnouncements() async throws -> [NodeAnnouncement] {
+        struct Reply: Decodable {
+            var announcements: [NodeAnnouncement]
+            var count: Int?
+        }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/announcements", signed: true
+        ))
+        return reply.announcements
     }
 
     /// GET /content/recent?for=&content_type=&limit= (signed).

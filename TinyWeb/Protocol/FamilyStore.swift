@@ -35,8 +35,8 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
             ?? URL(string: TinyWebClientConfiguration.defaultBaseURLString)!
     }
 
-    /// List label: your display name in this family + its box.
-    public var label: String { "\(meta.displayName) · \(nodeURLString)" }
+    /// List label: this family's box + your display name in it.
+    public var label: String { "\(nodeURLString) · \(meta.displayName)" }
 
     public var isEnrolled: Bool { meta.phase == .enrolled }
     public var isPending: Bool { meta.phase == .pending }

@@ -7,6 +7,7 @@ import SwiftUI
 /// new since the user last entered that room.
 struct HouseView: View {
     @ObservedObject var model: AppModel
+    @State private var showIntercom = false
 
     var body: some View {
         NavigationStack(path: $model.housePath) {
@@ -15,6 +16,13 @@ struct HouseView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         ErrorBanner(model: model)
+                        if let banner = model.houseAnnouncementBanner {
+                            AnnouncementBanner(
+                                announcement: banner,
+                                authorName: model.userName(forPubkeyHex: banner.member_pubkey),
+                                onDismiss: { model.dismissHouseAnnouncement(banner) }
+                            )
+                        }
                         bedroomsSection
                         livingRoomCard
                         kitchenCard
@@ -26,6 +34,21 @@ struct HouseView: View {
                 .refreshable { await model.refreshAll() }
             }
             .navigationTitle("House")
+            .toolbar {
+                if model.iAmHouseholdParent {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            model.intercomNotice = nil
+                            showIntercom = true
+                        } label: {
+                            Label("Intercom", systemImage: "megaphone.fill")
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showIntercom) {
+                IntercomSheet(model: model)
+            }
             .task {
                 if model.users.isEmpty { await model.refreshAll() }
                 model.refreshHouseBadges()
@@ -176,6 +199,69 @@ struct HouseView: View {
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
             RoomBadge(count: model.badge(for: room))
+        }
+    }
+}
+
+/// House intercom banner: the newest announcement until dismissed.
+struct AnnouncementBanner: View {
+    let announcement: NodeAnnouncement
+    let authorName: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "megaphone.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(authorName).font(.caption).bold()
+                Text(announcement.text).font(.subheadline)
+            }
+            Spacer(minLength: 0)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss announcement")
+        }
+        .padding(12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// Parent-only composer for a house-wide announcement.
+struct IntercomSheet: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Everyone in the house will see this at the top of Home.") {
+                    TextField("Announcement", text: $draft, axis: .vertical)
+                        .lineLimit(2...6)
+                }
+                if let notice = model.intercomNotice {
+                    Text(notice).font(.footnote).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Intercom")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Announce") {
+                        let text = draft
+                        Task {
+                            await model.postAnnouncement(text: text)
+                            if model.intercomNotice == nil { dismiss() }
+                        }
+                    }
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
     }
 }
