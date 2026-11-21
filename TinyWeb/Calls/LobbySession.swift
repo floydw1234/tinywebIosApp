@@ -1,0 +1,233 @@
+import Foundation
+import os
+
+/// The game-room voice lobby: presence on 177, signaling on
+/// 178, audio mesh via `LobbyAudioEngine`. Never touches
+/// CallKit, call signals, missed-call notes, or wake pushes.
+@MainActor
+public final class LobbySession {
+    public static let log = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Lobby")
+
+    public private(set) var isJoined = false
+    public private(set) var isMuted = false
+
+    private let clientProvider: () -> TinyWebClient?
+    private let identityProvider: () -> TinyWebIdentity?
+    private var iceServerResolver: () async -> [IceServerConfig]
+    private var onError: (String) -> Void
+
+    private var engines: [String: LobbyAudioEngine] = [:]
+    private var queuedCandidates: [String: [String]] = [:]
+    private var processedSignalKeys: Set<String> = []
+    private var heartbeatTask: Task<Void, Never>?
+    private var myDeviceHex = ""
+    private var myMemberHex = ""
+
+    public init(
+        client: @escaping () -> TinyWebClient?,
+        identity: @escaping () -> TinyWebIdentity?,
+        iceServers: @escaping () async -> [IceServerConfig],
+        onError: @escaping (String) -> Void
+    ) {
+        clientProvider = client
+        identityProvider = identity
+        self.iceServerResolver = iceServers
+        self.onError = onError
+    }
+
+    public func join() async throws {
+        guard !isJoined else { return }
+        guard let client = clientProvider(), let identity = identityProvider() else {
+            throw LobbySessionError.notReady
+        }
+        myDeviceHex = identity.devicePubkeyHex
+        myMemberHex = identity.memberPubkeyHex
+        let envelope = try LobbyRecords.buildPresenceEnvelope(action: "join", identity: identity)
+        try await client.submitContent(envelope)
+        isJoined = true
+        isMuted = false
+        startHeartbeatLoop()
+        Self.log.info("Joined game-room lobby")
+    }
+
+    public func leave() async {
+        guard isJoined else { return }
+        isJoined = false
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        tearDownEngines()
+        if let client = clientProvider(),
+           let identity = identityProvider(),
+           let envelope = try? LobbyRecords.buildPresenceEnvelope(action: "leave", identity: identity) {
+            do {
+                try await client.submitContent(envelope)
+            } catch {
+                Self.log.error("Lobby leave record failed: \(error.localizedDescription, privacy: .public)")
+                onError(FriendlyError.message(for: error))
+            }
+        }
+        processedSignalKeys = []
+        Self.log.info("Left game-room lobby")
+    }
+
+    public func setMuted(_ muted: Bool) {
+        isMuted = muted
+        for engine in engines.values { engine.setMuted(muted) }
+    }
+
+    public func toggleMute() {
+        setMuted(!isMuted)
+    }
+
+    /// Pull presence for the UI, and when joined, signals + mesh sync.
+    public func poll(occupants: [NodeLobbyOccupant]) async {
+        guard isJoined else { return }
+        let myHex = myDeviceHex.lowercased()
+        let peers = occupants
+            .map { $0.device_pubkey.lowercased() }
+            .filter { $0 != myHex }
+        for peer in peers where engines[peer] == nil {
+            await connectIfNeeded(peerDeviceHex: peer)
+        }
+        for deviceHex in engines.keys where !peers.contains(deviceHex) {
+            engines[deviceHex]?.close()
+            engines.removeValue(forKey: deviceHex)
+            queuedCandidates.removeValue(forKey: deviceHex)
+        }
+        await ingestSignals()
+    }
+
+    private func startHeartbeatLoop() {
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isJoined else { return }
+                await self.sendHeartbeat()
+                try? await Task.sleep(nanoseconds: GameRoomLobby.heartbeatIntervalSeconds * 1_000_000_000)
+            }
+        }
+    }
+
+    private func sendHeartbeat() async {
+        guard let client = clientProvider(),
+              let identity = identityProvider() else { return }
+        do {
+            let envelope = try LobbyRecords.buildPresenceEnvelope(action: "heartbeat", identity: identity)
+            try await client.submitContent(envelope)
+        } catch {
+            Self.log.error("Lobby heartbeat failed: \(error.localizedDescription, privacy: .public)")
+            onError("Could not keep the lobby presence fresh — check your connection.")
+        }
+    }
+
+    private func ingestSignals() async {
+        guard let client = clientProvider() else { return }
+        let signals: [NodeLobbySignal]
+        do {
+            signals = try await client.getLobbySignals()
+        } catch {
+            Self.log.error("Lobby signals fetch failed: \(error.localizedDescription, privacy: .public)")
+            onError(FriendlyError.message(for: error))
+            return
+        }
+        for signal in signals {
+            let key = signal.dedupeKey
+            guard !processedSignalKeys.contains(key) else { continue }
+            processedSignalKeys.insert(key)
+            await handle(signal)
+        }
+    }
+
+    private func handle(_ signal: NodeLobbySignal) async {
+        let peer = signal.from_device_pubkey.lowercased()
+        switch signal.kind {
+        case "offer":
+            guard !signal.data.isEmpty else { return }
+            if engines[peer] == nil {
+                await connectIfNeeded(peerDeviceHex: peer, asAnswerer: true)
+            }
+            guard let engine = engines[peer] else { return }
+            do {
+                try await engine.setRemoteOffer(signal.data)
+                let answer = try await engine.makeAnswer()
+                await sendSignal(to: peer, kind: "answer", data: answer)
+                for ice in queuedCandidates.removeValue(forKey: peer) ?? [] {
+                    await engine.addCandidate(json: ice)
+                }
+            } catch {
+                Self.log.error("Lobby answer failed: \(error.localizedDescription, privacy: .public)")
+                onError("Could not answer voice from someone in the lobby.")
+            }
+        case "answer":
+            guard !signal.data.isEmpty, let engine = engines[peer] else { return }
+            do {
+                try await engine.setRemoteAnswer(signal.data)
+                for ice in queuedCandidates.removeValue(forKey: peer) ?? [] {
+                    await engine.addCandidate(json: ice)
+                }
+            } catch {
+                Self.log.error("Lobby remote answer failed: \(error.localizedDescription, privacy: .public)")
+            }
+        case "ice":
+            guard !signal.data.isEmpty else { return }
+            if let engine = engines[peer] {
+                await engine.addCandidate(json: signal.data)
+            } else {
+                queuedCandidates[peer, default: []].append(signal.data)
+            }
+        default:
+            break
+        }
+    }
+
+    private func connectIfNeeded(peerDeviceHex: String, asAnswerer: Bool = false) async {
+        let peer = peerDeviceHex.lowercased()
+        guard engines[peer] == nil else { return }
+        let iceServers = await iceServerResolver()
+        let engine = LobbyAudioEngine()
+        engine.onLocalCandidate = { [weak self] json in
+            Task { @MainActor in
+                await self?.sendSignal(to: peer, kind: "ice", data: json)
+            }
+        }
+        engines[peer] = engine
+        engine.prepare(iceServers: iceServers)
+        engine.setMuted(isMuted)
+        guard !asAnswerer,
+              LobbyPairing.isOfferer(myDeviceHex: myDeviceHex, peerDeviceHex: peer) else { return }
+        do {
+            let offer = try await engine.makeOffer()
+            await sendSignal(to: peer, kind: "offer", data: offer)
+        } catch {
+            Self.log.error("Lobby offer failed: \(error.localizedDescription, privacy: .public)")
+            onError("Could not start voice with someone in the lobby.")
+            engines[peer]?.close()
+            engines.removeValue(forKey: peer)
+        }
+    }
+
+    private func sendSignal(to deviceHex: String, kind: String, data: String) async {
+        guard let client = clientProvider(),
+              let identity = identityProvider() else { return }
+        do {
+            let envelope = try LobbyRecords.buildSignalEnvelope(
+                toDeviceHex: deviceHex, kind: kind, data: data, identity: identity)
+            try await client.submitContent(envelope)
+        } catch {
+            Self.log.error("Lobby signal (\(kind, privacy: .public)) submit failed: \(error.localizedDescription, privacy: .public)")
+            onError("Voice signaling to the lobby failed — you may not hear everyone.")
+        }
+    }
+
+    private func tearDownEngines() {
+        for engine in engines.values { engine.close() }
+        engines = [:]
+        queuedCandidates = [:]
+    }
+}
+
+public enum LobbySessionError: Error {
+    case notReady
+    case lobbyFull
+}

@@ -319,6 +319,14 @@ public final class AppModel: ObservableObject {
     private var groupCallRestartMachines: [String: CallRestartStateMachine] = [:]
     private var groupCallStartedAt: Date?
 
+    // Game-room voice lobby (177/178 + LobbySession; not a call).
+    @Published public private(set) var gameRoomLobbyOccupants: [NodeLobbyOccupant] = []
+    @Published public private(set) var isInGameRoomLobby = false
+    @Published public private(set) var gameRoomLobbyMuted = false
+    private var gameRoomLobbySession: LobbySession!
+    private static let lobbyLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Lobby")
+
     private var pollTask: Task<Void, Never>?
     /// Group-session file of the family that was active when
     /// this model was built; other families get siblings of it.
@@ -405,6 +413,19 @@ public final class AppModel: ObservableObject {
                 self.teardownCall(reason: "CallKit reset")
             }
         }
+        gameRoomLobbySession = LobbySession(
+            client: { [weak self] in self?.signedClient },
+            identity: { [weak self] in
+                guard let self else { return nil }
+                return try? self.enrollmentManager.identity()
+            },
+            iceServers: { [weak self] in
+                await self?.relayIceServers() ?? CallIceConfiguration.servers(relay: [])
+            },
+            onError: { [weak self] message in
+                self?.errorMessage = message
+            }
+        )
         restorePersistedParentInvite()
     }
 
@@ -3324,11 +3345,7 @@ public final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refreshGames()
-                // The voice lobby lives on group call notes:
-                // keep them fresh while in the game room so
-                // the banner shows a call the moment another
-                // phone starts or joins it.
-                await self.refreshGroupCallNotes()
+                await self.refreshGameRoomLobbyPresence()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
@@ -3344,9 +3361,65 @@ public final class AppModel: ObservableObject {
     /// is up (the call keeps running).
     public func openGame(_ gameIdHex: String) {
         openGameIdHex = gameIdHex.lowercased()
-        if isInGroupCall { groupCallMinimized = true }
         startGamePolling()
         Task { await refreshGames() }
+    }
+
+    /// Who is in the game-room voice lobby right now.
+    public func refreshGameRoomLobbyPresence() async {
+        guard let client = signedClient else { return }
+        do {
+            let occupants = try await client.getLobbyPresence()
+            gameRoomLobbyOccupants = occupants
+            await gameRoomLobbySession.poll(occupants: occupants)
+        } catch {
+            Self.lobbyLog.error("Lobby presence fetch failed: \(error.localizedDescription, privacy: .public)")
+            errorMessage = FriendlyError.message(for: error)
+        }
+    }
+
+    public var isGameRoomLobbyLive: Bool { !gameRoomLobbyOccupants.isEmpty }
+
+    /// Step into the standing voice lobby — not a call.
+    public func joinGameRoomLobby() async {
+        guard callPhase == .idle, !isInGroupCall else {
+            errorMessage = "Finish your call before joining the game-room lobby."
+            return
+        }
+        if isInGameRoomLobby { return }
+        let deviceHex = (try? enrollmentManager.identity().devicePubkeyHex)?.lowercased() ?? ""
+        let alreadyListed = gameRoomLobbyOccupants.contains {
+            $0.device_pubkey.lowercased() == deviceHex
+        }
+        if gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants, !alreadyListed {
+            errorMessage = "The voice lobby is full — it holds up to \(GameRoomLobby.maxOccupants) people."
+            return
+        }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            errorMessage = "Microphone permission is needed for the voice lobby."
+            return
+        }
+        do {
+            try await gameRoomLobbySession.join()
+            isInGameRoomLobby = true
+            gameRoomLobbyMuted = false
+            await refreshGameRoomLobbyPresence()
+        } catch {
+            Self.lobbyLog.error("Lobby join failed: \(error.localizedDescription, privacy: .public)")
+            surface(error)
+        }
+    }
+
+    public func leaveGameRoomLobby() async {
+        await gameRoomLobbySession.leave()
+        isInGameRoomLobby = false
+        gameRoomLobbyMuted = false
+        await refreshGameRoomLobbyPresence()
+    }
+
+    public func toggleGameRoomLobbyMute() {
+        gameRoomLobbyMuted.toggle()
+        gameRoomLobbySession.setMuted(gameRoomLobbyMuted)
     }
 
     /// Set out a new checkers game: I sit at seat 0 (bottom,

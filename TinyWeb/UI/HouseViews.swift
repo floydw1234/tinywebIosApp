@@ -130,8 +130,7 @@ struct HouseView: View {
     }
 
     private var gameRoomSubtitle: String {
-        if let bulletin = model.houseLayout.bulletin,
-           model.liveGroupCall(for: bulletin.group_id) != nil {
+        if model.isGameRoomLobbyLive {
             return "Voice lobby is live"
         }
         let open = model.games.filter { !$0.finished }.count

@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The game room: a table with the family's games on it, a
-/// standing voice lobby (the bulletin group call, which never
-/// rings anyone), and — one push deeper — the checkers board
+/// standing voice lobby (device presence + lobby signals,
+/// never a call), and — one push deeper — the checkers board
 /// with its own table talk. Playing, typing, and talking all
 /// happen in this one room.
 struct GameRoomView: View {
@@ -30,9 +30,7 @@ struct GameRoomView: View {
         .task {
             model.startGamePolling()
             await model.refreshGames()
-            if let bulletin = model.houseLayout.bulletin {
-                await model.loadGroupThread(group: bulletin)
-            }
+            await model.refreshGameRoomLobbyPresence()
         }
     }
 
@@ -350,20 +348,7 @@ struct GameRoomView: View {
     }
 
     private var lobbySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Voice lobby").font(.title3).bold()
-            Text("The lobby is the room's standing call — join it and talk while you play. It never rings anyone.")
-                .font(.caption).foregroundStyle(.secondary)
-            if model.isInGroupCall && model.groupCallMinimized {
-                LobbyBarView(model: model)
-            }
-            if let bulletin = model.houseLayout.bulletin {
-                GroupCallBanner(model: model, group: bulletin)
-            } else {
-                Text("The lobby rides on the family bulletin — it will be ready once the living room chat exists.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
+        GameRoomVoiceLobbySection(model: model)
     }
 
 
@@ -445,8 +430,59 @@ struct GameRoomView: View {
     }
 }
 
-/// The lobby, minimized: the call keeps running while the
-/// room (or the board) holds the screen.
+/// The game-room voice lobby on the room and match screens.
+struct GameRoomVoiceLobbySection: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Voice lobby").font(.title3).bold()
+            Text("Step in and talk while you play — a standing room, not a call. It never rings anyone.")
+                .font(.caption).foregroundStyle(.secondary)
+            if !model.gameRoomLobbyOccupants.isEmpty {
+                Text(occupantLine)
+                    .font(.subheadline)
+            }
+            if model.isInGameRoomLobby {
+                LobbyBarView(model: model)
+            } else {
+                let full = model.gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants
+                HStack(spacing: 10) {
+                    Image(systemName: "person.3.fill")
+                        .foregroundStyle(model.isGameRoomLobbyLive ? .green : .secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.isGameRoomLobbyLive ? "Someone is in the lobby" : "Lobby is quiet")
+                            .font(.subheadline).bold()
+                        if full {
+                            Text("Full — \(GameRoomLobby.maxOccupants) people max")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if full {
+                        Text("Full").font(.subheadline).bold().foregroundStyle(.secondary)
+                    } else {
+                        Button("Join") { Task { await model.joinGameRoomLobby() } }
+                            .buttonStyle(.glassProminent)
+                            .disabled(model.callPhase.isActive || model.isInGroupCall)
+                            .accessibilityIdentifier("gamelobby.join")
+                    }
+                }
+                .padding(12)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+    }
+
+    private var occupantLine: String {
+        let names = model.gameRoomLobbyOccupants.map {
+            model.userName(forPubkeyHex: $0.member_pubkey)
+        }
+        return "In the lobby: \(names.joined(separator: ", "))"
+    }
+}
+
+/// While you are in the lobby, quick mute and leave — no call UI.
 struct LobbyBarView: View {
     @ObservedObject var model: AppModel
 
@@ -455,12 +491,10 @@ struct LobbyBarView: View {
             Image(systemName: "person.3.fill").foregroundStyle(.green)
             Text("In the voice lobby").font(.subheadline).bold()
             Spacer()
-            Button(model.isMuted ? "Unmute" : "Mute") { model.toggleGroupMute() }
-                .buttonStyle(.glass)
-            Button("Show") { model.groupCallMinimized = false }
+            Button(model.gameRoomLobbyMuted ? "Unmute" : "Mute") { model.toggleGameRoomLobbyMute() }
                 .buttonStyle(.glass)
             Button("Leave", role: .destructive) {
-                Task { await model.leaveGroupCall() }
+                Task { await model.leaveGameRoomLobby() }
             }
             .buttonStyle(.glass)
         }
@@ -647,15 +681,7 @@ struct GameMatchView: View {
     }
 
     private var lobbySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Voice lobby").font(.title3).bold()
-            if model.isInGroupCall && model.groupCallMinimized {
-                LobbyBarView(model: model)
-            }
-            if let bulletin = model.houseLayout.bulletin {
-                GroupCallBanner(model: model, group: bulletin)
-            }
-        }
+        GameRoomVoiceLobbySection(model: model)
     }
 }
 
