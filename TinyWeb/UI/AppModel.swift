@@ -300,6 +300,11 @@ public final class AppModel: ObservableObject {
     private static let callsLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Calls")
     private var householdDeviceCache: [String: [String]] = [:]
+    @Published public private(set) var householdMembers: [HouseholdMember] = []
+    @Published public private(set) var announcements: [NodeAnnouncement] = []
+    /// Plain failure for the intercom composer (post refused, etc.).
+    @Published public var intercomNotice: String?
+    public let announcementDismissStore: AnnouncementDismissStore
 
     // Group calls (mesh v1): rosters folded from group-session
     // notes, plus my per-pair engines while I am in a call.
@@ -331,6 +336,7 @@ public final class AppModel: ObservableObject {
         configuration: TinyWebClientConfiguration,
         familyStore: FamilyStore? = nil,
         houseBadgeStore: HouseBadgeStore = HouseBadgeStore(),
+        announcementDismissStore: AnnouncementDismissStore = AnnouncementDismissStore(),
         locationSharingStore: LocationSharingStore = LocationSharingStore(),
         parentInviteDefaults: UserDefaults = .standard,
         parentInviteNow: @escaping () -> Date = { Date() }
@@ -339,6 +345,7 @@ public final class AppModel: ObservableObject {
         self.groupSessions = groupSessions
         self.configuration = configuration
         self.houseBadgeStore = houseBadgeStore
+        self.announcementDismissStore = announcementDismissStore
         self.locationSharingStore = locationSharingStore
         self.parentInviteDefaults = parentInviteDefaults
         self.parentInviteNow = parentInviteNow
@@ -549,6 +556,23 @@ public final class AppModel: ObservableObject {
         HouseViewModel.layout(
             users: users, groups: groups, conversations: conversations,
             myPubkeyHex: myPubkeyHex)
+    }
+
+    /// True when this member is a household parent (no recorded
+    /// parents on the box). Used for intercom publish and matches
+    /// the node's parent-only rules (e.g. TV remote takeover).
+    public var iAmHouseholdParent: Bool {
+        guard let me = myPubkeyHex else { return false }
+        return HouseholdMembers.isParent(memberHex: me, in: householdMembers)
+    }
+
+    /// Newest announcement to show on the house home screen, or nil
+    /// when there is none or the user dismissed the current one.
+    public var houseAnnouncementBanner: NodeAnnouncement? {
+        guard let familyId = houseFamilyId else { return nil }
+        let dismissed = announcementDismissStore.dismissedAnnouncementId(familyId: familyId)
+        return HouseAnnouncements.bannerCandidate(
+            announcements: announcements, dismissedId: dismissed)
     }
 
     /// Every room that can carry a badge for the active family.
@@ -863,6 +887,8 @@ public final class AppModel: ObservableObject {
         selectedPartnerHex = nil; selectedGroupId = nil
         chatPath = []
         housePath = []; houseBadges = [:]; houseRecentMessages = []
+        householdMembers = []; householdDeviceCache = [:]
+        announcements = []; intercomNotice = nil
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
         tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
@@ -1544,6 +1570,8 @@ public final class AppModel: ObservableObject {
         await loadEvents()
         await loadLocations()
         await loadHouseRecentMessages()
+        await loadHouseholdMembers()
+        await loadAnnouncements()
         await refreshGames()
         refreshHouseBadges()
     }
@@ -2397,14 +2425,95 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func devices(forMemberHex memberHex: String) async -> [String] {
-        if let cached = householdDeviceCache[memberHex], !cached.isEmpty { return cached }
-        guard let client = signedClient else { return [] }
-        if let members = try? await client.getHouseholdDevices() {
+    /// Refreshes parent detection and the device cache used for TV remote pass.
+    public func loadHouseholdMembers() async {
+        guard let client = signedClient else { return }
+        do {
+            let members = try await client.getHouseholdDevices()
+            householdMembers = members
+            householdDeviceCache = [:]
             for member in members {
                 householdDeviceCache[member.member] = member.devices
                     .filter { $0.status == "active" }.map(\.device_pubkey)
             }
+        } catch {
+            // Parent gating falls back to "not a parent" until the next refresh.
+            householdMembers = []
+            householdDeviceCache = [:]
+        }
+    }
+
+    public func loadAnnouncements() async {
+        guard let client = signedClient else { return }
+        var fromEndpoint: [NodeAnnouncement] = []
+        if let listed = try? await client.getAnnouncements() {
+            fromEndpoint = listed.sorted { $0.created_at > $1.created_at }
+        }
+        var fromRecent: [NodeAnnouncement] = []
+        if let deviceHex = meta?.devicePubkey,
+           let envelopes = try? await client.getContentRecent(
+               forHex: deviceHex,
+               contentType: TinyWebContentType.announcement,
+               limit: 20
+           ) {
+            for fetched in envelopes where fetched.content_type == TinyWebContentType.announcement {
+                guard let bytes = try? TinyWebHex.decode(fetched.envelope),
+                      let record = try? Announcements.record(inEnvelopeBytes: bytes),
+                      let node = Announcements.nodeAnnouncement(from: record) else { continue }
+                fromRecent.append(node)
+            }
+        }
+        announcements = Announcements.merge(fromEndpoint, with: fromRecent)
+    }
+
+    /// Posts one house-wide announcement (parents only on the box).
+    public func postAnnouncement(text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            intercomNotice = "Write something to announce."
+            return
+        }
+        guard trimmed.count <= Announcements.maxTextLength else {
+            intercomNotice = "That announcement is too long."
+            return
+        }
+        guard iAmHouseholdParent else {
+            intercomNotice = "Only parents can use the intercom."
+            return
+        }
+        guard let client = signedClient else {
+            intercomNotice = "Not connected to the family box."
+            return
+        }
+        intercomNotice = nil
+        do {
+            let identity = try enrollmentManager.identity()
+            let announcementId = (try? SodiumKit.randomBytes(count: 16))
+                ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+            let bytes = try Announcements.buildEnvelope(
+                announcementId: announcementId, text: trimmed,
+                identity: identity, now: nextStamp()
+            )
+            try await client.submitContent(bytes)
+            if let familyId = houseFamilyId {
+                announcementDismissStore.clearDismissed(familyId: familyId)
+            }
+            await loadAnnouncements()
+        } catch {
+            intercomNotice = FriendlyError.message(for: error)
+        }
+    }
+
+    public func dismissHouseAnnouncement(_ announcement: NodeAnnouncement) {
+        guard let familyId = houseFamilyId else { return }
+        announcementDismissStore.dismiss(
+            familyId: familyId, announcementId: announcement.announcement_id)
+    }
+
+    private func devices(forMemberHex memberHex: String) async -> [String] {
+        if let cached = householdDeviceCache[memberHex], !cached.isEmpty { return cached }
+        if householdMembers.isEmpty {
+            await loadHouseholdMembers()
         }
         return householdDeviceCache[memberHex] ?? []
     }

@@ -1,0 +1,141 @@
+import CryptoKit
+import XCTest
+@testable import TinyWeb
+
+/// House intercom (type 179): TWANN digest, record round-trip,
+/// envelope contract, merge/dismiss helpers, and client fetch shape.
+final class AnnouncementTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        SodiumKit.initialize()
+    }
+
+    private func identity() throws -> TinyWebIdentity {
+        let member = try SodiumKit.signKeyPair(seed: twFill(0x81, 32))
+        let device = try SodiumKit.signKeyPair(seed: twFill(0x82, 32))
+        return TinyWebIdentity(member: member, device: device)
+    }
+
+    private func lp(_ bytes: Data) -> Data {
+        var out = Data()
+        var len = UInt32(bytes.count).littleEndian
+        out.append(Data(bytes: &len, count: 4))
+        out.append(bytes)
+        return out
+    }
+
+    private func u64(_ v: UInt64) -> Data {
+        var x = v.littleEndian
+        return Data(bytes: &x, count: 8)
+    }
+
+    func testAnnouncementDigestHandComputed() {
+        let ann = twFill(0x11, 16)
+        let member = twFill(0x31, 32)
+        let device = twFill(0x32, 32)
+        var input = Data("TWANN".utf8); input.append(0)
+        input.append(ann)
+        input.append(lp(Data("dinner is ready".utf8)))
+        input.append(u64(1_700_000_000))
+        input.append(member); input.append(device)
+        let expected = Data(SHA256.hash(data: input))
+        XCTAssertEqual(
+            Digests.announcementDigest(
+                announcementId: ann, text: "dinner is ready",
+                createdAt: 1_700_000_000,
+                actorMemberPubkey: member, actorDevicePubkey: device),
+            expected)
+    }
+
+    func testRecordRoundTripAndEnvelope() throws {
+        let id = try XCTUnwrap(try? SodiumKit.randomBytes(count: 16))
+        let identity = try identity()
+        let bytes = try Announcements.buildEnvelope(
+            announcementId: id, text: "Homework at seven.",
+            identity: identity, now: 1_700_000_100
+        )
+        let envelope = try Envelope(decoding: bytes)
+        XCTAssertEqual(envelope.header.contentType, TinyWebContentType.announcement)
+        XCTAssertEqual(envelope.header.timestamp, 1_700_000_100)
+        let record = try Announcements.record(inEnvelopeBytes: bytes)
+        XCTAssertEqual(record.announcementId, id)
+        XCTAssertEqual(record.text, "Homework at seven.")
+        XCTAssertTrue(Announcements.verify(record))
+        XCTAssertEqual(
+            try HouseAnnouncementRecord(decoding: record.encoded()), record)
+    }
+
+    func testParentDetectionFromHouseholdDevices() {
+        let parent = HouseholdMember(
+            member: "aa", username: "Mom", parents: [], devices: [])
+        let child = HouseholdMember(
+            member: "bb", username: "Kid", parents: ["aa"], devices: [])
+        let members = [parent, child]
+        XCTAssertTrue(HouseholdMembers.isParent(memberHex: "aa", in: members))
+        XCTAssertFalse(HouseholdMembers.isParent(memberHex: "bb", in: members))
+        XCTAssertFalse(HouseholdMembers.isParent(memberHex: "cc", in: members))
+    }
+
+    func testBannerDismissesOnlyMatchingNewest() {
+        let a = NodeAnnouncement(
+            announcement_id: "01", text: "old", member_pubkey: "aa", created_at: 1)
+        let b = NodeAnnouncement(
+            announcement_id: "02", text: "new", member_pubkey: "aa", created_at: 2)
+        let list = [b, a]
+        XCTAssertEqual(
+            HouseAnnouncements.bannerCandidate(announcements: list, dismissedId: nil)?.announcement_id,
+            "02")
+        XCTAssertNil(
+            HouseAnnouncements.bannerCandidate(announcements: list, dismissedId: "02"))
+        XCTAssertEqual(
+            HouseAnnouncements.bannerCandidate(announcements: list, dismissedId: "01")?.announcement_id,
+            "02")
+    }
+
+    func testDismissStorePerFamily() {
+        let suite = "announce-dismiss-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AnnouncementDismissStore(defaults: defaults)
+        store.dismiss(familyId: "fam-a", announcementId: "deadbeef")
+        XCTAssertEqual(store.dismissedAnnouncementId(familyId: "fam-a"), "deadbeef")
+        XCTAssertNil(store.dismissedAnnouncementId(familyId: "fam-b"))
+        store.clearDismissed(familyId: "fam-a")
+        XCTAssertNil(store.dismissedAnnouncementId(familyId: "fam-a"))
+    }
+
+    private func stubClient(handler: @escaping (URLRequest) -> (Int, Data)) -> TinyWebClient {
+        TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node.test/api")!, apiKey: "k"),
+            transport: { request in
+                let (status, body) = handler(request)
+                return (
+                    body,
+                    HTTPURLResponse(
+                        url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"])!
+                )
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) }
+        )
+    }
+
+    func testGetAnnouncementsClientShape() async throws {
+        let identity = try identity()
+        var path = ""
+        let client = stubClient { req in
+            path = req.url?.path ?? ""
+            if path.hasSuffix("/announcements") {
+                return (200, Data(
+                    #"{"announcements":[{"announcement_id":"0102030405060708090a0b0c0d0e0f10","text":"hi","member_pubkey":"aa","created_at":99}],"count":1}"#.utf8))
+            }
+            return (404, Data(#"{"error":"no"}"#.utf8))
+        }.withIdentity(identity)
+        let list = try await client.getAnnouncements()
+        XCTAssertEqual(list.count, 1)
+        XCTAssertEqual(list[0].text, "hi")
+        XCTAssertTrue(path.hasSuffix("/announcements"))
+    }
+}
