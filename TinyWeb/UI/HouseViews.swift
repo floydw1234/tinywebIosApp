@@ -51,6 +51,8 @@ struct HouseView: View {
                     FamilyMapView(model: model, centeredOnHex: centeredOn)
                 case .watch:
                     WatchView(model: model)
+                case .photo(let blobId):
+                    PhotoDetailView(model: model, photoBlobIdHex: blobId)
                 case .group(let groupId):
                     if let group = model.groups.first(where: { $0.group_id == groupId }) {
                         GroupThreadView(model: model, group: group)
@@ -198,9 +200,8 @@ struct RoomBadge: View {
 }
 
 /// Living room: the TV (Watch), the family bulletin
-/// (all-family group chat), a photo wall strip (photos are
-/// not built yet — honest empty state), and the other groups
-/// as a simple list.
+/// (all-family group chat), the photo wall strip, and the
+/// other groups as a simple list.
 struct LivingRoomView: View {
     @ObservedObject var model: AppModel
 
@@ -223,6 +224,7 @@ struct LivingRoomView: View {
         }
         .background(AppBackground())
         .navigationTitle("Living Room")
+        .task { await model.refreshPhotoWall() }
         .onAppear { model.enterHouseRoom(.livingRoom) }
     }
 
@@ -248,11 +250,21 @@ struct LivingRoomView: View {
     }
 
     private var photoWallStrip: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Label("Photo Wall", systemImage: "photo.on.rectangle.angled")
                 .font(.subheadline).bold()
-            Text("Photos will hang here soon")
-                .font(.subheadline).foregroundStyle(.secondary)
+            if model.wallPhotos.isEmpty {
+                Text("No photos on the wall yet.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(model.wallPhotos) { photo in
+                            PhotoWallThumb(model: model, photo: photo)
+                        }
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)

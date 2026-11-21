@@ -865,6 +865,7 @@ public final class AppModel: ObservableObject {
         housePath = []; houseBadges = [:]; houseRecentMessages = []
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
+        wallPhotos = []; photoComments = []; wallPhotoImageCache = [:]
         tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
         cancelTVStandbyAutoOff()
         locationPublisher.stop()
@@ -1514,6 +1515,7 @@ public final class AppModel: ObservableObject {
         housePath = []; houseBadges = [:]; houseRecentMessages = []
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
+        wallPhotos = []; photoComments = []; wallPhotoImageCache = [:]
         tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
         cancelTVStandbyAutoOff()
         locationPublisher.stop()
@@ -1545,6 +1547,7 @@ public final class AppModel: ObservableObject {
         await loadLocations()
         await loadHouseRecentMessages()
         await refreshGames()
+        await refreshPhotoWall()
         refreshHouseBadges()
     }
 
@@ -3125,6 +3128,119 @@ public final class AppModel: ObservableObject {
         }
     }
 
+
+    // MARK: Photo wall
+
+    @Published public private(set) var wallPhotos: [NodeWallPhoto] = []
+    @Published public private(set) var photoComments: [NodePhotoComment] = []
+    @Published public private(set) var photoCommentError: String?
+    private var openPhotoBlobIdHex: String = ""
+    private var wallPhotoImageCache: [String: Data] = [:]
+
+    /// Loads the wall listing; failures stay quiet so an empty
+    /// strip still renders honestly.
+    public func refreshPhotoWall() async {
+        guard let client = signedClient else { return }
+        do {
+            wallPhotos = try await client.getPhotoWall()
+            wallPhotos.sort { $0.created_at > $1.created_at }
+        } catch {
+            wallPhotos = []
+        }
+    }
+
+    public func setOpenPhotoBlobId(_ blobIdHex: String) {
+        let normalized = blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        openPhotoBlobIdHex = normalized
+        photoComments = []
+        photoCommentError = nil
+    }
+
+    public func loadPhotoComments() async {
+        guard let client = signedClient, !openPhotoBlobIdHex.isEmpty else { return }
+        photoCommentError = nil
+        do {
+            photoComments = try await client.getPhotoComments(photoBlobIdHex: openPhotoBlobIdHex)
+            await mergePhotoCommentsFromRecent()
+        } catch {
+            photoCommentError = FriendlyError.message(for: error)
+        }
+    }
+
+    /// Type-176 records also ride `/content/recent`; merge any
+    /// comments for this photo that the dedicated read might not
+    /// have indexed yet.
+    private func mergePhotoCommentsFromRecent() async {
+        guard let client = signedClient,
+              let identity = try? enrollmentManager.identity(),
+              !openPhotoBlobIdHex.isEmpty else { return }
+        let fetched: [FetchedEnvelope]
+        do {
+            fetched = try await client.getContentRecent(
+                forHex: identity.device.publicKey.twHex,
+                contentType: TinyWebContentType.photoComment,
+                limit: 200)
+        } catch { return }
+        var merged = photoComments
+        for item in fetched {
+            guard item.content_type == TinyWebContentType.photoComment,
+                  let bytes = try? TinyWebHex.decode(item.envelope),
+                  let payload = try? PhotoComments.payload(inEnvelopeBytes: bytes),
+                  payload.photo.caseInsensitiveCompare(openPhotoBlobIdHex) == .orderedSame
+            else { continue }
+            let envelope = try? Envelope(decoding: bytes)
+            let senderDevice = envelope?.header.senderPubkey.twHex ?? ""
+            let member: String
+            if senderDevice == identity.device.publicKey.twHex {
+                member = myPubkeyHex ?? senderDevice
+            } else {
+                member = senderDevice
+            }
+            let comment = NodePhotoComment(
+                comment_id: "\(item.timestamp)-\(payload.text.hashValue)",
+                member_pubkey: member,
+                text: payload.text,
+                created_at: item.timestamp)
+            if !merged.contains(where: {
+                $0.created_at == comment.created_at && $0.text == comment.text
+                    && $0.member_pubkey.caseInsensitiveCompare(comment.member_pubkey) == .orderedSame
+            }) {
+                merged.append(comment)
+            }
+        }
+        merged.sort { $0.created_at < $1.created_at }
+        photoComments = merged
+    }
+
+    public func sendPhotoComment(text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !openPhotoBlobIdHex.isEmpty, let client = signedClient else { return }
+        photoCommentError = nil
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try PhotoComments.buildEnvelope(
+                photoBlobIdHex: openPhotoBlobIdHex, text: trimmed, identity: identity)
+            try await client.submitPhotoComment(bytes)
+            await loadPhotoComments()
+        } catch {
+            photoCommentError = FriendlyError.message(for: error)
+        }
+    }
+
+    public func fetchWallPhotoImage(blobIdHex: String) async -> Data? {
+        guard let client = signedClient else { return nil }
+        let id = blobIdHex.lowercased()
+        if let cached = wallPhotoImageCache[id] { return cached }
+        guard let data = try? await client.fetchBlob(blobId: id) else { return nil }
+        wallPhotoImageCache[id] = data
+        return data
+    }
+
+    public func wallPhotoImage(for blobIdHex: String) -> UIImage? {
+        let id = blobIdHex.lowercased()
+        guard let data = wallPhotoImageCache[id] else { return nil }
+        return UIImage(data: data)
+    }
 
     // MARK: Games (checkers first)
 

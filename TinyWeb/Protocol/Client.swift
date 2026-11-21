@@ -32,6 +32,7 @@ public enum TinyWebContentType {
     public static let groupCallNote: UInt32 = 173
     public static let gameRecord: UInt32 = 174
     public static let gameChat: UInt32 = 175
+    public static let photoComment: UInt32 = 176
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1212,6 +1213,38 @@ public extension TinyWebClient {
             query: "game=\(gameIdHex)&since=\(since)", signed: true
         ))
         return reply.lines
+    }
+
+    // Photo wall (blobs + comments, content type 176)
+
+    /// GET /photo-wall (signed). Photos on the family wall,
+    /// newest first (the UI may reorder for display).
+    func getPhotoWall() async throws -> [NodeWallPhoto] {
+        struct Reply: Decodable { var photos: [NodeWallPhoto]; var count: Int }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/photo-wall", signed: true
+        ))
+        return reply.photos
+    }
+
+    /// GET /photo-comments?photo= (signed). One photo's comments,
+    /// oldest first.
+    func getPhotoComments(photoBlobIdHex: String) async throws -> [NodePhotoComment] {
+        struct Reply: Decodable { var comments: [NodePhotoComment]; var count: Int }
+        func encode(_ value: String) -> String {
+            value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? value
+        }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/photo-comments",
+            query: "photo=\(encode(photoBlobIdHex))", signed: true
+        ))
+        return reply.comments
+    }
+
+    /// POST /content/submit — photo-comment envelope, same as reactions.
+    @discardableResult
+    func submitPhotoComment(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
     }
 
     /// PUT /blobs/<id> (signed): stores bytes under their own
