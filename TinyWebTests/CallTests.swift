@@ -934,7 +934,7 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(capture.submitBodies.isEmpty)
     }
 
-    // MARK: Relay fallback (credentials fetch / cache / STUN-only)
+    // MARK: Relay fallback (credentials fetch / cache / relay-only ICE)
 
     func testTurnCredentialsParseListAndSingleStringURLForms() throws {
         let listJSON = #"{"ice_servers":[{"urls":["turn:relay.test:3478","turns:relay.test:5349"],"username":"user1","credential":"secret1"},{"urls":"stun:stun.test:3478"}],"fetched_at":1700000000}"#
@@ -979,12 +979,12 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(fetchCount, 2, "an expired cache must refetch")
     }
 
-    func testRelayResolverFallsBackToSTUNOnlyOnFailureAnd503() async throws {
+    func testRelayResolverEmptyIceListOnFailureAnd503() async throws {
         struct FetchFailed: Error {}
         let resolver = TurnCredentialsResolver(now: { Date(timeIntervalSince1970: 1_700_000_000) })
         let onThrow = await resolver.resolve { throw FetchFailed() }
         XCTAssertEqual(onThrow, [], "a failed fetch yields no relay servers")
-        XCTAssertEqual(CallIceConfiguration.servers(relay: onThrow), [CallIceConfiguration.stunServer])
+        XCTAssertEqual(CallIceConfiguration.servers(relay: onThrow), [])
 
         // The client surfaces the box's 503 as a thrown error;
         // the resolver must treat it exactly like any failure.
@@ -998,19 +998,17 @@ final class CallTests: XCTestCase {
         }
         XCTAssertEqual(on503, [])
         let ice = CallIceConfiguration.servers(relay: on503)
-        XCTAssertEqual(ice.count, 1)
-        XCTAssertTrue(ice[0].urls[0].hasPrefix("stun:"))
+        XCTAssertTrue(ice.isEmpty)
         XCTAssertEqual(CallIceConfiguration.relayCount(in: ice), 0)
     }
 
-    func testIceConfigurationBuildsSTUNPlusRelay() {
+    func testIceConfigurationRelayOnly() {
         let relay = [IceServerConfig(urls: ["turn:relay.test:3478"], username: "u", credential: "c")]
         let servers = CallIceConfiguration.servers(relay: relay)
-        XCTAssertEqual(servers.count, 2)
-        XCTAssertEqual(servers[0], CallIceConfiguration.stunServer)
-        XCTAssertEqual(servers[1], relay[0])
+        XCTAssertEqual(servers.count, 1)
+        XCTAssertEqual(servers[0], relay[0])
         XCTAssertEqual(CallIceConfiguration.relayCount(in: servers), 1)
-        XCTAssertEqual(CallIceConfiguration.servers(relay: []), [CallIceConfiguration.stunServer])
+        XCTAssertEqual(CallIceConfiguration.servers(relay: []), [])
     }
 
     func testCallStatsPostBodyMatchesBoxContract() async throws {

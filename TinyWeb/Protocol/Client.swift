@@ -1453,7 +1453,7 @@ public extension TinyWebClient {
 
     /// GET /calls/turn-credentials (signed member auth, like
     /// other box calls). The box answers 503 when no relay is
-    /// configured; callers fall back to STUN only on any error.
+    /// configured; callers proceed with no relay ICE servers on any error.
     func getTurnCredentials() async throws -> TurnCredentialsResponse {
         try await performJSON(makeRequest(
             method: "GET", nodePath: "/calls/turn-credentials", signed: true

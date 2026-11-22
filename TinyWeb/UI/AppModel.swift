@@ -2604,8 +2604,8 @@ public final class AppModel: ObservableObject {
     }
 
     /// Relay servers for a new peer connection: cached for up
-    /// to an hour, STUN-only on any fetch failure (never blocks
-    /// the call). Only the relay count is ever logged.
+    /// to an hour; empty on any fetch failure (local-network ICE
+    /// only; never blocks the call). Only the relay count is logged.
     private func relayIceServers() async -> [IceServerConfig] {
         let relay = await turnCredentialsResolver.resolve { [weak self] in
             guard let client = self?.signedClient else {
@@ -2614,7 +2614,7 @@ public final class AppModel: ObservableObject {
             return try await client.getTurnCredentials().iceServers
         }
         let servers = CallIceConfiguration.servers(relay: relay)
-        Self.callsLog.info("Relay servers included in call setup: \(CallIceConfiguration.relayCount(in: servers), privacy: .public) (STUN always included)")
+        Self.callsLog.info("Relay servers included in call setup: \(CallIceConfiguration.relayCount(in: servers), privacy: .public)")
         return servers
     }
 
