@@ -732,7 +732,12 @@ public final class TinyWebClient {
 
     /// TWREQUEST headers for one request (member key). Exposed for
     /// tests and diagnostics; the signature itself is never logged.
-    public func signedHeaders(method: String, nodePath: String, query: String) throws -> [String: String] {
+    public func signedHeaders(
+        method: String,
+        nodePath: String,
+        query: String,
+        body: Data = Data()
+    ) throws -> [String: String] {
         guard let identity else { throw TinyWebClientError.missingIdentity }
         let timestamp = String(UInt64(nowProvider().timeIntervalSince1970))
         let digest = Digests.requestDigest(
@@ -740,7 +745,8 @@ public final class TinyWebClient {
             path: nodePath,
             query: query,
             timestamp: timestamp,
-            memberPubkey: identity.member.publicKey
+            memberPubkey: identity.member.publicKey,
+            body: body
         )
         let signature = try SodiumKit.signDetached(message: digest, secretKey: identity.member.secretKey)
         return [
@@ -772,7 +778,10 @@ public final class TinyWebClient {
             request.setValue(configuration.apiKey, forHTTPHeaderField: "X-Api-Key")
         }
         if signed {
-            for (field, value) in try signedHeaders(method: method, nodePath: nodePath, query: query) {
+            let signBody = body ?? Data()
+            for (field, value) in try signedHeaders(
+                method: method, nodePath: nodePath, query: query, body: signBody
+            ) {
                 request.setValue(value, forHTTPHeaderField: field)
             }
         }
