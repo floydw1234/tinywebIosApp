@@ -513,7 +513,8 @@ public final class AppModel: ObservableObject {
                 store: families.store(for: active.id),
                 nodeURL: active.nodeURL)
             activeConfiguration = TinyWebClientConfiguration(
-                baseURL: active.nodeURL, apiKey: configuration.apiKey)
+                baseURL: active.nodeURL, apiKey: configuration.apiKey,
+                tlsCertSha256: active.meta.tlsCertSha256)
         } else {
             manager = template
             activeConfiguration = configuration
@@ -801,7 +802,8 @@ public final class AppModel: ObservableObject {
             defaultNodeURL: configuration.baseURL)
         if let active = familyStore.activeRecord {
             configuration = TinyWebClientConfiguration(
-                baseURL: active.nodeURL, apiKey: configuration.apiKey)
+                baseURL: active.nodeURL, apiKey: configuration.apiKey,
+                tlsCertSha256: active.meta.tlsCertSha256)
             if (enrollmentManager.store as? FamilyRecordStore)?.familyId != active.id {
                 enrollmentManager = enrollmentManager.managerForFamily(
                     store: familyStore.store(for: active.id),
@@ -947,7 +949,8 @@ public final class AppModel: ObservableObject {
             identityProvider: { try newManager.identity() },
             stateFileURL: groupStateFile(for: record.id))
         configuration = TinyWebClientConfiguration(
-            baseURL: record.nodeURL, apiKey: configuration.apiKey)
+            baseURL: record.nodeURL, apiKey: configuration.apiKey,
+            tlsCertSha256: record.meta.tlsCertSha256)
         do {
             meta = try newManager.meta()
         } catch {
@@ -2611,9 +2614,10 @@ public final class AppModel: ObservableObject {
             guard let client = self?.signedClient else {
                 throw TinyWebClientError.missingIdentity
             }
-            return try await client.getTurnCredentials().iceServers
+            let credentials = try await client.getTurnCredentials()
+            return CallIceConfiguration.servers(from: credentials)
         }
-        let servers = CallIceConfiguration.servers(relay: relay)
+        let servers = relay
         Self.callsLog.info("Relay servers included in call setup: \(CallIceConfiguration.relayCount(in: servers), privacy: .public)")
         return servers
     }

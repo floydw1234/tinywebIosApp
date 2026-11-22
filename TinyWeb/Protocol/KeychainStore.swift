@@ -32,6 +32,10 @@ public struct EnrollmentMeta: Codable, Equatable {
     /// parent can key its pending list on it. Identification
     /// only. Optional so older metas still decode.
     public var inviteId: String?
+    /// SHA-256 (hex) of the family box TLS leaf certificate,
+    /// learned from `GET /node/info` or enrollment/pairing
+    /// replies. When set, all HTTPS to the box host is pinned.
+    public var tlsCertSha256: String?
 
     public init(
         displayName: String,
@@ -43,7 +47,8 @@ public struct EnrollmentMeta: Codable, Equatable {
         expiresAt: UInt64? = nil,
         enrolledAt: UInt64? = nil,
         deviceCertHex: String? = nil,
-        inviteId: String? = nil
+        inviteId: String? = nil,
+        tlsCertSha256: String? = nil
     ) {
         self.displayName = displayName
         self.deviceLabel = deviceLabel
@@ -55,11 +60,13 @@ public struct EnrollmentMeta: Codable, Equatable {
         self.enrolledAt = enrolledAt
         self.deviceCertHex = deviceCertHex
         self.inviteId = inviteId
+        self.tlsCertSha256 = tlsCertSha256
     }
 
     private enum CodingKeys: String, CodingKey {
         case displayName, deviceLabel, memberPubkey, devicePubkey
         case phase, code, expiresAt, enrolledAt, deviceCertHex, inviteId
+        case tlsCertSha256
     }
 }
 

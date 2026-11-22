@@ -1011,6 +1011,16 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(CallIceConfiguration.servers(relay: []), [])
     }
 
+    func testTurnCredentialsBoxStunIsPrependedToIceList() throws {
+        let json = #"{"ice_servers":[{"urls":"turn:relay.test:3478","username":"u","credential":"c"}],"stun_url":"stun:box.test:3478","fetched_at":99}"#
+        let decoded = try JSONDecoder().decode(TurnCredentialsResponse.self, from: Data(json.utf8))
+        let servers = CallIceConfiguration.servers(from: decoded)
+        XCTAssertEqual(servers.count, 2)
+        XCTAssertEqual(servers[0].urls, ["stun:box.test:3478"])
+        XCTAssertEqual(servers[1].urls, ["turn:relay.test:3478"])
+        XCTAssertEqual(CallIceConfiguration.relayCount(in: servers), 1)
+    }
+
     func testCallStatsPostBodyMatchesBoxContract() async throws {
         let (identity, _, _) = try identity()
         var seenPath: String?
