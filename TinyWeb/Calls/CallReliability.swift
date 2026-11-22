@@ -59,7 +59,7 @@ public struct TurnCredentialsResponse: Codable, Equatable {
 /// Hands out relay servers, caching a successful fetch for up
 /// to an hour. Any fetch failure (including the box's 503 when
 /// no relay is configured) resolves to no relay servers, so a
-/// call always proceeds on STUN alone and is never blocked.
+/// call proceeds with local-network ICE only and is never blocked.
 public final class TurnCredentialsResolver: @unchecked Sendable {
     public static let cacheTTL: TimeInterval = 3600
 
@@ -98,7 +98,7 @@ public final class TurnCredentialsResolver: @unchecked Sendable {
     }
 
     /// Fresh cache wins; otherwise `fetch` runs once and its
-    /// result is cached. A thrown fetch yields `[]` (STUN only).
+    /// result is cached. A thrown fetch yields `[]`.
     public func resolve(fetch: () async throws -> [IceServerConfig]) async -> [IceServerConfig] {
         if let fresh = cachedServersIfFresh() { return fresh }
         do {
@@ -111,17 +111,14 @@ public final class TurnCredentialsResolver: @unchecked Sendable {
     }
 }
 
-/// The full ICE server list for one peer connection: the
-/// existing STUN server plus whatever relay servers were
-/// fetched (none when the fetch failed).
+/// The full ICE server list for one peer connection: only relay
+/// servers fetched from the family box (empty when fetch failed).
 public enum CallIceConfiguration {
-    public static let stunServer = IceServerConfig(urls: ["stun:stun.l.google.com:19302"])
-
     public static func servers(relay: [IceServerConfig]) -> [IceServerConfig] {
-        [stunServer] + relay.filter { !$0.urls.isEmpty }
+        relay.filter { !$0.urls.isEmpty }
     }
 
-    /// Count of relay (non-STUN) servers in a built list, for
+    /// Count of TURN/TURNS servers in a built list, for
     /// credential-free logging.
     public static func relayCount(in servers: [IceServerConfig]) -> Int {
         servers.filter { server in
