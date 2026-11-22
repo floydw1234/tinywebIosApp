@@ -242,7 +242,48 @@ public final class EnrollmentManager {
     /// keeping the API key. A scanned code carries its box, so
     /// joining or setting up always talks to that box.
     public func useNode(_ baseURL: URL) {
-        client = client.withBaseURL(baseURL)
+        client = clientForNode(baseURL)
+    }
+
+    /// Stores the box TLS fingerprint in enrollment meta when
+    /// the node publishes one (from `/node/info` or pairing).
+    @discardableResult
+    public func rememberTlsCertSha256(_ raw: String?) throws -> Bool {
+        guard let normalized = TlsPinning.normalizeFingerprint(raw) else { return false }
+        guard var meta = try store.loadMeta() else { return false }
+        guard meta.tlsCertSha256 != normalized else { return false }
+        meta.tlsCertSha256 = normalized
+        try store.saveMeta(meta)
+        refreshClientTlsPin()
+        return true
+    }
+
+    private func storedTlsPin() -> String? {
+        try? store.loadMeta()?.tlsCertSha256
+    }
+
+    private func refreshClientTlsPin() {
+        var config = client.configuration
+        config.tlsCertSha256 = storedTlsPin()
+        client = client.withConfiguration(config)
+    }
+
+    /// Before the first pinned call, learn the fingerprint from
+    /// `GET /node/info` when it is not already in the meta.
+    /// Best-effort: older boxes and test stubs may omit
+    /// `/node/info`; enrollment replies can still supply the pin.
+    public func ensureBoxTlsFingerprint() async {
+        if storedTlsPin() != nil { return }
+        if TlsPinning.normalizeFingerprint(client.configuration.tlsCertSha256) != nil {
+            return
+        }
+        guard let info = try? await client.nodeInfo() else { return }
+        if (try? rememberTlsCertSha256(info.tls_cert_sha256)) == true { return }
+        if let normalized = TlsPinning.normalizeFingerprint(info.tls_cert_sha256) {
+            var config = client.configuration
+            config.tlsCertSha256 = normalized
+            client = client.withConfiguration(config)
+        }
     }
 
     /// This manager's client re-pointed at another family box,
@@ -250,7 +291,9 @@ public final class EnrollmentManager {
     /// which per-family managers (and their signed clients) are
     /// built when the phone switches families.
     public func clientForNode(_ baseURL: URL) -> TinyWebClient {
-        client.withBaseURL(baseURL)
+        client.withConfiguration(TinyWebClientConfiguration(
+            baseURL: baseURL, apiKey: client.configuration.apiKey,
+            tlsCertSha256: storedTlsPin()))
     }
 
     /// A manager for one family: the given scoped store, this
@@ -348,7 +391,8 @@ public final class EnrollmentManager {
 
     /// GET /setup/status: is this node still without a household?
     public func setupStatus() async throws -> SetupStatus {
-        try await client.setupStatus()
+        await ensureBoxTlsFingerprint()
+        return try await client.setupStatus()
     }
 
     /// Creates the household as founder/parent (`POST
@@ -368,6 +412,7 @@ public final class EnrollmentManager {
     /// `identity()`, `signedClient(configuration:)` and the
     /// feature-visibility rules work with no special-casing.
     public func setupFounder(displayName: String, deviceLabel: String) async throws -> FounderSetupOutcome {
+        await ensureBoxTlsFingerprint()
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         // Ephemeral, for the server's current contract only.
@@ -376,7 +421,7 @@ public final class EnrollmentManager {
         let cert = try makeDeviceCertificate(
             identity: identity, label: deviceLabel, issuedAt: nowProvider()
         )
-        _ = try await client.setupFounder(
+        let founderResult = try await client.setupFounder(
             displayName: displayName,
             deviceLabel: deviceLabel,
             memberPubkeyHex: member.publicKey.twHex,
@@ -386,13 +431,16 @@ public final class EnrollmentManager {
         )
         try store.saveMemberSeed(member.seed)
         try store.saveDeviceSeed(device.seed)
+        let tlsPin = TlsPinning.normalizeFingerprint(founderResult.tls_cert_sha256)
+            ?? TlsPinning.normalizeFingerprint(client.configuration.tlsCertSha256)
         let meta = EnrollmentMeta(
             displayName: displayName,
             deviceLabel: deviceLabel,
             memberPubkey: member.publicKey.twHex,
             devicePubkey: device.publicKey.twHex,
             phase: .enrolled,
-            enrolledAt: nowProvider()
+            enrolledAt: nowProvider(),
+            tlsCertSha256: tlsPin
         )
         try store.saveMeta(meta)
         return FounderSetupOutcome(meta: meta)
@@ -407,6 +455,7 @@ public final class EnrollmentManager {
     /// an expiry.
     @discardableResult
     public func begin(inviteId: String? = nil) async throws -> EnrollBeginResult {
+        await ensureBoxTlsFingerprint()
         guard let meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
         _ = try identity() // fail loudly if the seeds are gone
         let normalizedInvite: String?
@@ -435,7 +484,11 @@ public final class EnrollmentManager {
         updated.expiresAt = result.expires_at
         updated.deviceCertHex = certHex
         updated.inviteId = normalizedInvite
+        if let fromReply = TlsPinning.normalizeFingerprint(result.tls_cert_sha256) {
+            updated.tlsCertSha256 = fromReply
+        }
         try store.saveMeta(updated)
+        refreshClientTlsPin()
         return result
     }
 
@@ -786,8 +839,11 @@ public final class EnrollmentManager {
         // falls back to the live network - every signed call then
         // fails, and the app loads nobody (the multi-family
         // switch bug: people lists came back empty).
-        client.withBaseURL(configuration.baseURL)
-            .withIdentity(try identity())
+        var config = configuration
+        if let pin = storedTlsPin() {
+            config.tlsCertSha256 = pin
+        }
+        return client.withConfiguration(config).withIdentity(try identity())
     }
 
     /// Forgets the enrollment identity (`resetEnrollment`):

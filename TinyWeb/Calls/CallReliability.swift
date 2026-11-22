@@ -44,15 +44,22 @@ public struct IceServerConfig: Codable, Equatable {
 public struct TurnCredentialsResponse: Codable, Equatable {
     public var iceServers: [IceServerConfig]
     public var fetchedAt: UInt64?
+    /// Optional STUN URL from the family box (not a public relay).
+    public var stunURL: String?
 
-    public init(iceServers: [IceServerConfig], fetchedAt: UInt64? = nil) {
+    public init(
+        iceServers: [IceServerConfig], fetchedAt: UInt64? = nil,
+        stunURL: String? = nil
+    ) {
         self.iceServers = iceServers
         self.fetchedAt = fetchedAt
+        self.stunURL = stunURL
     }
 
     private enum CodingKeys: String, CodingKey {
         case iceServers = "ice_servers"
         case fetchedAt = "fetched_at"
+        case stunURL = "stun_url"
     }
 }
 
@@ -116,6 +123,17 @@ public final class TurnCredentialsResolver: @unchecked Sendable {
 public enum CallIceConfiguration {
     public static func servers(relay: [IceServerConfig]) -> [IceServerConfig] {
         relay.filter { !$0.urls.isEmpty }
+    }
+
+    /// ICE servers for one call: optional box STUN first, then
+    /// relay servers from `GET /calls/turn-credentials`.
+    public static func servers(from credentials: TurnCredentialsResponse) -> [IceServerConfig] {
+        var built = servers(relay: credentials.iceServers)
+        let stun = credentials.stunURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !stun.isEmpty {
+            built.insert(IceServerConfig(urls: [stun]), at: 0)
+        }
+        return built
     }
 
     /// Count of TURN/TURNS servers in a built list, for

@@ -133,7 +133,12 @@ public enum FriendlyError {
             return classify(status: status, serverMessage: message)
         case .http(let status, let body):
             return classify(status: status, body: body)
-        case .transport:
+        case .transport(let detail):
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == TlsPinning.mismatchPlainMessage
+                || trimmed == TlsPinning.unparsableCertificateMessage {
+                return trimmed
+            }
             return cantReachBox
         case .decoding:
             return somethingWentWrong

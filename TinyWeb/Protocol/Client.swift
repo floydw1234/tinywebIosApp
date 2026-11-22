@@ -274,10 +274,15 @@ public enum TinyWebClientError: Error, Equatable {
 public struct TinyWebClientConfiguration: Equatable {
     public var baseURL: URL
     public var apiKey: String
+    /// When set, HTTPS to `baseURL`'s host is pinned to this
+    /// leaf-certificate SHA-256 (hex). Omit until the box
+    /// identity is learned.
+    public var tlsCertSha256: String?
 
-    public init(baseURL: URL, apiKey: String = "") {
+    public init(baseURL: URL, apiKey: String = "", tlsCertSha256: String? = nil) {
         self.baseURL = baseURL
         self.apiKey = apiKey
+        self.tlsCertSha256 = tlsCertSha256
     }
 
     public static let defaultBaseURLString = "https://dev.tinyweb.win/api"
@@ -362,6 +367,16 @@ public struct EnrollBeginResult: Codable, Equatable {
     public var expires_at: UInt64
     public var member_pubkey: String
     public var device_pubkey: String
+    public var tls_cert_sha256: String?
+}
+
+/// Identity hints from `GET /node/info` (unsigned).
+public struct NodeInfo: Codable, Equatable {
+    public var tls_cert_sha256: String?
+
+    public init(tls_cert_sha256: String? = nil) {
+        self.tls_cert_sha256 = tls_cert_sha256
+    }
 }
 
 /// Success reply from `POST /enroll/approve` (parent path).
@@ -493,6 +508,7 @@ public struct SetupStatus: Codable, Equatable {
 public struct FounderSetupResult: Codable, Equatable {
     public var member_pubkey: String
     public var device_pubkey: String
+    public var tls_cert_sha256: String?
 }
 
 public struct NodeGroup: Codable, Equatable {
@@ -631,6 +647,7 @@ public final class TinyWebClient {
     public var identity: TinyWebIdentity?
 
     private let session: URLSession
+    private let sessionBox: PinnedURLSessionBox?
     private let transportOverride: Transport?
     private let nowProvider: () -> Date
 
@@ -643,9 +660,19 @@ public final class TinyWebClient {
     ) {
         self.configuration = configuration
         self.identity = identity
-        self.session = session
         self.transportOverride = transport
         self.nowProvider = now
+        if transport != nil {
+            self.session = session
+            self.sessionBox = nil
+        } else if let pin = TlsPinning.normalizeFingerprint(configuration.tlsCertSha256) {
+            let box = PinnedURLSessionBox(baseURL: configuration.baseURL, expectedFingerprint: pin)
+            self.sessionBox = box
+            self.session = box.session
+        } else {
+            self.sessionBox = nil
+            self.session = session
+        }
     }
 
     /// Client configured from the app Info.plist (TWNodeBase /
@@ -667,12 +694,17 @@ public final class TinyWebClient {
     /// keeping the API key, transport and clock. Used to route a
     /// scanned code's node URL into this enrollment.
     public func withBaseURL(_ baseURL: URL) -> TinyWebClient {
+        withConfiguration(TinyWebClientConfiguration(
+            baseURL: baseURL, apiKey: configuration.apiKey,
+            tlsCertSha256: configuration.tlsCertSha256))
+    }
+
+    /// A copy with an updated configuration (rebuilds a pinned
+    /// URLSession when a box fingerprint is present).
+    public func withConfiguration(_ configuration: TinyWebClientConfiguration) -> TinyWebClient {
         TinyWebClient(
-            configuration: TinyWebClientConfiguration(
-                baseURL: baseURL, apiKey: configuration.apiKey
-            ),
+            configuration: configuration,
             identity: identity,
-            session: session,
             transport: transportOverride,
             now: nowProvider
         )
@@ -685,7 +717,6 @@ public final class TinyWebClient {
         TinyWebClient(
             configuration: configuration,
             identity: identity,
-            session: session,
             transport: transportOverride,
             now: nowProvider
         )
@@ -760,7 +791,7 @@ public final class TinyWebClient {
         } catch let error as TinyWebClientError {
             throw error
         } catch {
-            throw TinyWebClientError.transport(error.localizedDescription)
+            throw transportError(from: error)
         }
         guard let http = response as? HTTPURLResponse else {
             throw TinyWebClientError.transport("Non-HTTP response from node")
@@ -808,6 +839,14 @@ public final class TinyWebClient {
     }
 
     private func protobufBody(_ data: Data) -> Data { data }
+
+    private func transportError(from error: Error) -> TinyWebClientError {
+        if configuration.tlsCertSha256 != nil,
+           TlsPinning.looksLikeCertificateFailure(error) {
+            return .transport(TlsPinning.mismatchPlainMessage)
+        }
+        return .transport(error.localizedDescription)
+    }
 }
 
 // MARK: - Endpoints (every entry in the spec HTTP list)
@@ -818,6 +857,14 @@ public extension TinyWebClient {
     /// GET /health (unsigned). Returns the raw body text.
     func health() async throws -> String {
         try await performText(makeRequest(method: "GET", nodePath: "/health", signed: false))
+    }
+
+    /// GET /node/info (unsigned). Box identity, including the TLS
+    /// leaf-certificate fingerprint used for pinning.
+    func nodeInfo() async throws -> NodeInfo {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/node/info", signed: false
+        ))
     }
 
     /// POST /auth/login (signed, JSON {}) — sanity call verifying
