@@ -43,16 +43,19 @@ public enum Digests {
 
     // MARK: - TWREQUEST (requestAuth.ts)
 
-    /// SHA256("TWREQUEST\0" || method || path || query? || timestamp || pubkey)
+    /// SHA256("TWREQUEST\0" || method || path || query? || timestamp ||
+    /// pubkey || SHA256(body))
     /// Query is included ONLY if non-empty; timestamp is the decimal
-    /// unix-seconds string; pubkey is the 32 raw member-key bytes.
+    /// unix-seconds string; pubkey is the 32 raw member-key bytes;
+    /// body is the exact request bytes (empty when there is no body).
     /// Path is the node path (no `/api` prefix).
     public static func requestDigest(
         method: String,
         path: String,
         query: String,
         timestamp: String,
-        memberPubkey: Data
+        memberPubkey: Data,
+        body: Data = Data()
     ) -> Data {
         var parts: [Data] = [Data("TWREQUEST\0".utf8)]
         parts.append(Data(method.utf8))
@@ -62,6 +65,7 @@ public enum Digests {
         }
         parts.append(Data(timestamp.utf8))
         parts.append(memberPubkey)
+        parts.append(sha256(body))
         return sha256(concat(parts))
     }
 

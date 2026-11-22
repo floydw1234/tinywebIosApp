@@ -284,6 +284,7 @@ final class RoundTripTests: XCTestCase {
         // Query empty: omitted entirely.
         expectedInput.append(Data("1700000000".utf8))
         expectedInput.append(pubkey)
+        expectedInput.append(Data(SHA256.hash(data: Data())))
         let expected = Data(SHA256.hash(data: expectedInput))
 
         let digest = Digests.requestDigest(
@@ -296,7 +297,7 @@ final class RoundTripTests: XCTestCase {
         XCTAssertEqual(digest, expected)
         XCTAssertEqual(
             twHex(digest),
-            "4128096bb8bb247f2fe03cb21fab8b662c115d266352083f8084631893b16792"
+            "42d0047dfbd44aeddb34703675caa2b781e7f4c39fc452b2b5566521ebb374a4"
         )
 
         // Non-empty query IS included, between path and timestamp.
@@ -306,6 +307,7 @@ final class RoundTripTests: XCTestCase {
         withQuery.append(Data("user=ab&limit=50".utf8))
         withQuery.append(Data("1700000000".utf8))
         withQuery.append(pubkey)
+        withQuery.append(Data(SHA256.hash(data: Data())))
         let digestWithQuery = Digests.requestDigest(
             method: "GET",
             path: "/users",
@@ -316,8 +318,37 @@ final class RoundTripTests: XCTestCase {
         XCTAssertEqual(digestWithQuery, Data(SHA256.hash(data: withQuery)))
         XCTAssertEqual(
             twHex(digestWithQuery),
-            "f5b46a9461cc9a67b9dab545a37a0bb838864b20cb8bc1d6cce5f6eef3c60d00"
+            "e1cda68ac5c0f753c07d5de557fd41726f81fe2f9f2db40c2ac35fc27b89b93f"
         )
+    }
+
+    func testRequestDigestBoundToBody() {
+        let pubkey = twFill(0x44, 32)
+        let empty = Digests.requestDigest(
+            method: "GET", path: "/users", query: "", timestamp: "1",
+            memberPubkey: pubkey, body: Data()
+        )
+        XCTAssertEqual(empty, Digests.sha256(Digests.concat([
+            Data("TWREQUEST\0".utf8),
+            Data("GET".utf8),
+            Data("/users".utf8),
+            Data("1".utf8),
+            pubkey,
+            Digests.sha256(Data()),
+        ])))
+
+        let bodyA = Data(#"{"a":1}"#.utf8)
+        let bodyB = Data(#"{"a":2}"#.utf8)
+        let digestA = Digests.requestDigest(
+            method: "POST", path: "/messages", query: "", timestamp: "1700000000",
+            memberPubkey: pubkey, body: bodyA
+        )
+        let digestB = Digests.requestDigest(
+            method: "POST", path: "/messages", query: "", timestamp: "1700000000",
+            memberPubkey: pubkey, body: bodyB
+        )
+        XCTAssertNotEqual(digestA, digestB)
+        XCTAssertNotEqual(digestA, empty)
     }
 
     // MARK: - Sign/verify + conversion sanity
