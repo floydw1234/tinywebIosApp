@@ -284,6 +284,14 @@ public final class AppModel: ObservableObject {
     private var activeCallIdHex: String?
     private var activePeerMemberHex: String?
     private var activePeerDeviceHex: String?
+    /// Every device of the partner this outgoing call invited
+    /// (same call_id to each). A decline from one device must
+    /// not end the call while another is still ringing.
+    private var invitedPeerDeviceHexes: [String] = []
+    private var declinedPeerDeviceHexes: Set<String> = []
+    /// The device whose `accept` pinned this call, once accepted.
+    /// Later candidates from any other device are dropped.
+    private var acceptedPeerDeviceHex: String?
     private var pendingOfferSDP: String?
     private var pendingOfferFingerprint: String?
     private var pendingOfferFromDeviceHex: String?
@@ -2904,6 +2912,9 @@ public final class AppModel: ObservableObject {
         activeCallIdHex = callIdHex
         activePeerMemberHex = partnerHex
         activePeerDeviceHex = firstDevice
+        invitedPeerDeviceHexes = deviceHexes.map { $0.lowercased() }
+        declinedPeerDeviceHexes = []
+        acceptedPeerDeviceHex = nil
         callConnected = false
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
@@ -3181,6 +3192,9 @@ public final class AppModel: ObservableObject {
         activeCallIdHex = nil
         activePeerMemberHex = nil
         activePeerDeviceHex = nil
+        invitedPeerDeviceHexes = []
+        declinedPeerDeviceHexes = []
+        acceptedPeerDeviceHex = nil
         callConnected = false
         callStartedAt = nil
         lastCallStats = nil
@@ -3339,6 +3353,9 @@ public final class AppModel: ObservableObject {
                 for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
                 queuedCandidates = []
                 activePeerDeviceHex = signal.from_device_pubkey
+                // Pin the accepting device: candidates from any
+                // other invited device are dropped from here on.
+                acceptedPeerDeviceHex = signal.from_device_pubkey.lowercased()
                 if isRestartAnswer {
                     // Same call continues; wait for connected.
                     scheduleReconnectWatchdog(seconds: 8)
@@ -3352,6 +3369,21 @@ public final class AppModel: ObservableObject {
             }
         case "decline":
             guard let active = activeCallIdHex, active == signal.call_id else { return }
+            if case .outgoing = callPhase, !invitedPeerDeviceHexes.isEmpty {
+                // Multi-device outgoing: one device declining
+                // (or auto-declining as busy) ends nothing while
+                // another invited device is still ringing. Only
+                // when every invited device has declined is the
+                // call declined — single-device calls keep the
+                // old first-decline behavior (one invited device).
+                declinedPeerDeviceHexes.insert(signal.from_device_pubkey.lowercased())
+                guard invitedPeerDeviceHexes.allSatisfy({
+                    declinedPeerDeviceHexes.contains($0)
+                }) else {
+                    Self.callsLog.info("One device declined call \(String(signal.call_id.prefix(8)), privacy: .public); other invited device(s) still ringing")
+                    return
+                }
+            }
             if case .outgoing = callPhase {
                 // They declined: note in their room.
                 if let partner = callPhase.partnerHex { markMissedCall(from: partner) }
@@ -3386,6 +3418,22 @@ public final class AppModel: ObservableObject {
             }
             guard callPhase.isActive else {
                 Self.callsLog.error("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived for an idle call and was dropped")
+                return
+            }
+            // Device scoping: once an accept pinned the peer
+            // device (or, for an incoming call, the invite did),
+            // candidates from any other device are dropped. An
+            // outgoing call with no accept yet has no pin, so
+            // its candidates are still accepted as before.
+            let isOutgoingRinging: Bool = {
+                if case .outgoing = callPhase { return true }
+                return false
+            }()
+            let pinnedDevice = acceptedPeerDeviceHex
+                ?? (isOutgoingRinging ? nil : activePeerDeviceHex?.lowercased())
+            if let pinnedDevice,
+               signal.from_device_pubkey.lowercased() != pinnedDevice {
+                Self.callsLog.error("Remote candidate \(receivedCount, privacy: .public) from a non-accepting device dropped for call \(String(signal.call_id.prefix(8)), privacy: .public)")
                 return
             }
             Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) received")
