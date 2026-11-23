@@ -1220,7 +1220,7 @@ public final class AppModel: ObservableObject {
                     intervalSeconds: 2, timeoutSeconds: 600
                 )
                 if Task.isCancelled { return }
-                await self.handleEnrollmentCheck(result)
+                await self.handleEnrollmentCheck(result, fromPolling: true)
             } catch is CancellationError {
                 // Cancelled on reset/new begin: nothing to surface.
             } catch {
@@ -1265,7 +1265,9 @@ public final class AppModel: ObservableObject {
         resetEnrollment()
     }
 
-    private func handleEnrollmentCheck(_ result: EnrollmentCheck) async {
+    private func handleEnrollmentCheck(
+        _ result: EnrollmentCheck, fromPolling: Bool = false
+    ) async {
         do { meta = try enrollmentManager.meta() } catch { surface(error) }
         syncActiveRecordFromManager()
         switch result {
@@ -1277,6 +1279,14 @@ public final class AppModel: ObservableObject {
             await refreshAll()
         case .pending(let expiresAt):
             statusText = "Waiting for approval… (expires \(Self.formatTime(expiresAt)))"
+            // `pollUntilApproved` gives up after its timeout and
+            // reports `.pending`; the waiting screen promises
+            // automatic checks, so a polling caller restarts
+            // instead of silently stopping. A manual Check now
+            // does not spin up a new polling task.
+            if fromPolling, isPending {
+                startPolling()
+            }
         case .expired:
             statusText = "Pairing code expired — begin again."
         case .unknown:
