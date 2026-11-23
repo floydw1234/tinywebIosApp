@@ -75,7 +75,8 @@ final class FamilyPermissionsTests: XCTestCase {
         XCTAssertEqual(reply.settings[0].level, .full)
         XCTAssertEqual(reply.settings[0].effectiveLevel, .none)
         XCTAssertEqual(
-            FamilyPermissions.visibilityLevel(for: "cc33", in: reply.settings), .none)
+            FamilyPermissions.visibilityLevel(for: "cc33", in: reply.settings),
+            FamilyVisibilityLevel.none)
         XCTAssertEqual(
             FamilyPermissions.storedVisibilityLevel(for: "cc33", in: reply.settings), .full)
     }
