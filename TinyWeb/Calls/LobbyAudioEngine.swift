@@ -88,13 +88,16 @@ public final class LobbyAudioEngine: NSObject {
             try rtcSession.setConfiguration(voiceConfig.rtcConfiguration, active: true)
             rtcSession.audioSessionDidActivate(rtcSession.session)
             rtcSession.isAudioEnabled = true
-            sessionClaimed = true
             log.info("Lobby audio session active (voice chat, no CallKit; claimed once per join)")
         } catch {
+            // The claim is logical ownership, not hardware
+            // success: still hold it (and release it on leave)
+            // so a call cannot interleave, and log the failure.
             log.error("Lobby audio session failed: \(error.localizedDescription, privacy: .public)")
         }
+        sessionClaimed = true
         rtcSession.unlockForConfiguration()
-        return sessionClaimed
+        return true
     }
 
     /// The one lobby audio teardown: disables the unit and
