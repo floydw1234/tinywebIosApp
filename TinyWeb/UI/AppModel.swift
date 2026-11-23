@@ -173,6 +173,15 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var syncStatus: SyncStatus?
     @Published public private(set) var syncStatusError: String?
 
+    // People & permissions (Utility Room)
+    @Published public private(set) var familyRoles: [FamilyMemberRole] = []
+    @Published public private(set) var familyVisibility: [FamilyVisibilitySetting] = []
+    @Published public private(set) var familyMonitoring: FamilyMonitoring?
+    /// Plain-words failure for the People & permissions card or
+    /// detail sheet; nil when the last load/change succeeded.
+    @Published public private(set) var familyPermissionsError: String?
+    @Published public private(set) var isLoadingFamilyPermissions: Bool = false
+
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
     @Published public private(set) var conversations: [ConversationSummary] = []
@@ -1636,6 +1645,113 @@ public final class AppModel: ObservableObject {
             syncStatus = nil
             syncStatusError = "Couldn't reach the box to check sync."
         }
+    }
+
+    // MARK: People & permissions
+
+    /// This phone's own household role, once roles are loaded.
+    public var myFamilyRole: FamilyRole? {
+        guard let me = myPubkeyHex else { return nil }
+        return FamilyPermissions.role(of: me, in: familyRoles)
+    }
+
+    /// This phone's own entry in the roles list.
+    public var myFamilyMemberRole: FamilyMemberRole? {
+        guard let me = myPubkeyHex else { return nil }
+        return FamilyPermissions.entry(for: me, in: familyRoles)
+    }
+
+    public var isFamilyAdmin: Bool { myFamilyRole?.isAdmin == true }
+    public var isFamilyFounder: Bool { myFamilyRole == .founder }
+
+    /// This phone's own monitoring level, when the box sent it.
+    public var myVisibilityLevel: FamilyVisibilityLevel? {
+        guard let me = myPubkeyHex else { return nil }
+        return FamilyPermissions.visibilityLevel(for: me, in: familyVisibility)
+    }
+
+    /// Loads roles, visibility and household monitoring for the
+    /// People & permissions section. Each fetch is independent:
+    /// a failure is shown in plain words on the card, and any
+    /// part that did load still shows the box's state.
+    public func loadFamilyPermissions() async {
+        guard let client = signedClient else { return }
+        isLoadingFamilyPermissions = true
+        defer { isLoadingFamilyPermissions = false }
+        var firstError: String?
+        do {
+            familyRoles = try await client.getFamilyRoles()
+        } catch {
+            if firstError == nil { firstError = FriendlyError.message(for: error) }
+        }
+        do {
+            familyVisibility = try await client.getFamilyVisibility()
+        } catch {
+            if firstError == nil { firstError = FriendlyError.message(for: error) }
+        }
+        do {
+            familyMonitoring = try await client.getFamilyMonitoring()
+        } catch {
+            if firstError == nil { firstError = FriendlyError.message(for: error) }
+        }
+        familyPermissionsError = firstError
+    }
+
+    /// Sets a member's role, then re-fetches so the screen shows
+    /// the box's state, not just the local pick.
+    public func setFamilyRole(member: String, role: FamilyRole) async {
+        guard let client = signedClient else { return }
+        familyPermissionsError = nil
+        do {
+            try await client.setFamilyRole(member: member, role: role)
+        } catch {
+            familyPermissionsError = FriendlyError.message(for: error)
+            return
+        }
+        await loadFamilyPermissions()
+    }
+
+    /// Sets a member's visibility level, then re-fetches.
+    public func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async {
+        guard let client = signedClient else { return }
+        familyPermissionsError = nil
+        do {
+            try await client.setFamilyVisibility(member: member, level: level)
+        } catch {
+            familyPermissionsError = FriendlyError.message(for: error)
+            return
+        }
+        await loadFamilyPermissions()
+    }
+
+    /// Turns household monitoring on or off (founder only on the
+    /// box), then re-fetches.
+    public func setFamilyMonitoring(enabled: Bool) async {
+        guard let client = signedClient else { return }
+        familyPermissionsError = nil
+        do {
+            try await client.setFamilyMonitoring(enabled: enabled)
+        } catch {
+            familyPermissionsError = FriendlyError.message(for: error)
+            return
+        }
+        await loadFamilyPermissions()
+    }
+
+    /// Removes a member from the household, then re-fetches.
+    /// Returns true when the box accepted the removal.
+    @discardableResult
+    public func removeFamilyMember(member: String) async -> Bool {
+        guard let client = signedClient else { return false }
+        familyPermissionsError = nil
+        do {
+            try await client.removeFamilyMember(member: member)
+        } catch {
+            familyPermissionsError = FriendlyError.message(for: error)
+            return false
+        }
+        await loadFamilyPermissions()
+        return true
     }
 
     public func loadConversations() async {

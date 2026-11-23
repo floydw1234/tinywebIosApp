@@ -1645,6 +1645,73 @@ public extension TinyWebClient {
         ))
     }
 
+    // People & permissions (Utility Room)
+
+    /// GET /family/roles (signed). Every member with their role.
+    func getFamilyRoles() async throws -> [FamilyMemberRole] {
+        let reply: FamilyRolesResponse = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/family/roles", signed: true
+        ))
+        return reply.members
+    }
+
+    /// POST /family/roles (signed) `{member_pubkey, role}`. The box
+    /// enforces who may set what and answers 403 with a plain
+    /// message when refused; that surfaces as a node error.
+    func setFamilyRole(member: String, role: FamilyRole) async throws {
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/family/roles",
+            body: jsonBody(["member_pubkey": member, "role": role.rawValue]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// GET /family/visibility (signed). Admins get all settings;
+    /// a member gets their own.
+    func getFamilyVisibility() async throws -> [FamilyVisibilitySetting] {
+        let reply: FamilyVisibilityResponse = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/family/visibility", signed: true
+        ))
+        return reply.settings
+    }
+
+    /// PUT /family/visibility (signed) `{member_pubkey, level}` with
+    /// level `none` | `recipients_times` | `full`; admins only,
+    /// Member/Fledgling targets only on the box.
+    func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async throws {
+        _ = try await perform(makeRequest(
+            method: "PUT", nodePath: "/family/visibility",
+            body: jsonBody(["member_pubkey": member, "level": level.rawValue]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// GET /family/monitoring (signed). Readable by every member.
+    func getFamilyMonitoring() async throws -> FamilyMonitoring {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/family/monitoring", signed: true
+        ))
+    }
+
+    /// PUT /family/monitoring (signed) `{enabled}`; founder only.
+    func setFamilyMonitoring(enabled: Bool) async throws {
+        _ = try await perform(makeRequest(
+            method: "PUT", nodePath: "/family/monitoring",
+            body: jsonBody(["enabled": enabled]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST /family/remove (signed) `{member_pubkey}`. The box enforces
+    /// who may remove whom; the founder can never be removed.
+    func removeFamilyMember(member: String) async throws {
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/family/remove",
+            body: jsonBody(["member_pubkey": member]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     // Sync
 
     /// GET /sync/status (signed).

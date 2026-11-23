@@ -29,6 +29,7 @@ struct SettingsView: View {
                         ErrorBanner(model: model)
                         yourFamiliesCard
                         boxSyncCard
+                        PeoplePermissionsCard(model: model)
                         LocationSharingSection(model: model)
                         if model.isPending {
                             PendingCard(model: model)
@@ -43,12 +44,14 @@ struct SettingsView: View {
                 .refreshable {
                     await model.loadUsers()
                     await model.loadSyncStatus()
+                    await model.loadFamilyPermissions()
                 }
             }
             .navigationTitle("Settings")
             .task {
                 if model.users.isEmpty { await model.loadUsers() }
                 await model.loadSyncStatus()
+                await model.loadFamilyPermissions()
             }
             .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(

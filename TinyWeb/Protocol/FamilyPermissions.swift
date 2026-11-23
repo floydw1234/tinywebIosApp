@@ -1,0 +1,375 @@
+import Foundation
+
+/// Household roles from the family box (`GET /family/roles`).
+/// The wire values are `founder`, `super_user`, `user` and
+/// `fledgling`; the screen always shows the plain words.
+public enum FamilyRole: String, Codable, Equatable, CaseIterable {
+    case founder
+    case superUser = "super_user"
+    case user
+    case fledgling
+
+    /// Plain words for the members list and pickers.
+    public var displayName: String {
+        switch self {
+        case .founder: return "Founder"
+        case .superUser: return "Super user"
+        case .user: return "Member"
+        case .fledgling: return "Fledgling"
+        }
+    }
+
+    public var isAdmin: Bool { self == .founder || self == .superUser }
+
+    /// Tolerant parse of a wire role: case, spaces and hyphens
+    /// are normalised, and `member` is accepted for `user`.
+    public init?(wireValue: String) {
+        let normalized = wireValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "-", with: "_")
+        switch normalized {
+        case "founder": self = .founder
+        case "super_user", "superuser": self = .superUser
+        case "user", "member": self = .user
+        case "fledgling": self = .fledgling
+        default: return nil
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let role = FamilyRole(wireValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container, debugDescription: "Unknown family role: \(raw)")
+        }
+        self = role
+    }
+}
+
+/// How much of a member's messaging an admin may see
+/// (`GET`/`PUT /family/visibility`).
+public enum FamilyVisibilityLevel: String, Codable, Equatable, CaseIterable {
+    case none
+    case recipientsTimes = "recipients_times"
+    case full
+
+    /// Plain words for the visibility picker and read-only card.
+    public var displayName: String {
+        switch self {
+        case .none: return "No monitoring"
+        case .recipientsTimes: return "Who they message and when"
+        case .full: return "Full access"
+        }
+    }
+
+    /// Tolerant parse of a wire level.
+    public init?(wireValue: String) {
+        let normalized = wireValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: "recipients_and_times", with: "recipients_times")
+        switch normalized {
+        case "none", "off", "no_monitoring": self = .none
+        case "recipients_times", "recipients+times": self = .recipientsTimes
+        case "full", "full_access": self = .full
+        default: return nil
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let level = FamilyVisibilityLevel(wireValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container, debugDescription: "Unknown visibility level: \(raw)")
+        }
+        self = level
+    }
+}
+
+/// One member and their role, from `GET /family/roles`.
+/// The box sends the member pubkey hex as `member_pubkey`;
+/// that key wins when present, with the older `member`,
+/// `pubkey` and `memberPubkey` spellings still accepted, and
+/// the display name under `username`, `display_name` or
+/// `name`, so a rename on the box does not break decoding.
+public struct FamilyMemberRole: Codable, Equatable, Identifiable {
+    public var member: String
+    public var name: String?
+    public var role: FamilyRole
+
+    public var id: String { member }
+
+    public init(member: String, name: String? = nil, role: FamilyRole) {
+        self.member = member
+        self.name = name
+        self.role = role
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case member, member_pubkey, pubkey, memberPubkey
+        case username, display_name, name
+        case role
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        member = try container.decodeIfPresent(String.self, forKey: .member_pubkey)
+            ?? container.decodeIfPresent(String.self, forKey: .member)
+            ?? container.decodeIfPresent(String.self, forKey: .pubkey)
+            ?? container.decodeIfPresent(String.self, forKey: .memberPubkey)
+            ?? ""
+        name = try container.decodeIfPresent(String.self, forKey: .username)
+            ?? container.decodeIfPresent(String.self, forKey: .display_name)
+            ?? container.decodeIfPresent(String.self, forKey: .name)
+        role = try container.decode(FamilyRole.self, forKey: .role)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(member, forKey: .member_pubkey)
+        try container.encodeIfPresent(name, forKey: .username)
+        try container.encode(role, forKey: .role)
+    }
+}
+
+/// One member's visibility setting, from `GET /family/visibility`.
+public struct FamilyVisibilitySetting: Codable, Equatable, Identifiable {
+    public var member: String
+    public var level: FamilyVisibilityLevel
+
+    public var id: String { member }
+
+    public init(member: String, level: FamilyVisibilityLevel) {
+        self.member = member
+        self.level = level
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case member, member_pubkey, pubkey, memberPubkey
+        case level, visibility
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        member = try container.decodeIfPresent(String.self, forKey: .member_pubkey)
+            ?? container.decodeIfPresent(String.self, forKey: .member)
+            ?? container.decodeIfPresent(String.self, forKey: .pubkey)
+            ?? container.decodeIfPresent(String.self, forKey: .memberPubkey)
+            ?? ""
+        if let decoded = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .level) {
+            level = decoded
+        } else if let decoded = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .visibility) {
+            level = decoded
+        } else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.level,
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Visibility setting has no level"))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(member, forKey: .member_pubkey)
+        try container.encode(level, forKey: .level)
+    }
+}
+
+/// Household monitoring switch, from `GET /family/monitoring`:
+/// `{enabled, set_by, updated_at}`.
+public struct FamilyMonitoring: Codable, Equatable {
+    public var enabled: Bool
+    public var setBy: String
+    public var updatedAt: UInt64
+
+    public init(enabled: Bool, setBy: String = "", updatedAt: UInt64 = 0) {
+        self.enabled = enabled
+        self.setBy = setBy
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, set_by, updated_at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        setBy = try container.decodeIfPresent(String.self, forKey: .set_by) ?? ""
+        updatedAt = try container.decodeIfPresent(UInt64.self, forKey: .updated_at) ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(setBy, forKey: .set_by)
+        try container.encode(updatedAt, forKey: .updated_at)
+    }
+}
+
+/// List reply from `GET /family/roles`. Accepts a bare array
+/// and the `members` / `roles` / `entries` wrappers, so the
+/// list works whichever shape the box sends.
+public struct FamilyRolesResponse: Decodable, Equatable {
+    public var members: [FamilyMemberRole]
+
+    public init(members: [FamilyMemberRole]) {
+        self.members = members
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case members, roles, entries, people
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let bare = try? [FamilyMemberRole](from: decoder) {
+            members = bare
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let listed = try container.decodeIfPresent([FamilyMemberRole].self, forKey: .members) {
+            members = listed
+        } else if let listed = try container.decodeIfPresent([FamilyMemberRole].self, forKey: .roles) {
+            members = listed
+        } else if let listed = try container.decodeIfPresent([FamilyMemberRole].self, forKey: .entries) {
+            members = listed
+        } else if let listed = try container.decodeIfPresent([FamilyMemberRole].self, forKey: .people) {
+            members = listed
+        } else {
+            members = []
+        }
+    }
+}
+
+/// List reply from `GET /family/visibility`. Admins get every
+/// setting; a member gets only their own, which the box may
+/// send as a one-entry list or a single object.
+public struct FamilyVisibilityResponse: Decodable, Equatable {
+    public var settings: [FamilyVisibilitySetting]
+
+    public init(settings: [FamilyVisibilitySetting]) {
+        self.settings = settings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case settings, visibility, members, entries
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let bare = try? [FamilyVisibilitySetting](from: decoder) {
+            settings = bare
+            return
+        }
+        if let single = try? FamilyVisibilitySetting(from: decoder) {
+            settings = [single]
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .settings) {
+            settings = listed
+        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .visibility) {
+            settings = listed
+        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .members) {
+            settings = listed
+        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .entries) {
+            settings = listed
+        } else {
+            settings = []
+        }
+    }
+}
+
+/// Who may do what in People & permissions. This mirrors the
+/// box's own enforcement so the screen only offers actions the
+/// box would accept; the box stays the authority, and any
+/// refusal it still returns is shown in plain words.
+public enum FamilyPermissions {
+
+    public static func role(of member: String, in roles: [FamilyMemberRole]) -> FamilyRole? {
+        roles.first { $0.member.caseInsensitiveCompare(member) == .orderedSame }?.role
+    }
+
+    public static func entry(for member: String, in roles: [FamilyMemberRole]) -> FamilyMemberRole? {
+        roles.first { $0.member.caseInsensitiveCompare(member) == .orderedSame }
+    }
+
+    public static func visibilityLevel(
+        for member: String, in settings: [FamilyVisibilitySetting]
+    ) -> FamilyVisibilityLevel? {
+        settings.first { $0.member.caseInsensitiveCompare(member) == .orderedSame }?.level
+    }
+
+    /// Roles the viewer may assign at all. The founder may use
+    /// the whole picker; a super user may only make Members and
+    /// Fledglings; everyone else may assign nothing. The founder
+    /// role itself is never assignable from the picker.
+    public static func assignableRoles(by viewerRole: FamilyRole?) -> [FamilyRole] {
+        switch viewerRole {
+        case .founder: return [.superUser, .user, .fledgling]
+        case .superUser: return [.user, .fledgling]
+        default: return []
+        }
+    }
+
+    /// Whether tapping this member may open their detail sheet:
+    /// the box would let the viewer manage them. Nobody manages
+    /// themselves, and nobody manages the founder.
+    public static func canManage(
+        viewerRole: FamilyRole?, viewerMember: String?, target: FamilyMemberRole
+    ) -> Bool {
+        guard let viewerRole, let viewerMember else { return false }
+        guard target.member.caseInsensitiveCompare(viewerMember) != .orderedSame else { return false }
+        guard target.role != .founder else { return false }
+        switch viewerRole {
+        case .founder:
+            return true
+        case .superUser:
+            // A super user manages non-admins only.
+            return target.role == .user || target.role == .fledgling
+        case .user, .fledgling:
+            return false
+        }
+    }
+
+    /// Whether the viewer may change this member's visibility:
+    /// admins only, and only for Member/Fledgling targets.
+    public static func canChangeVisibility(
+        viewerRole: FamilyRole?, target: FamilyMemberRole
+    ) -> Bool {
+        guard let viewerRole, viewerRole.isAdmin else { return false }
+        return target.role == .user || target.role == .fledgling
+    }
+
+    /// Whether the viewer may remove this member. The founder
+    /// can never be removed; admins may remove fledglings, and
+    /// only the founder removes Members and Super users.
+    public static func canRemove(
+        viewerRole: FamilyRole?, viewerMember: String?, target: FamilyMemberRole
+    ) -> Bool {
+        guard target.role != .founder else { return false }
+        if let viewerMember,
+           target.member.caseInsensitiveCompare(viewerMember) == .orderedSame {
+            return false
+        }
+        switch viewerRole {
+        case .founder:
+            return true
+        case .superUser:
+            return target.role == .fledgling
+        default:
+            return false
+        }
+    }
+
+    /// Only the founder may change household monitoring.
+    public static func canChangeMonitoring(viewerRole: FamilyRole?) -> Bool {
+        viewerRole == .founder
+    }
+}

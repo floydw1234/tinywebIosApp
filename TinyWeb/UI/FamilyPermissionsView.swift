@@ -1,0 +1,298 @@
+import SwiftUI
+
+/// People & permissions card for the Utility Room: who is in
+/// the household, what role each person has, how much of a
+/// Member/Fledgling's messaging an admin may see, and whether
+/// household monitoring is on. Same glass cards and plain words
+/// as the rest of the app. The box enforces every change; its
+/// refusal is shown in plain words, never swallowed.
+struct PeoplePermissionsCard: View {
+    @ObservedObject var model: AppModel
+    @State private var selectedMemberId: String?
+
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("People & permissions").font(.title3).bold()
+                if let error = model.familyPermissionsError {
+                    Text(error)
+                        .font(.subheadline).foregroundStyle(.red)
+                }
+                if model.isLoadingFamilyPermissions, model.familyRoles.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading people…")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } else if model.isFamilyAdmin {
+                    membersList
+                } else if let own = model.myFamilyMemberRole {
+                    readOnlyCard(own: own)
+                } else if model.familyPermissionsError == nil {
+                    Text("Your role will appear here once the box answers.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                monitoringRow
+            }
+        }
+        .task { await model.loadFamilyPermissions() }
+        .sheet(item: selectedMember) { target in
+            MemberPermissionsSheet(model: model, target: target)
+        }
+    }
+
+    // MARK: Admin members list
+
+    private var membersList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(model.familyRoles) { entry in
+                memberRow(entry)
+            }
+            if model.familyRoles.isEmpty, model.familyPermissionsError == nil {
+                Text("No one is in this household yet.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func memberRow(_ entry: FamilyMemberRole) -> some View {
+        let manageable = FamilyPermissions.canManage(
+            viewerRole: model.myFamilyRole,
+            viewerMember: model.myPubkeyHex,
+            target: entry)
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayName(for: entry)).font(.subheadline)
+                Text(entry.role.displayName)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if manageable {
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if manageable { selectedMemberId = entry.member }
+        }
+        .accessibilityAddTraits(manageable ? .isButton : [])
+    }
+
+    // MARK: Read-only card for non-admin members
+
+    private func readOnlyCard(own: FamilyMemberRole) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row("Your role", own.role.displayName)
+            if let level = model.myVisibilityLevel {
+                row("Your monitoring level", level.displayName)
+            }
+            if let monitoring = model.familyMonitoring {
+                row("Household monitoring", monitoring.enabled ? "On" : "Off")
+            }
+        }
+    }
+
+    // MARK: Household monitoring
+
+    @ViewBuilder
+    private var monitoringRow: some View {
+        if let monitoring = model.familyMonitoring {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Household monitoring: \(monitoring.enabled ? "On" : "Off")")
+                        .font(.subheadline)
+                    Spacer()
+                    Toggle("Household monitoring", isOn: monitoringBinding)
+                        .labelsHidden()
+                        .disabled(!model.isFamilyFounder)
+                }
+                if !model.isFamilyFounder {
+                    Text("Only the founder can change this.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private var monitoringBinding: Binding<Bool> {
+        Binding(
+            get: { model.familyMonitoring?.enabled ?? false },
+            set: { newValue in
+                Task { await model.setFamilyMonitoring(enabled: newValue) }
+            }
+        )
+    }
+
+    // MARK: Helpers
+
+    private var selectedMember: Binding<FamilyMemberRole?> {
+        Binding(
+            get: {
+                guard let selectedMemberId else { return nil }
+                return model.familyRoles.first { $0.member == selectedMemberId }
+            },
+            set: { selectedMemberId = $0?.member }
+        )
+    }
+
+    private func displayName(for entry: FamilyMemberRole) -> String {
+        if let name = entry.name, !name.isEmpty { return name }
+        return model.userName(forPubkeyHex: entry.member)
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top) {
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.subheadline).multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+/// Detail sheet for one manageable member: role picker,
+/// visibility picker (Member/Fledgling targets only) and
+/// removal with a confirmation dialog. Every change goes to
+/// the box and the sheet then shows the re-fetched state.
+struct MemberPermissionsSheet: View {
+    @ObservedObject var model: AppModel
+    let target: FamilyMemberRole
+    @Environment(\.dismiss) private var dismiss
+    @State private var showRemoveConfirmation = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppBackground()
+                ScrollView {
+                    VStack(spacing: 16) {
+                        GlassCard {
+                            VStack(alignment: .leading, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(displayName).font(.title3).bold()
+                                    Text("Currently: \(target.role.displayName)")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                if let error = model.familyPermissionsError {
+                                    Text(error)
+                                        .font(.subheadline).foregroundStyle(.red)
+                                }
+                                rolePicker
+                                if FamilyPermissions.canChangeVisibility(
+                                    viewerRole: model.myFamilyRole, target: target) {
+                                    visibilityPicker
+                                }
+                                if FamilyPermissions.canRemove(
+                                    viewerRole: model.myFamilyRole,
+                                    viewerMember: model.myPubkeyHex,
+                                    target: target) {
+                                    removeButton
+                                }
+                            }
+                        }
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("Person")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .confirmationDialog(
+                "Remove \(displayName) from the household?",
+                isPresented: $showRemoveConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Remove from household", role: .destructive) {
+                    Task {
+                        if await model.removeFamilyMember(member: target.member) {
+                            dismiss()
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("They will no longer be part of this household.")
+            }
+        }
+    }
+
+    private var rolePicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Role").font(.subheadline).foregroundStyle(.secondary)
+            Picker("Role", selection: roleBinding) {
+                ForEach(assignableRoles, id: \.self) { role in
+                    Text(role.displayName).tag(role)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(assignableRoles.isEmpty)
+        }
+    }
+
+    private var visibilityPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Monitoring").font(.subheadline).foregroundStyle(.secondary)
+            Picker("Monitoring", selection: visibilityBinding) {
+                ForEach(FamilyVisibilityLevel.allCases, id: \.self) { level in
+                    Text(level.displayName).tag(level)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+    }
+
+    private var removeButton: some View {
+        Button(role: .destructive) {
+            showRemoveConfirmation = true
+        } label: {
+            Label("Remove from household", systemImage: "person.crop.circle.badge.minus")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass)
+        .padding(.top, 4)
+    }
+
+    // MARK: Bindings (server state is the source of truth)
+
+    private var assignableRoles: [FamilyRole] {
+        FamilyPermissions.assignableRoles(by: model.myFamilyRole)
+    }
+
+    private var currentTarget: FamilyMemberRole {
+        model.familyRoles.first { $0.member == target.member } ?? target
+    }
+
+    private var roleBinding: Binding<FamilyRole> {
+        Binding(
+            get: { currentTarget.role },
+            set: { newRole in
+                guard newRole != currentTarget.role else { return }
+                Task { await model.setFamilyRole(member: target.member, role: newRole) }
+            }
+        )
+    }
+
+    private var visibilityBinding: Binding<FamilyVisibilityLevel> {
+        Binding(
+            get: {
+                FamilyPermissions.visibilityLevel(
+                    for: target.member, in: model.familyVisibility) ?? .none
+            },
+            set: { newLevel in
+                Task { await model.setFamilyVisibility(member: target.member, level: newLevel) }
+            }
+        )
+    }
+
+    private var displayName: String {
+        if let name = currentTarget.name, !name.isEmpty { return name }
+        return model.userName(forPubkeyHex: target.member)
+    }
+}
