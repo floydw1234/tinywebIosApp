@@ -613,14 +613,10 @@ public final class EnrollmentManager {
             guard error.status != nil else { throw error }
             results = try await signed.enrollPendingList()
         }
-        if results.isEmpty {
-            // The box may ignore the invite filter and only
-            // serve the full list; filtering below still keys
-            // strictly on the shown invite.
-            if let listed = try? await signed.enrollPendingList(), !listed.isEmpty {
-                results = listed
-            }
-        }
+        // No second list call when empty: the fallback above has
+        // already listed everything (and its failure surfaces),
+        // and filtering below keys strictly on the shown invite,
+        // so an empty result here is a genuine "nobody waiting".
         var joiners: [PendingJoiner] = []
         for result in results where result.status == "pending"
             && result.invite_id?.lowercased() == inviteId {
