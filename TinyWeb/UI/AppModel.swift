@@ -1685,7 +1685,14 @@ public final class AppModel: ObservableObject {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
         do {
-            familyVisibility = try await client.getFamilyVisibility()
+            // Admins list every setting; anyone else may only
+            // read their own via the box's `?member=` form (a bare
+            // list from a non-admin is 403).
+            if isFamilyAdmin {
+                familyVisibility = try await client.getFamilyVisibility()
+            } else if let me = myPubkeyHex {
+                familyVisibility = try await client.getMyFamilyVisibilitySettings(member: me)
+            }
         } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
@@ -1699,11 +1706,16 @@ public final class AppModel: ObservableObject {
 
     /// Sets a member's role, then re-fetches so the screen shows
     /// the box's state, not just the local pick.
-    public func setFamilyRole(member: String, role: FamilyRole) async {
+    public func setFamilyRole(
+        member: String, role: FamilyRole,
+        fledglingSponsorMemberPubkey: String? = nil
+    ) async {
         guard let client = signedClient else { return }
         familyPermissionsError = nil
         do {
-            try await client.setFamilyRole(member: member, role: role)
+            try await client.setFamilyRole(
+                member: member, role: role,
+                fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey)
         } catch {
             familyPermissionsError = FriendlyError.message(for: error)
             return

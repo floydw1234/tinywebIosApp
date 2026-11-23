@@ -162,6 +162,7 @@ struct MemberPermissionsSheet: View {
     let target: FamilyMemberRole
     @Environment(\.dismiss) private var dismiss
     @State private var showRemoveConfirmation = false
+    @State private var sponsorMemberId: String?
 
     var body: some View {
         NavigationStack {
@@ -181,6 +182,9 @@ struct MemberPermissionsSheet: View {
                                         .font(.subheadline).foregroundStyle(.red)
                                 }
                                 rolePicker
+                                if assignableRoles.contains(.fledgling) {
+                                    sponsorPicker
+                                }
                                 if FamilyPermissions.canChangeVisibility(
                                     viewerRole: model.myFamilyRole, target: target) {
                                     visibilityPicker
@@ -235,6 +239,25 @@ struct MemberPermissionsSheet: View {
         }
     }
 
+    /// Sponsor choice shown when the picked role is Fledgling:
+    /// the box requires `fledgling_sponsor_member_pubkey` then.
+    private var sponsorPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Sponsor").font(.subheadline).foregroundStyle(.secondary)
+            Picker("Sponsor", selection: $sponsorMemberId) {
+                Text("Pick a sponsor").tag(String?.none)
+                ForEach(sponsorCandidates) { entry in
+                    Text(entry.name ?? entry.member).tag(String?.some(entry.member))
+                }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
+    private var sponsorCandidates: [FamilyMemberRole] {
+        model.familyRoles.filter { $0.member != target.member }
+    }
+
     private var visibilityPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Monitoring").font(.subheadline).foregroundStyle(.secondary)
@@ -274,7 +297,11 @@ struct MemberPermissionsSheet: View {
             get: { currentTarget.role },
             set: { newRole in
                 guard newRole != currentTarget.role else { return }
-                Task { await model.setFamilyRole(member: target.member, role: newRole) }
+                Task {
+                    await model.setFamilyRole(
+                        member: target.member, role: newRole,
+                        fledglingSponsorMemberPubkey: newRole == .fledgling ? sponsorMemberId : nil)
+                }
             }
         )
     }
@@ -282,7 +309,7 @@ struct MemberPermissionsSheet: View {
     private var visibilityBinding: Binding<FamilyVisibilityLevel> {
         Binding(
             get: {
-                FamilyPermissions.visibilityLevel(
+                FamilyPermissions.storedVisibilityLevel(
                     for: target.member, in: model.familyVisibility) ?? .none
             },
             set: { newLevel in

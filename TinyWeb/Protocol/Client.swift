@@ -422,6 +422,8 @@ public struct EnrollPendingResult: Codable, Equatable {
     public var device_pubkey: String?
     public var cert_hash: String?
     public var expires_at: UInt64?
+    public var is_fledgling: Bool?
+    public var fledgling_sponsor_member_pubkey: String?
 
     public init(
         status: String,
@@ -433,7 +435,9 @@ public struct EnrollPendingResult: Codable, Equatable {
         member_pubkey: String? = nil,
         device_pubkey: String? = nil,
         cert_hash: String? = nil,
-        expires_at: UInt64? = nil
+        expires_at: UInt64? = nil,
+        is_fledgling: Bool? = nil,
+        fledgling_sponsor_member_pubkey: String? = nil
     ) {
         self.status = status
         self.code = code
@@ -445,6 +449,8 @@ public struct EnrollPendingResult: Codable, Equatable {
         self.device_pubkey = device_pubkey
         self.cert_hash = cert_hash
         self.expires_at = expires_at
+        self.is_fledgling = is_fledgling
+        self.fledgling_sponsor_member_pubkey = fledgling_sponsor_member_pubkey
     }
 }
 
@@ -477,7 +483,10 @@ public struct EnrollPendingListResult: Decodable, Equatable {
                   single.status == "pending" {
             entries = [single]
         } else {
-            entries = []
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Enroll pending reply has no recognised list wrapper"))
         }
     }
 }
@@ -923,7 +932,9 @@ public extension TinyWebClient {
         devicePubkeyHex: String,
         displayName: String,
         deviceCertHex: String,
-        inviteId: String? = nil
+        inviteId: String? = nil,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollBeginResult {
         var fields: [String: Any] = [
             "member_pubkey": memberPubkeyHex,
@@ -933,6 +944,18 @@ public extension TinyWebClient {
         ]
         if let inviteId, !inviteId.isEmpty {
             fields["invite_id"] = inviteId
+        }
+        // The box's begin handler reads only the fledgling
+        // marker (`parse_fledgling_marker`): `is_fledgling` plus
+        // the sponsor. A `role` string is an approve-time field.
+        if role == .fledgling {
+            guard let fledglingSponsorMemberPubkey, !fledglingSponsorMemberPubkey.isEmpty else {
+                throw TinyWebClientError.decoding("A fledgling needs a sponsor: pick a sponsor first.")
+            }
+            fields["is_fledgling"] = true
+            fields["fledgling_sponsor_member_pubkey"] = fledglingSponsorMemberPubkey
+        } else if role != nil {
+            fields["is_fledgling"] = false
         }
         let body = try jsonBody(fields)
         return try await performJSON(makeRequest(
@@ -1013,7 +1036,9 @@ public extension TinyWebClient {
         approverMemberPubkeyHex: String,
         approverDevicePubkeyHex: String,
         presenceNonceHex: String,
-        presenceSignatureHex: String
+        presenceSignatureHex: String,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollApproveResult {
         try await enrollApprove(
             identification: ["code": code],
@@ -1022,7 +1047,9 @@ public extension TinyWebClient {
             approverMemberPubkeyHex: approverMemberPubkeyHex,
             approverDevicePubkeyHex: approverDevicePubkeyHex,
             presenceNonceHex: presenceNonceHex,
-            presenceSignatureHex: presenceSignatureHex
+            presenceSignatureHex: presenceSignatureHex,
+            role: role,
+            fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
         )
     }
 
@@ -1036,7 +1063,9 @@ public extension TinyWebClient {
         approverMemberPubkeyHex: String,
         approverDevicePubkeyHex: String,
         presenceNonceHex: String,
-        presenceSignatureHex: String
+        presenceSignatureHex: String,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollApproveResult {
         try await enrollApprove(
             identification: ["code_hash": codeHash],
@@ -1045,7 +1074,9 @@ public extension TinyWebClient {
             approverMemberPubkeyHex: approverMemberPubkeyHex,
             approverDevicePubkeyHex: approverDevicePubkeyHex,
             presenceNonceHex: presenceNonceHex,
-            presenceSignatureHex: presenceSignatureHex
+            presenceSignatureHex: presenceSignatureHex,
+            role: role,
+            fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
         )
     }
 
@@ -1056,7 +1087,9 @@ public extension TinyWebClient {
         approverMemberPubkeyHex: String,
         approverDevicePubkeyHex: String,
         presenceNonceHex: String,
-        presenceSignatureHex: String
+        presenceSignatureHex: String,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollApproveResult {
         var fields: [String: Any] = [
             "timestamp": NSNumber(value: timestamp),
@@ -1067,6 +1100,15 @@ public extension TinyWebClient {
             "presence_signature": presenceSignatureHex,
         ]
         for (key, value) in identification { fields[key] = value }
+        if let role {
+            fields["role"] = role.rawValue
+        }
+        if role == .fledgling {
+            guard let fledglingSponsorMemberPubkey, !fledglingSponsorMemberPubkey.isEmpty else {
+                throw TinyWebClientError.decoding("A fledgling needs a sponsor: pick a sponsor first.")
+            }
+            fields["fledgling_sponsor_member_pubkey"] = fledglingSponsorMemberPubkey
+        }
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/approve",
             body: jsonBody(fields),
@@ -1724,24 +1766,54 @@ public extension TinyWebClient {
         return reply.members
     }
 
-    /// POST /family/roles (signed) `{member_pubkey, role}`. The box
+    /// POST /family/roles (signed) `{member_pubkey, role}` plus
+    /// `fledgling_sponsor_member_pubkey` when the role is
+    /// fledgling (box `handle_family_roles_set` requires it then,
+    /// and rejects a sponsor for any other role). The box
     /// enforces who may set what and answers 403 with a plain
     /// message when refused; that surfaces as a node error.
-    func setFamilyRole(member: String, role: FamilyRole) async throws {
+    func setFamilyRole(
+        member: String, role: FamilyRole,
+        fledglingSponsorMemberPubkey: String? = nil
+    ) async throws {
+        var fields: [String: Any] = ["member_pubkey": member, "role": role.rawValue]
+        if role == .fledgling {
+            guard let fledglingSponsorMemberPubkey, !fledglingSponsorMemberPubkey.isEmpty else {
+                throw TinyWebClientError.decoding("A fledgling needs a sponsor: pick a sponsor first.")
+            }
+            fields["fledgling_sponsor_member_pubkey"] = fledglingSponsorMemberPubkey
+        }
         _ = try await perform(makeRequest(
             method: "POST", nodePath: "/family/roles",
-            body: jsonBody(["member_pubkey": member, "role": role.rawValue]),
+            body: jsonBody(fields),
             contentType: "application/json", signed: true
         ))
     }
 
-    /// GET /family/visibility (signed). Admins get all settings;
-    /// a member gets their own.
+    /// GET /family/visibility (signed, list form). Admins only on
+    /// the box: a bare list from a non-admin is 403.
     func getFamilyVisibility() async throws -> [FamilyVisibilitySetting] {
         let reply: FamilyVisibilityResponse = try await performJSON(makeRequest(
             method: "GET", nodePath: "/family/visibility", signed: true
         ))
         return reply.settings
+    }
+
+    /// GET /family/visibility?member=<own hex> (signed): the
+    /// "my setting" form the box serves to any member for
+    /// themselves (`handle_family_visibility_get`). Returns the
+    /// full response so callers can also read
+    /// `monitoring_enabled` and the effective level.
+    func getMyFamilyVisibility(member: String) async throws -> FamilyVisibilityResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/family/visibility",
+            query: "member=\(member)", signed: true
+        ))
+    }
+
+    /// Convenience: just my setting rows via the `?member=` form.
+    func getMyFamilyVisibilitySettings(member: String) async throws -> [FamilyVisibilitySetting] {
+        try await getMyFamilyVisibility(member: member).settings
     }
 
     /// PUT /family/visibility (signed) `{member_pubkey, level}` with

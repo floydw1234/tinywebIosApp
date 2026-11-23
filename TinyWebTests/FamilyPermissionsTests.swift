@@ -65,6 +65,47 @@ final class FamilyPermissionsTests: XCTestCase {
         XCTAssertEqual(own.settings, [FamilyVisibilitySetting(member: "cc33", level: .full)])
     }
 
+    /// Box exact list shape (`handle_family_visibility_get`):
+    /// `{"visibility":[{member_pubkey,level,effective_level,set_by,updated_at}],"monitoring_enabled":…}`.
+    func testVisibilityDecodesBoxListWithEffectiveLevel() throws {
+        let data = Data(#"{"visibility":[{"member_pubkey":"cc33","level":"full","effective_level":"none","set_by":"aa11","updated_at":1700000000}],"monitoring_enabled":false}"#.utf8)
+        let reply = try JSONDecoder().decode(FamilyVisibilityResponse.self, from: data)
+        XCTAssertEqual(reply.monitoringEnabled, false)
+        XCTAssertEqual(reply.settings.count, 1)
+        XCTAssertEqual(reply.settings[0].level, .full)
+        XCTAssertEqual(reply.settings[0].effectiveLevel, .none)
+        XCTAssertEqual(
+            FamilyPermissions.visibilityLevel(for: "cc33", in: reply.settings), .none)
+        XCTAssertEqual(
+            FamilyPermissions.storedVisibilityLevel(for: "cc33", in: reply.settings), .full)
+    }
+
+    /// Box exact `?member=` single shape.
+    func testVisibilityDecodesBoxSingleMemberShape() throws {
+        let data = Data(#"{"member_pubkey":"cc33","level":"recipients_and_times","effective_level":"recipients_and_times","monitoring_enabled":true}"#.utf8)
+        let reply = try JSONDecoder().decode(FamilyVisibilityResponse.self, from: data)
+        XCTAssertEqual(reply.monitoringEnabled, true)
+        XCTAssertEqual(reply.settings, [
+            FamilyVisibilitySetting(member: "cc33", level: .recipientsTimes, effectiveLevel: .recipientsTimes),
+        ])
+    }
+
+    func testUnknownWrapperThrowsInsteadOfEmptyList() {
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            FamilyRolesResponse.self, from: Data(#"{"people2":[]}"#.utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            FamilyVisibilityResponse.self, from: Data(#"{"settings2":[]}"#.utf8)))
+    }
+
+    func testMissingMemberKeyIsDecodeError() {
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            FamilyRolesResponse.self,
+            from: Data(#"{"members":[{"username":"Will","role":"founder"}]}"#.utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            FamilyVisibilityResponse.self,
+            from: Data(#"{"visibility":[{"level":"full"}]}"#.utf8)))
+    }
+
     func testMonitoringDecodesBoxShape() throws {
         let data = Data(#"{"enabled":true,"set_by":"aa11","updated_at":1700000000}"#.utf8)
         let monitoring = try JSONDecoder().decode(FamilyMonitoring.self, from: data)
@@ -269,6 +310,42 @@ final class FamilyPermissionsTests: XCTestCase {
         XCTAssertEqual(seenPath, "/api/family/remove")
         XCTAssertEqual(seenMethod, "POST")
         XCTAssertEqual(seenFields["member_pubkey"] as? String, "dd44")
+    }
+
+    func testSetFledglingRoleSendsSponsor() async throws {
+        var seenFields: [String: Any] = [:]
+        let client = stubClient { request in
+            seenFields = self.bodyFields(request)
+            return (200, Data(#"{"member_pubkey":"cc33","role":"fledgling"}"#.utf8))
+        }.withIdentity(try identity())
+        try await client.setFamilyRole(
+            member: "cc33", role: .fledgling, fledglingSponsorMemberPubkey: "aa11")
+        XCTAssertEqual(seenFields["member_pubkey"] as? String, "cc33")
+        XCTAssertEqual(seenFields["role"] as? String, "fledgling")
+        XCTAssertEqual(seenFields["fledgling_sponsor_member_pubkey"] as? String, "aa11")
+    }
+
+    func testSetFledglingRoleWithoutSponsorFailsLocally() async throws {
+        let client = stubClient { _ in (200, Data(#"{"ok":true}"#.utf8)) }
+            .withIdentity(try identity())
+        do {
+            try await client.setFamilyRole(member: "cc33", role: .fledgling)
+            XCTFail("Expected a local sponsor failure")
+        } catch let error as TinyWebClientError {
+            XCTAssertTrue(error.message.contains("sponsor"))
+        }
+    }
+
+    func testGetMyFamilyVisibilityUsesMemberQuery() async throws {
+        var seenQuery: String?
+        let client = stubClient { request in
+            seenQuery = request.url?.query
+            return (200, Data(#"{"member_pubkey":"cc33","level":"full","effective_level":"none","monitoring_enabled":false}"#.utf8))
+        }.withIdentity(try identity())
+        let reply = try await client.getMyFamilyVisibility(member: "cc33")
+        XCTAssertEqual(seenQuery, "member=cc33")
+        XCTAssertEqual(reply.monitoringEnabled, false)
+        XCTAssertEqual(reply.settings[0].effectiveLevel, .none)
     }
 
     func testRefusedRoleChangeSurfacesServerMessageInPlainWords() async throws {

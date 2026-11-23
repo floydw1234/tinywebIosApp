@@ -163,6 +163,8 @@ public struct PendingJoiner: Equatable {
     public var certHash: String // hex, 32 bytes
     public var expiresAt: UInt64?
     public var inviteId: String?
+    public var isFledgling: Bool
+    public var fledglingSponsorMemberPubkey: String?
 
     public init(
         code: String,
@@ -173,7 +175,9 @@ public struct PendingJoiner: Equatable {
         certHash: String,
         expiresAt: UInt64? = nil,
         inviteId: String? = nil,
-        codeHash: String? = nil
+        codeHash: String? = nil,
+        isFledgling: Bool = false,
+        fledglingSponsorMemberPubkey: String? = nil
     ) {
         self.code = code
         self.codeHash = codeHash
@@ -184,6 +188,8 @@ public struct PendingJoiner: Equatable {
         self.certHash = certHash
         self.expiresAt = expiresAt
         self.inviteId = inviteId
+        self.isFledgling = isFledgling
+        self.fledglingSponsorMemberPubkey = fledglingSponsorMemberPubkey
     }
 
     /// True when this pending is named by its code hash (the
@@ -454,7 +460,11 @@ public final class EnrollmentManager {
     /// path omits it. Re-beginning is also the retry path after
     /// an expiry.
     @discardableResult
-    public func begin(inviteId: String? = nil) async throws -> EnrollBeginResult {
+    public func begin(
+        inviteId: String? = nil,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
+    ) async throws -> EnrollBeginResult {
         await ensureBoxTlsFingerprint()
         guard let meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
         _ = try identity() // fail loudly if the seeds are gone
@@ -476,7 +486,9 @@ public final class EnrollmentManager {
             devicePubkeyHex: meta.devicePubkey,
             displayName: meta.displayName,
             deviceCertHex: certHex,
-            inviteId: normalizedInvite
+            inviteId: normalizedInvite,
+            role: role,
+            fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
         )
         var updated = meta
         updated.phase = .pending
@@ -553,7 +565,9 @@ public final class EnrollmentManager {
             certHash: certHash,
             expiresAt: result.expires_at,
             inviteId: result.invite_id,
-            codeHash: (hash?.isEmpty == false ? hash : nil)
+            codeHash: (hash?.isEmpty == false ? hash : nil),
+            isFledgling: result.is_fledgling ?? false,
+            fledglingSponsorMemberPubkey: result.fledgling_sponsor_member_pubkey
         )
     }
 
@@ -723,7 +737,9 @@ public final class EnrollmentManager {
     public func approvePendingJoin(
         _ pending: PendingJoiner,
         presenceNonceHex: String,
-        presenceSignatureHex: String
+        presenceSignatureHex: String,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollApproveResult {
         let approver: TinyWebIdentity
         do {
@@ -753,7 +769,9 @@ public final class EnrollmentManager {
                 approverMemberPubkeyHex: approver.memberPubkeyHex,
                 approverDevicePubkeyHex: approver.devicePubkeyHex,
                 presenceNonceHex: presenceNonceHex,
-                presenceSignatureHex: presenceSignatureHex
+                presenceSignatureHex: presenceSignatureHex,
+                role: role,
+                fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
             )
         }
         guard let codeHash = pending.codeHash, !codeHash.isEmpty else {
@@ -767,7 +785,9 @@ public final class EnrollmentManager {
             approverMemberPubkeyHex: approver.memberPubkeyHex,
             approverDevicePubkeyHex: approver.devicePubkeyHex,
             presenceNonceHex: presenceNonceHex,
-            presenceSignatureHex: presenceSignatureHex
+            presenceSignatureHex: presenceSignatureHex,
+            role: role,
+            fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
         )
     }
 
