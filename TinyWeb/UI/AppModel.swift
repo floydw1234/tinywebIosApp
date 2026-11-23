@@ -1367,8 +1367,20 @@ public final class AppModel: ObservableObject {
             let found = try await enrollmentManager.lookupPendingJoins(inviteId: inviteId)
             Self.presenceLog.info(
                 "Presence pending lookup for invite id=\(inviteId, privacy: .public) found=\(found.count)")
-            for joiner in found { rememberPendingJoiner(joiner) }
-            pendingJoiner = found.first ?? pendingJoiner
+            // Each refresh is authoritative for this invite:
+            // joiners the box no longer lists (expired, approved
+            // elsewhere, abandoned) are pruned, not kept forever.
+            var deduped: [PendingJoiner] = []
+            for joiner in found
+            where !deduped.contains(where: { $0.approvalKey == joiner.approvalKey }) {
+                deduped.append(joiner)
+            }
+            knownPendingJoiners = deduped
+            pendingJoiner = deduped.first
+            joinApprovalErrors = joinApprovalErrors.filter { key, _ in
+                deduped.contains(where: { $0.approvalKey == key })
+            }
+            presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
         } catch {
             Self.presenceLog.error(
                 "Presence pending lookup failed, will retry: \(error.localizedDescription, privacy: .public)")
