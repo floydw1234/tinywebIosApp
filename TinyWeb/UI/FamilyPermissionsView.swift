@@ -57,7 +57,10 @@ struct PeoplePermissionsCard: View {
 
     @ViewBuilder
     private func memberRow(_ entry: FamilyMemberRole) -> some View {
-        let manageable = FamilyPermissions.canManage(
+        // While the last load failed the rows are stale: show them,
+        // but do not let them be acted on until a load succeeds.
+        let manageable = model.familyPermissionsError == nil
+            && FamilyPermissions.canManage(
             viewerRole: model.myFamilyRole,
             viewerMember: model.myPubkeyHex,
             target: entry)
@@ -107,7 +110,9 @@ struct PeoplePermissionsCard: View {
                     Spacer()
                     Toggle("Household monitoring", isOn: monitoringBinding)
                         .labelsHidden()
-                        .disabled(!model.isFamilyFounder)
+                        .disabled(!model.isFamilyFounder
+                            || model.isChangingFamilyMonitoring
+                            || model.isLoadingFamilyPermissions)
                 }
                 if !model.isFamilyFounder {
                     Text("Only the founder can change this.")
@@ -173,7 +178,7 @@ struct MemberPermissionsSheet: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(displayName).font(.title3).bold()
-                                    Text("Currently: \(target.role.displayName)")
+                                    Text("Currently: \(currentTarget.role.displayName)")
                                         .font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 if let error = model.familyPermissionsError {
@@ -182,13 +187,13 @@ struct MemberPermissionsSheet: View {
                                 }
                                 rolePicker
                                 if FamilyPermissions.canChangeVisibility(
-                                    viewerRole: model.myFamilyRole, target: target) {
+                                    viewerRole: model.myFamilyRole, target: currentTarget) {
                                     visibilityPicker
                                 }
                                 if FamilyPermissions.canRemove(
                                     viewerRole: model.myFamilyRole,
                                     viewerMember: model.myPubkeyHex,
-                                    target: target) {
+                                    target: currentTarget) {
                                     removeButton
                                 }
                             }
@@ -235,6 +240,10 @@ struct MemberPermissionsSheet: View {
         }
     }
 
+    private var monitoringEnabled: Bool {
+        model.familyMonitoring?.enabled == true
+    }
+
     private var visibilityPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Monitoring").font(.subheadline).foregroundStyle(.secondary)
@@ -245,6 +254,13 @@ struct MemberPermissionsSheet: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
+            // The box refuses any non-`none` level while household
+            // monitoring is off, so do not offer them until it is on.
+            .disabled(!monitoringEnabled)
+            if !monitoringEnabled {
+                Text("Turn on household monitoring first.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -283,10 +299,14 @@ struct MemberPermissionsSheet: View {
         Binding(
             get: {
                 FamilyPermissions.visibilityLevel(
-                    for: target.member, in: model.familyVisibility) ?? .none
+                    for: currentTarget.member, in: model.familyVisibility) ?? .none
             },
             set: { newLevel in
-                Task { await model.setFamilyVisibility(member: target.member, level: newLevel) }
+                let currentLevel = FamilyPermissions.visibilityLevel(
+                    for: currentTarget.member, in: model.familyVisibility) ?? .none
+                guard newLevel != currentLevel else { return }
+                guard monitoringEnabled || newLevel == .none else { return }
+                Task { await model.setFamilyVisibility(member: currentTarget.member, level: newLevel) }
             }
         )
     }

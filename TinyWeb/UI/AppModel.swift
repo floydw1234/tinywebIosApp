@@ -187,6 +187,9 @@ public final class AppModel: ObservableObject {
     /// detail sheet; nil when the last load/change succeeded.
     @Published public private(set) var familyPermissionsError: String?
     @Published public private(set) var isLoadingFamilyPermissions: Bool = false
+    /// True while a monitoring toggle write is in flight; toggle
+    /// writes are serialized so quick flips cannot race.
+    @Published public private(set) var isChangingFamilyMonitoring: Bool = false
 
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
@@ -1761,6 +1764,12 @@ public final class AppModel: ObservableObject {
     /// box), then re-fetches.
     public func setFamilyMonitoring(enabled: Bool) async {
         guard let client = signedClient else { return }
+        // Serialize toggle writes: a flip while one is in flight
+        // is dropped rather than racing a second concurrent PUT.
+        guard !isChangingFamilyMonitoring else { return }
+        guard enabled != (familyMonitoring?.enabled ?? false) else { return }
+        isChangingFamilyMonitoring = true
+        defer { isChangingFamilyMonitoring = false }
         familyPermissionsError = nil
         do {
             try await client.setFamilyMonitoring(enabled: enabled)
