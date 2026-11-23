@@ -30,7 +30,7 @@ final class AnnouncementTests: XCTestCase {
         return Data(bytes: &x, count: 8)
     }
 
-    func testAnnouncementDigestHandComputed() {
+    func testAnnouncementDigestHandComputed() throws {
         let ann = twFill(0x11, 16)
         let member = twFill(0x31, 32)
         let device = twFill(0x32, 32)
@@ -41,7 +41,7 @@ final class AnnouncementTests: XCTestCase {
         input.append(member); input.append(device)
         let expected = Data(SHA256.hash(data: input))
         XCTAssertEqual(
-            Digests.announcementDigest(
+            try Digests.announcementDigest(
                 announcementId: ann, text: "dinner is ready",
                 createdAt: 1_700_000_000,
                 actorMemberPubkey: member, actorDevicePubkey: device),

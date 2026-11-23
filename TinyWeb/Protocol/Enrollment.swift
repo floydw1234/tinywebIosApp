@@ -260,17 +260,21 @@ public final class EnrollmentManager {
         guard meta.tlsCertSha256 != normalized else { return false }
         meta.tlsCertSha256 = normalized
         try store.saveMeta(meta)
-        refreshClientTlsPin()
+        try refreshClientTlsPin()
         return true
     }
 
-    private func storedTlsPin() -> String? {
-        try? store.loadMeta()?.tlsCertSha256
+    /// The stored pin, or nil when there is no meta/pin. A
+    /// Keychain load FAILURE is not "no pin": it throws, so
+    /// callers fail closed instead of silently rebuilding an
+    /// unpinned client for a previously pinned family.
+    private func storedTlsPin() throws -> String? {
+        try store.loadMeta()?.tlsCertSha256
     }
 
-    private func refreshClientTlsPin() {
+    private func refreshClientTlsPin() throws {
         var config = client.configuration
-        config.tlsCertSha256 = storedTlsPin()
+        config.tlsCertSha256 = try storedTlsPin()
         client = client.withConfiguration(config)
     }
 
@@ -279,7 +283,16 @@ public final class EnrollmentManager {
     /// Best-effort: older boxes and test stubs may omit
     /// `/node/info`; enrollment replies can still supply the pin.
     public func ensureBoxTlsFingerprint() async {
-        if storedTlsPin() != nil { return }
+        // A Keychain failure here must not read as "no pin" and
+        // trigger a fresh unauthenticated learn: fail closed and
+        // keep whatever pin the client already carries.
+        let existingPin: String?
+        do {
+            existingPin = try storedTlsPin()
+        } catch {
+            return
+        }
+        if existingPin != nil { return }
         if TlsPinning.normalizeFingerprint(client.configuration.tlsCertSha256) != nil {
             return
         }
@@ -299,7 +312,9 @@ public final class EnrollmentManager {
     public func clientForNode(_ baseURL: URL) -> TinyWebClient {
         client.withConfiguration(TinyWebClientConfiguration(
             baseURL: baseURL, apiKey: client.configuration.apiKey,
-            tlsCertSha256: storedTlsPin()))
+            // On a Keychain failure keep the client's current pin
+            // rather than silently downgrading to unpinned.
+            tlsCertSha256: (try? storedTlsPin()) ?? client.configuration.tlsCertSha256))
     }
 
     /// A manager for one family: the given scoped store, this
@@ -408,7 +423,14 @@ public final class EnrollmentManager {
     /// requires `recovery_pubkey` in that contract, so an
     /// ephemeral recovery keypair is generated for the request
     /// only; its seed is discarded at once — never stored,
-    /// returned or shown, and there is no recovery card.
+    /// returned or shown, and there is no recovery card. Known
+    /// wart (review finding): the box registers that destroyed
+    /// key as a "backup card" recovery approver that can never
+    /// sign. Kept deliberately — the box requires the field, so
+    /// not sending one would break founder setup entirely; the
+    /// honest fix is a box change making `recovery_pubkey`
+    /// optional (or real backup-seed storage), not a client
+    /// that cannot set up a household.
     ///
     /// Nothing is stored until the node accepts: on any failure
     /// (including the 409 for an already-set-up household) the
@@ -500,7 +522,7 @@ public final class EnrollmentManager {
             updated.tlsCertSha256 = fromReply
         }
         try store.saveMeta(updated)
-        refreshClientTlsPin()
+        try refreshClientTlsPin()
         return result
     }
 
@@ -860,7 +882,7 @@ public final class EnrollmentManager {
         // fails, and the app loads nobody (the multi-family
         // switch bug: people lists came back empty).
         var config = configuration
-        if let pin = storedTlsPin() {
+        if let pin = try storedTlsPin() {
             config.tlsCertSha256 = pin
         }
         return client.withConfiguration(config).withIdentity(try identity())

@@ -54,7 +54,7 @@ public enum MissedNotes {
             voiceFormat: voiceBlobId.isEmpty ? "" : voiceFormat
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.missedNoteDigest(note: record),
+            message: try Digests.missedNoteDigest(note: record),
             secretKey: identity.device.secretKey
         )
         let payload = record.encoded()

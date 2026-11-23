@@ -53,7 +53,7 @@ public enum Calls {
             createdAt: now
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.callSignalDigest(signal: record),
+            message: try Digests.callSignalDigest(signal: record),
             secretKey: identity.device.secretKey
         )
         let payloadBytes = record.encoded()
@@ -87,10 +87,11 @@ public enum Calls {
 
     /// Verifies a record's device signature over TWCALL.
     public static func verify(_ signal: CallSignal) -> Bool {
-        guard signal.fromDevicePubkey.count == 32, signal.signature.count == 64 else { return false }
+        guard signal.fromDevicePubkey.count == 32, signal.signature.count == 64,
+              let digest = try? Digests.callSignalDigest(signal: signal) else { return false }
         return SodiumKit.verifyDetached(
             signature: signal.signature,
-            message: Digests.callSignalDigest(signal: signal),
+            message: digest,
             publicKey: signal.fromDevicePubkey
         )
     }

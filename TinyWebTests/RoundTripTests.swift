@@ -111,8 +111,8 @@ final class RoundTripTests: XCTestCase {
         )
         XCTAssertEqual(try GroupKeyShare(decoding: share.encoded()), share)
         XCTAssertEqual(
-            Digests.groupShareDigest(share: share),
-            Digests.groupShareDigest(
+            try Digests.groupShareDigest(share: share),
+            try Digests.groupShareDigest(
                 groupId: share.groupId,
                 sessionId: share.sessionId,
                 senderMemberPubkey: share.senderMemberPubkey,

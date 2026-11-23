@@ -129,7 +129,7 @@ public enum Announcements {
             actorDevicePubkey: identity.device.publicKey
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.announcementDigest(record: record),
+            message: try Digests.announcementDigest(record: record),
             secretKey: identity.device.secretKey
         )
         let payload = record.encoded()
@@ -160,10 +160,11 @@ public enum Announcements {
         guard record.announcementId.count == 16,
               record.actorMemberPubkey.count == 32,
               record.actorDevicePubkey.count == 32,
-              record.signature.count == 64 else { return false }
+              record.signature.count == 64,
+              let digest = try? Digests.announcementDigest(record: record) else { return false }
         return SodiumKit.verifyDetached(
             signature: record.signature,
-            message: Digests.announcementDigest(record: record),
+            message: digest,
             publicKey: record.actorDevicePubkey
         )
     }

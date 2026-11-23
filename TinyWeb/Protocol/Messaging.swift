@@ -286,7 +286,7 @@ public enum Messaging {
         record.updatedAt = existing.map { max(now, $0.updatedAt + 1) } ?? now
         record.deleted = deleted
         record.signature = try SodiumKit.signDetached(
-            message: Digests.calendarEventDigest(event: record),
+            message: try Digests.calendarEventDigest(event: record),
             secretKey: identity.device.secretKey
         )
         let payload = record.encoded()
@@ -329,25 +329,30 @@ public extension NodeEvent {
     /// The stored record an update/tombstone builds on, mirroring
     /// `existingFrom` in Events.tsx (actor/signature filled in at
     /// build time by `Messaging.buildEventEnvelope`).
+    /// Throws when the stored hex ids do not decode: substituting
+    /// empty keys would produce a confidently wrong digest the
+    /// box then rejects with an opaque verification error.
     var existingRecord: CalendarEvent {
-        CalendarEvent(
-            eventId: (try? TinyWebHex.decode(event_id)) ?? Data(),
-            title: title,
-            notes: notes,
-            location: location,
-            startUnix: start_unix,
-            endUnix: end_unix,
-            timezone: timezone,
-            allDay: all_day,
-            rrule: rrule,
-            createdBy: (try? TinyWebHex.decode(created_by)) ?? Data(),
-            actorMemberPubkey: Data(),
-            actorDevicePubkey: Data(),
-            createdAt: created_at,
-            updatedAt: updated_at,
-            deleted: deleted,
-            signature: Data()
-        )
+        get throws {
+            try CalendarEvent(
+                eventId: TinyWebHex.decode(event_id),
+                title: title,
+                notes: notes,
+                location: location,
+                startUnix: start_unix,
+                endUnix: end_unix,
+                timezone: timezone,
+                allDay: all_day,
+                rrule: rrule,
+                createdBy: TinyWebHex.decode(created_by),
+                actorMemberPubkey: Data(),
+                actorDevicePubkey: Data(),
+                createdAt: created_at,
+                updatedAt: updated_at,
+                deleted: deleted,
+                signature: Data()
+            )
+        }
     }
 
     var eventFields: Messaging.EventFields {

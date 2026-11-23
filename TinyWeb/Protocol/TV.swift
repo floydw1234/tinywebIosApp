@@ -178,7 +178,7 @@ public enum TV {
             actorDevicePubkey: identity.device.publicKey
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.tvStateDigest(state: record), secretKey: identity.device.secretKey
+            message: try Digests.tvStateDigest(state: record), secretKey: identity.device.secretKey
         )
         return try envelope(
             payload: record.encoded(), contentType: TinyWebContentType.tvState,
@@ -196,7 +196,7 @@ public enum TV {
             actorDevicePubkey: identity.device.publicKey
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.couchSeatDigest(seat: record), secretKey: identity.device.secretKey
+            message: try Digests.couchSeatDigest(seat: record), secretKey: identity.device.secretKey
         )
         return try envelope(
             payload: record.encoded(), contentType: TinyWebContentType.couchSeat,
@@ -217,7 +217,7 @@ public enum TV {
             actorDevicePubkey: identity.device.publicKey
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.couchChatDigest(chat: record), secretKey: identity.device.secretKey
+            message: try Digests.couchChatDigest(chat: record), secretKey: identity.device.secretKey
         )
         return try envelope(
             payload: record.encoded(), contentType: TinyWebContentType.couchChat,

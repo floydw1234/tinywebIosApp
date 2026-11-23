@@ -203,7 +203,7 @@ public enum Reactions {
             actorDevicePubkey: identity.device.publicKey
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.reactionDigest(reaction: record),
+            message: try Digests.reactionDigest(reaction: record),
             secretKey: identity.device.secretKey
         )
         let payload = record.encoded()

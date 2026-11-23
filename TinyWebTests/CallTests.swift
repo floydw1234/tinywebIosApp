@@ -34,7 +34,7 @@ final class CallTests: XCTestCase {
 
     // MARK: Digest (byte-for-byte against the spec)
 
-    func testCallSignalDigestHandComputed() {
+    func testCallSignalDigestHandComputed() throws {
         let callId = twFill(0x11, 16)
         let fromMember = twFill(0x21, 32)
         let fromDevice = twFill(0x22, 32)
@@ -59,7 +59,7 @@ final class CallTests: XCTestCase {
         input.append(Data(bytes: &ts, count: 8))
         let expected = Data(SHA256.hash(data: input))
         XCTAssertEqual(
-            Digests.callSignalDigest(
+            try Digests.callSignalDigest(
                 callId: callId, kind: "invite",
                 fromMemberPubkey: fromMember, fromDevicePubkey: fromDevice,
                 toMemberPubkey: toMember, toDevicePubkey: toDevice,
@@ -79,7 +79,7 @@ final class CallTests: XCTestCase {
         lp(Data(), into: &emptyInput)
         emptyInput.append(Data(bytes: &ts, count: 8))
         XCTAssertEqual(
-            Digests.callSignalDigest(
+            try Digests.callSignalDigest(
                 callId: callId, kind: "end",
                 fromMemberPubkey: fromMember, fromDevicePubkey: fromDevice,
                 toMemberPubkey: toMember, toDevicePubkey: toDevice,
@@ -172,7 +172,7 @@ final class CallTests: XCTestCase {
             XCTAssertTrue(Calls.verify(record), "\(kind): signature must verify over TWCALL")
             XCTAssertTrue(SodiumKit.verifyDetached(
                 signature: record.signature,
-                message: Digests.callSignalDigest(signal: record),
+                message: try Digests.callSignalDigest(signal: record),
                 publicKey: device.publicKey
             ), "\(kind): signature must verify with the sender device key")
 

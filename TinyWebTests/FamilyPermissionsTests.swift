@@ -348,6 +348,30 @@ final class FamilyPermissionsTests: XCTestCase {
         XCTAssertEqual(reply.settings[0].effectiveLevel, .none)
     }
 
+    /// Box `handle_get_users` omits null fields per row: a sparse
+    /// row must degrade alone, never empty the whole list.
+    func testGetUsersSkipsSparseRows() async throws {
+        let client = stubClient { _ in
+            (200, Data(#"{"users":[{"pubkey":"aa11","username":"Will","age":40},{"username":"Ghost"},{"pubkey":"bb22"}]}"#.utf8))
+        }.withIdentity(try identity())
+        let users = try await client.getUsers()
+        XCTAssertEqual(users.map(\.pubkey), ["aa11", "bb22"])
+        XCTAssertEqual(users[0].username, "Will")
+        XCTAssertEqual(users[1].username, TinyWebHex.short("bb22"))
+    }
+
+    func testRecordDigestsRejectBadLengths() throws {
+        XCTAssertThrowsError(try Digests.calendarEventDigest(event: CalendarEvent(
+            eventId: Data(repeating: 1, count: 15), title: "", notes: "", location: "",
+            startUnix: 0, endUnix: 0, timezone: "", allDay: false, rrule: "",
+            createdBy: Data(repeating: 2, count: 32),
+            actorMemberPubkey: Data(repeating: 3, count: 32),
+            actorDevicePubkey: Data(repeating: 4, count: 32),
+            createdAt: 0, updatedAt: 0, deleted: false, signature: Data()))) {
+            XCTAssertEqual($0 as? DigestError, .invalidIdLength("event_id"))
+        }
+    }
+
     func testRefusedRoleChangeSurfacesServerMessageInPlainWords() async throws {
         let client = stubClient { _ in
             (403, Data(#"{"error":"Only the founder can make a super user"}"#.utf8))

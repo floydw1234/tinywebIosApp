@@ -69,7 +69,7 @@ public enum Games {
         }
         if record.createdAt == 0 { record.createdAt = now }
         record.signature = try SodiumKit.signDetached(
-            message: Digests.gameRecordDigest(record: record),
+            message: try Digests.gameRecordDigest(record: record),
             secretKey: identity.device.secretKey
         )
         return try envelope(
@@ -89,7 +89,7 @@ public enum Games {
         chat.actorDevicePubkey = identity.device.publicKey
         if chat.createdAt == 0 { chat.createdAt = now }
         chat.signature = try SodiumKit.signDetached(
-            message: Digests.gameChatDigest(chat: chat),
+            message: try Digests.gameChatDigest(chat: chat),
             secretKey: identity.device.secretKey
         )
         return try envelope(
@@ -139,9 +139,10 @@ public enum Games {
         } else {
             guard record.seq != 0, record.players.isEmpty, record.gameKind.isEmpty else { return false }
         }
+        guard let digest = try? Digests.gameRecordDigest(record: record) else { return false }
         return SodiumKit.verifyDetached(
             signature: record.signature,
-            message: Digests.gameRecordDigest(record: record),
+            message: digest,
             publicKey: record.actorDevicePubkey
         )
     }
@@ -153,9 +154,10 @@ public enum Games {
               chat.actorDevicePubkey.count == 32,
               chat.signature.count == 64,
               !chat.text.isEmpty else { return false }
+        guard let digest = try? Digests.gameChatDigest(chat: chat) else { return false }
         return SodiumKit.verifyDetached(
             signature: chat.signature,
-            message: Digests.gameChatDigest(chat: chat),
+            message: digest,
             publicKey: chat.actorDevicePubkey
         )
     }

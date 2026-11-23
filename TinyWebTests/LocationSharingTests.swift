@@ -27,7 +27,7 @@ final class LocationSharingTests: XCTestCase {
 
     // MARK: Digest (byte-for-byte against the spec)
 
-    func testLocationDigestHandComputed() {
+    func testLocationDigestHandComputed() throws {
         let member = twFill(0x61, 32)
         let device = twFill(0x62, 32)
         var input = Data("TWLOC".utf8)
@@ -42,7 +42,7 @@ final class LocationSharingTests: XCTestCase {
         input.append(Data([0]))
         let expected = Data(SHA256.hash(data: input))
         XCTAssertEqual(
-            Digests.locationDigest(
+            try Digests.locationDigest(
                 latitude: 37.7749, longitude: -122.4194, accuracy: 12.5,
                 updatedAt: 1_700_000_000, actorMemberPubkey: member,
                 actorDevicePubkey: device, sharingOff: false),
@@ -52,7 +52,7 @@ final class LocationSharingTests: XCTestCase {
         var offInput = input
         offInput[offInput.count - 1] = 1
         XCTAssertEqual(
-            Digests.locationDigest(
+            try Digests.locationDigest(
                 latitude: 37.7749, longitude: -122.4194, accuracy: 12.5,
                 updatedAt: 1_700_000_000, actorMemberPubkey: member,
                 actorDevicePubkey: device, sharingOff: true),
@@ -135,7 +135,7 @@ final class LocationSharingTests: XCTestCase {
         XCTAssertEqual(record.actorDevicePubkey, device.publicKey)
         XCTAssertFalse(record.sharingOff)
         XCTAssertTrue(SodiumKit.verifyDetached(
-            signature: record.signature, message: Digests.locationDigest(location: record), publicKey: device.publicKey
+            signature: record.signature, message: try Digests.locationDigest(location: record), publicKey: device.publicKey
         ))
     }
 
@@ -151,7 +151,7 @@ final class LocationSharingTests: XCTestCase {
         XCTAssertEqual(record.actorMemberPubkey, member.publicKey)
         XCTAssertEqual(record.actorDevicePubkey, device.publicKey)
         XCTAssertTrue(SodiumKit.verifyDetached(
-            signature: record.signature, message: Digests.locationDigest(location: record), publicKey: device.publicKey
+            signature: record.signature, message: try Digests.locationDigest(location: record), publicKey: device.publicKey
         ))
     }
 
@@ -254,7 +254,7 @@ final class LocationSharingTests: XCTestCase {
         XCTAssertNotEqual(record.latitude, 37.7749)
         // The signature covers the rounded fix.
         XCTAssertTrue(SodiumKit.verifyDetached(
-            signature: record.signature, message: Digests.locationDigest(location: record), publicKey: device.publicKey
+            signature: record.signature, message: try Digests.locationDigest(location: record), publicKey: device.publicKey
         ))
     }
 

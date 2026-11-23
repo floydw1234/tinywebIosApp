@@ -352,6 +352,12 @@ public struct SyncStatus: Codable, Equatable {
     public var peers: [SyncPeerStatus]
 }
 
+/// One user as `GET /users` returns them. The box omits
+/// `pubkey`/`username`/`age` when the DB value is null
+/// (`handle_get_users`), so decoding is tolerant per field: a
+/// missing username falls back to the shortened pubkey, and a
+/// missing pubkey throws here so the list decoder can skip
+/// just that row instead of failing the whole list.
 public struct NodeUser: Codable, Equatable {
     public var pubkey: String
     public var username: String
@@ -361,6 +367,22 @@ public struct NodeUser: Codable, Equatable {
         self.pubkey = pubkey
         self.username = username
         self.age = age
+    }
+
+    private enum CodingKeys: String, CodingKey { case pubkey, username, age }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pubkey = try c.decode(String.self, forKey: .pubkey)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? TinyWebHex.short(pubkey)
+        age = try c.decodeIfPresent(Int.self, forKey: .age)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pubkey, forKey: .pubkey)
+        try c.encode(username, forKey: .username)
+        try c.encodeIfPresent(age, forKey: .age)
     }
 }
 
@@ -659,6 +681,7 @@ public final class TinyWebClient {
     public var identity: TinyWebIdentity?
 
     private let session: URLSession
+    private let callerSession: URLSession
     private let sessionBox: PinnedURLSessionBox?
     private let transportOverride: Transport?
     private let nowProvider: () -> Date
@@ -685,6 +708,7 @@ public final class TinyWebClient {
     ) {
         self.configuration = configuration
         self.identity = identity
+        self.callerSession = session
         self.transportOverride = transport
         self.nowProvider = now
         self.nonceProvider = nonceProvider
@@ -731,6 +755,7 @@ public final class TinyWebClient {
         TinyWebClient(
             configuration: configuration,
             identity: identity,
+            session: callerSession,
             transport: transportOverride,
             now: nowProvider,
             nonceProvider: nonceProvider
@@ -744,6 +769,7 @@ public final class TinyWebClient {
         TinyWebClient(
             configuration: configuration,
             identity: identity,
+            session: callerSession,
             transport: transportOverride,
             now: nowProvider,
             nonceProvider: nonceProvider
@@ -1157,9 +1183,21 @@ public extension TinyWebClient {
 
     // Users
 
-    /// GET /users (signed).
+    /// GET /users (signed). Rows that cannot decode (e.g. no
+    /// pubkey) are skipped, never failing the whole list.
     func getUsers() async throws -> [NodeUser] {
-        struct Reply: Decodable { var users: [NodeUser] }
+        struct LossyUser: Decodable {
+            var value: NodeUser?
+            init(from decoder: Decoder) throws { value = try? NodeUser(from: decoder) }
+        }
+        struct Reply: Decodable {
+            var users: [NodeUser]
+            private enum CodingKeys: String, CodingKey { case users }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                users = try c.decode([LossyUser].self, forKey: .users).compactMap(\.value)
+            }
+        }
         let reply: Reply = try await performJSON(makeRequest(method: "GET", nodePath: "/users", signed: true))
         return reply.users
     }
@@ -1611,9 +1649,11 @@ public extension TinyWebClient {
     /// POST /push/register (signed): this device's APNs VoIP
     /// token, so the box can wake the phone for a call invite.
     func registerPushToken(tokenHex: String) async throws {
+        guard let identity else { throw TinyWebClientError.missingIdentity }
         _ = try await perform(makeRequest(
             method: "POST", nodePath: "/push/register",
-            body: jsonBody(PushWake.registerBody(tokenHex: tokenHex)),
+            body: jsonBody(PushWake.registerBody(
+                tokenHex: tokenHex, devicePubkeyHex: identity.devicePubkeyHex)),
             contentType: "application/json", signed: true
         ))
     }
@@ -1621,9 +1661,10 @@ public extension TinyWebClient {
     /// POST /push/unregister (signed): drops this device's push
     /// registration (token invalidated).
     func unregisterPushToken() async throws {
+        guard let identity else { throw TinyWebClientError.missingIdentity }
         _ = try await perform(makeRequest(
             method: "POST", nodePath: "/push/unregister",
-            body: jsonBody(PushWake.unregisterBody()),
+            body: jsonBody(PushWake.unregisterBody(devicePubkeyHex: identity.devicePubkeyHex)),
             contentType: "application/json", signed: true
         ))
     }

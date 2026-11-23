@@ -2537,7 +2537,11 @@ public final class AppModel: ObservableObject {
     /// CallKit call so the lock screen rings the same call.
     public func setAppActive(_ active: Bool) {
         voIPPushManager.isAppActive = active
-        if !active {
+        if active {
+            // Retry a push registration that failed earlier
+            // (logged in registerPendingPushToken, never shown).
+            registerPendingPushToken()
+        } else {
             voIPPushManager.appDidEnterBackground()
         }
     }

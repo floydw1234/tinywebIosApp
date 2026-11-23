@@ -226,7 +226,7 @@ public enum GroupCallNoteRecords {
             durationSeconds: kind == .end ? durationSeconds : 0
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.groupCallDigest(note: record),
+            message: try Digests.groupCallDigest(note: record),
             secretKey: identity.device.secretKey
         )
         let payload = record.encoded()
@@ -259,10 +259,11 @@ public enum GroupCallNoteRecords {
               GroupCallNote.Kind(wireString: record.kind) != nil,
               record.actorMemberPubkey.count == 32,
               record.actorDevicePubkey.count == 32,
-              record.signature.count == 64 else { return false }
+              record.signature.count == 64,
+              let digest = try? Digests.groupCallDigest(note: record) else { return false }
         return SodiumKit.verifyDetached(
             signature: record.signature,
-            message: Digests.groupCallDigest(note: record),
+            message: digest,
             publicKey: record.actorDevicePubkey
         )
     }

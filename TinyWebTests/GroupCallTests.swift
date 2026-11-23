@@ -287,12 +287,12 @@ final class GroupCallRecordTests: XCTestCase {
             durationSeconds: duration)
     }
 
-    func testGroupCallDigestKATs() {
+    func testGroupCallDigestKATs() throws {
         XCTAssertEqual(
-            Digests.groupCallDigest(note: katRecord(kind: "started")).twHex,
+            try Digests.groupCallDigest(note: katRecord(kind: "started")).twHex,
             "b9e2e5db09951cc7d0cd47a5dffbcc2506983c509854c3d1e3d6f8c09212da6a")
         XCTAssertEqual(
-            Digests.groupCallDigest(
+            try Digests.groupCallDigest(
                 note: katRecord(kind: "ended", count: 4, duration: 125)).twHex,
             "23f85e1b4775bb419010f38601383b2ba8091a85566a554d063ced98f27dcef5")
     }

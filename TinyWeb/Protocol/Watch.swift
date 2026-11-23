@@ -192,7 +192,7 @@ public enum Watch {
             actorDevicePubkey: identity.device.publicKey
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.watchProgressDigest(progress: record),
+            message: try Digests.watchProgressDigest(progress: record),
             secretKey: identity.device.secretKey
         )
         let payload = record.encoded()

@@ -121,6 +121,7 @@ final class PushWakeTests: XCTestCase {
             seen = request
             return (200, Data("{}".utf8))
         }.withIdentity(try identity())
+        let id = try identity()
         try await client.registerPushToken(tokenHex: "00abff105c")
         let request = try XCTUnwrap(seen)
         XCTAssertEqual(request.httpMethod, "POST")
@@ -129,7 +130,9 @@ final class PushWakeTests: XCTestCase {
         XCTAssertEqual(fields["platform"] as? String, "apns")
         XCTAssertEqual(fields["token"] as? String, "00abff105c")
         XCTAssertEqual(fields["environment"] as? String, "sandbox")
-        XCTAssertEqual(Set(fields.keys), ["platform", "token", "environment"])
+        // Box resolve_push_device: the registering device names itself.
+        XCTAssertEqual(fields["device_pubkey"] as? String, id.devicePubkeyHex)
+        XCTAssertEqual(Set(fields.keys), ["platform", "token", "environment", "device_pubkey"])
         // Signed like the other member endpoints.
         XCTAssertNotNil(request.value(forHTTPHeaderField: "X-User-Pubkey"))
         XCTAssertNotNil(request.value(forHTTPHeaderField: "X-Signature"))
@@ -142,23 +145,27 @@ final class PushWakeTests: XCTestCase {
             seen = request
             return (200, Data("{}".utf8))
         }.withIdentity(try identity())
+        let id = try identity()
         try await client.unregisterPushToken()
         let request = try XCTUnwrap(seen)
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.url?.path, "/api/push/unregister")
         let fields = jsonFields(request)
         XCTAssertEqual(fields["platform"] as? String, "apns")
-        XCTAssertEqual(Set(fields.keys), ["platform"])
+        XCTAssertEqual(fields["device_pubkey"] as? String, id.devicePubkeyHex)
+        XCTAssertEqual(Set(fields.keys), ["platform", "device_pubkey"])
     }
 
     func testRegisterBodyBuilders() {
-        let register = PushWake.registerBody(tokenHex: "cafe")
+        let register = PushWake.registerBody(tokenHex: "cafe", devicePubkeyHex: "dd33")
         XCTAssertEqual(register["platform"] as? String, "apns")
         XCTAssertEqual(register["token"] as? String, "cafe")
         XCTAssertEqual(register["environment"] as? String, "sandbox")
-        let unregister = PushWake.unregisterBody()
+        XCTAssertEqual(register["device_pubkey"] as? String, "dd33")
+        let unregister = PushWake.unregisterBody(devicePubkeyHex: "dd33")
         XCTAssertEqual(unregister["platform"] as? String, "apns")
-        XCTAssertEqual(Set(unregister.keys), ["platform"])
+        XCTAssertEqual(unregister["device_pubkey"] as? String, "dd33")
+        XCTAssertEqual(Set(unregister.keys), ["platform", "device_pubkey"])
     }
 
     // MARK: Wake decision

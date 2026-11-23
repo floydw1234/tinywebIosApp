@@ -33,18 +33,29 @@ public enum PushWake {
         String(tokenHex.prefix(8))
     }
 
-    /// JSON body for `POST /push/register`.
-    public static func registerBody(tokenHex: String) -> [String: Any] {
-        [
+    /// JSON body for `POST /push/register`. The box requires
+    /// `device_pubkey` when the member has several trusted
+    /// devices (`resolve_push_device`), so the registering
+    /// device always names itself.
+    public static func registerBody(tokenHex: String, devicePubkeyHex: String? = nil) -> [String: Any] {
+        var body: [String: Any] = [
             "platform": apnsPlatform,
             "token": tokenHex,
             "environment": apnsEnvironment,
         ]
+        if let devicePubkeyHex, !devicePubkeyHex.isEmpty {
+            body["device_pubkey"] = devicePubkeyHex
+        }
+        return body
     }
 
     /// JSON body for `POST /push/unregister`.
-    public static func unregisterBody() -> [String: Any] {
-        ["platform": apnsPlatform]
+    public static func unregisterBody(devicePubkeyHex: String? = nil) -> [String: Any] {
+        var body: [String: Any] = ["platform": apnsPlatform]
+        if let devicePubkeyHex, !devicePubkeyHex.isEmpty {
+            body["device_pubkey"] = devicePubkeyHex
+        }
+        return body
     }
 
     /// Signal kinds that close a call: a later one of these for

@@ -38,7 +38,7 @@ final class WatchTests: XCTestCase {
 
     // MARK: Digest (byte-for-byte against the spec)
 
-    func testWatchProgressDigestHandComputed() {
+    func testWatchProgressDigestHandComputed() throws {
         let itemId = twFill(0x11, 16)
         let member = twFill(0x61, 32)
         let device = twFill(0x62, 32)
@@ -54,7 +54,7 @@ final class WatchTests: XCTestCase {
         input.append(device)
         let expected = Data(SHA256.hash(data: input))
         XCTAssertEqual(
-            Digests.watchProgressDigest(
+            try Digests.watchProgressDigest(
                 itemId: itemId, positionSeconds: 1234, watched: false,
                 updatedAt: 1_700_000_000, actorMemberPubkey: member,
                 actorDevicePubkey: device),
@@ -65,7 +65,7 @@ final class WatchTests: XCTestCase {
         // "TWPROG\0" (7) + item (16) + pos (8) = offset 31
         watchedInput[31] = 1
         XCTAssertEqual(
-            Digests.watchProgressDigest(
+            try Digests.watchProgressDigest(
                 itemId: itemId, positionSeconds: 1234, watched: true,
                 updatedAt: 1_700_000_000, actorMemberPubkey: member,
                 actorDevicePubkey: device),
@@ -123,7 +123,7 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(record.actorMemberPubkey, member.publicKey)
         XCTAssertEqual(record.actorDevicePubkey, device.publicKey)
         XCTAssertTrue(SodiumKit.verifyDetached(
-            signature: record.signature, message: Digests.watchProgressDigest(progress: record), publicKey: device.publicKey
+            signature: record.signature, message: try Digests.watchProgressDigest(progress: record), publicKey: device.publicKey
         ))
     }
 

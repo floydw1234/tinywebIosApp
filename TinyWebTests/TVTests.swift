@@ -34,7 +34,7 @@ final class TVTests: XCTestCase {
 
     // MARK: Digests (hand-computed independently)
 
-    func testTVStateDigestHandComputed() {
+    func testTVStateDigestHandComputed() throws {
         let item = twFill(0x11, 16), session = twFill(0x22, 16)
         let rm = twFill(0x31, 32), rd = twFill(0x32, 32)
         let am = twFill(0x41, 32), ad = twFill(0x42, 32)
@@ -45,7 +45,7 @@ final class TVTests: XCTestCase {
         input.append(rm); input.append(rd); input.append(session)
         input.append(u64(1_700_000_100)); input.append(am); input.append(ad)
         let expected = Data(SHA256.hash(data: input))
-        XCTAssertEqual(Digests.tvStateDigest(
+        XCTAssertEqual(try Digests.tvStateDigest(
             itemId: item, status: "playing", positionSeconds: 120, stampedAt: 1_700_000_000,
             remoteMemberPubkey: rm, remoteDevicePubkey: rd, sessionId: session,
             updatedAt: 1_700_000_100, actorMemberPubkey: am, actorDevicePubkey: ad), expected)
@@ -54,32 +54,32 @@ final class TVTests: XCTestCase {
         off.append(Data()); off.append(lp(Data("off".utf8)))
         off.append(u64(0)); off.append(u64(0)); off.append(Data()); off.append(Data()); off.append(Data())
         off.append(u64(5)); off.append(am); off.append(ad)
-        XCTAssertEqual(Digests.tvStateDigest(
+        XCTAssertEqual(try Digests.tvStateDigest(
             itemId: Data(), status: "off", positionSeconds: 0, stampedAt: 0,
             remoteMemberPubkey: Data(), remoteDevicePubkey: Data(), sessionId: Data(),
             updatedAt: 5, actorMemberPubkey: am, actorDevicePubkey: ad),
             Data(SHA256.hash(data: off)))
     }
 
-    func testCouchSeatDigestHandComputed() {
+    func testCouchSeatDigestHandComputed() throws {
         let session = twFill(0x22, 16), m = twFill(0x41, 32), d = twFill(0x42, 32)
         var input = Data("TWSEAT".utf8); input.append(0)
         input.append(session); input.append(Data([1])); input.append(u64(99)); input.append(m); input.append(d)
-        XCTAssertEqual(Digests.couchSeatDigest(sessionId: session, seated: true, updatedAt: 99, actorMemberPubkey: m, actorDevicePubkey: d),
+        XCTAssertEqual(try Digests.couchSeatDigest(sessionId: session, seated: true, updatedAt: 99, actorMemberPubkey: m, actorDevicePubkey: d),
                        Data(SHA256.hash(data: input)))
         var off = input; off[7 + 16] = 0 // domain(7) + session(16) -> seated byte
-        XCTAssertEqual(Digests.couchSeatDigest(sessionId: session, seated: false, updatedAt: 99, actorMemberPubkey: m, actorDevicePubkey: d),
+        XCTAssertEqual(try Digests.couchSeatDigest(sessionId: session, seated: false, updatedAt: 99, actorMemberPubkey: m, actorDevicePubkey: d),
                        Data(SHA256.hash(data: off)))
     }
 
-    func testCouchChatDigestHandComputed() {
+    func testCouchChatDigestHandComputed() throws {
         let session = twFill(0x22, 16), msg = twFill(0x33, 16)
         let m = twFill(0x41, 32), d = twFill(0x42, 32)
         var input = Data("TWCHAT".utf8); input.append(0)
         input.append(session); input.append(msg)
         input.append(lp(Data("text".utf8))); input.append(lp(Data("hello couch".utf8)))
         input.append(u64(123)); input.append(m); input.append(d)
-        XCTAssertEqual(Digests.couchChatDigest(sessionId: session, messageId: msg, kind: "text", text: "hello couch", createdAt: 123, actorMemberPubkey: m, actorDevicePubkey: d),
+        XCTAssertEqual(try Digests.couchChatDigest(sessionId: session, messageId: msg, kind: "text", text: "hello couch", createdAt: 123, actorMemberPubkey: m, actorDevicePubkey: d),
                        Data(SHA256.hash(data: input)))
     }
 
@@ -118,14 +118,14 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(env.ephemeralPubkey, device.publicKey)
         let record = try TV.state(inEnvelopeBytes: stateBytes)
         XCTAssertEqual(record.status, "playing")
-        XCTAssertTrue(SodiumKit.verifyDetached(signature: record.signature, message: Digests.tvStateDigest(state: record), publicKey: device.publicKey))
+        XCTAssertTrue(SodiumKit.verifyDetached(signature: record.signature, message: try Digests.tvStateDigest(state: record), publicKey: device.publicKey))
 
         let seatBytes = try TV.buildSeatEnvelope(sessionId: twFill(0x22, 16), seated: true, identity: identity, updatedAt: 1002)
         XCTAssertEqual(try Envelope(decoding: seatBytes).header.contentType, 170)
         XCTAssertEqual(try Envelope(decoding: seatBytes).header.timestamp, 1002)
         let seat = try TV.seat(inEnvelopeBytes: seatBytes)
         XCTAssertTrue(seat.seated)
-        XCTAssertTrue(SodiumKit.verifyDetached(signature: seat.signature, message: Digests.couchSeatDigest(seat: seat), publicKey: device.publicKey))
+        XCTAssertTrue(SodiumKit.verifyDetached(signature: seat.signature, message: try Digests.couchSeatDigest(seat: seat), publicKey: device.publicKey))
 
         let chatBytes = try TV.buildChatEnvelope(sessionId: twFill(0x22, 16), messageId: twFill(0x33, 16),
                                                  kind: "text", text: "hi", identity: identity, createdAt: 1003)
@@ -133,7 +133,7 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(try Envelope(decoding: chatBytes).header.timestamp, 1003)
         let chat = try TV.chat(inEnvelopeBytes: chatBytes)
         XCTAssertEqual(chat.text, "hi")
-        XCTAssertTrue(SodiumKit.verifyDetached(signature: chat.signature, message: Digests.couchChatDigest(chat: chat), publicKey: device.publicKey))
+        XCTAssertTrue(SodiumKit.verifyDetached(signature: chat.signature, message: try Digests.couchChatDigest(chat: chat), publicKey: device.publicKey))
         // 500-char cap
         let long = try TV.chat(inEnvelopeBytes: TV.buildChatEnvelope(
             sessionId: twFill(0x22, 16), messageId: twFill(0x33, 16), kind: "text",
