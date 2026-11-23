@@ -24,6 +24,8 @@ public enum TinyWebContentType {
     public static let calendarEvent: UInt32 = 162
     public static let messageReaction: UInt32 = 163
     public static let memberLocation: UInt32 = 164
+    public static let blobAnnouncement: UInt32 = 165
+    public static let watchLibraryItem: UInt32 = 166
     public static let watchProgress: UInt32 = 167
     public static let callSignal: UInt32 = 168
     public static let tvState: UInt32 = 169
@@ -1366,14 +1368,34 @@ public extension TinyWebClient {
 
     // Photo wall (blobs + comments, content type 176)
 
-    /// GET /photo-wall (signed). Photos on the family wall,
-    /// newest first (the UI may reorder for display).
+    /// The family photo wall, from the real listing source:
+    /// blob announcements via `GET /content/recent?content_type=165`
+    /// (box `handle_content_recent`; type 165 is a broadcast type,
+    /// so every enrolled member sees the household's records).
+    /// Each envelope's payload is a `BlobAnnouncement`; live
+    /// `kind == "photo"` records become wall entries, newest
+    /// version per blob id wins. There is no `/photo-wall` route
+    /// on the box. Fetch/decode failures throw — never an
+    /// invented empty wall.
     func getPhotoWall() async throws -> [NodeWallPhoto] {
-        struct Reply: Decodable { var photos: [NodeWallPhoto]; var count: Int }
-        let reply: Reply = try await performJSON(makeRequest(
-            method: "GET", nodePath: "/photo-wall", signed: true
-        ))
-        return reply.photos
+        guard let identity else { throw TinyWebClientError.missingIdentity }
+        let fetched = try await getContentRecent(
+            forHex: identity.memberPubkeyHex,
+            contentType: TinyWebContentType.blobAnnouncement,
+            limit: 100
+        )
+        var newestByBlobId: [String: BlobAnnouncementRecord] = [:]
+        for entry in fetched where entry.content_type == TinyWebContentType.blobAnnouncement {
+            let bytes = try TinyWebHex.decode(entry.envelope)
+            let record = try BlobAnnouncements.record(inEnvelopeBytes: bytes)
+            guard record.blobId.count == 32 else { continue }
+            let key = record.blobId.twHex
+            if let existing = newestByBlobId[key], existing.updatedAt >= record.updatedAt { continue }
+            newestByBlobId[key] = record
+        }
+        return newestByBlobId.values
+            .compactMap(\.wallPhoto)
+            .sorted { $0.created_at > $1.created_at }
     }
 
     /// GET /photo-comments?photo= (signed). One photo's comments,

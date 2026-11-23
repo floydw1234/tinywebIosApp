@@ -51,18 +51,190 @@ public struct NodePhotoComment: Codable, Equatable, Identifiable {
     }
 }
 
-/// One family photo on the wall as `GET /photo-wall` returns it.
+/// One family photo on the wall, built from a type-165 blob
+/// announcement fetched via `GET /content/recent` (there is no
+/// `/photo-wall` route on the box).
 public struct NodeWallPhoto: Codable, Equatable, Identifiable {
     public var blob_id: String
     public var created_at: UInt64
     public var member_pubkey: String
+    public var kind: String
+    public var filename: String
+    public var size: UInt64
 
     public var id: String { blob_id }
 
-    public init(blob_id: String, created_at: UInt64, member_pubkey: String = "") {
+    public init(
+        blob_id: String, created_at: UInt64, member_pubkey: String = "",
+        kind: String = "photo", filename: String = "", size: UInt64 = 0
+    ) {
         self.blob_id = blob_id
         self.created_at = created_at
         self.member_pubkey = member_pubkey
+        self.kind = kind
+        self.filename = filename
+        self.size = size
+    }
+}
+
+/// One per-device wrap of a blob's fresh symmetric key
+/// (`BlobKeyWrap` in content.proto fields 1–5).
+public struct BlobKeyWrapRecord: Equatable {
+    public var recipientMemberPubkey: Data
+    public var recipientDevicePubkey: Data
+    public var ephemeralPubkey: Data
+    public var keyNonce: Data
+    public var wrappedKey: Data
+
+    public init(
+        recipientMemberPubkey: Data = Data(), recipientDevicePubkey: Data = Data(),
+        ephemeralPubkey: Data = Data(), keyNonce: Data = Data(), wrappedKey: Data = Data()
+    ) {
+        self.recipientMemberPubkey = recipientMemberPubkey
+        self.recipientDevicePubkey = recipientDevicePubkey
+        self.ephemeralPubkey = ephemeralPubkey
+        self.keyNonce = keyNonce
+        self.wrappedKey = wrappedKey
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, recipientMemberPubkey)
+        w.writeBytesField(2, recipientDevicePubkey)
+        w.writeBytesField(3, ephemeralPubkey)
+        w.writeBytesField(4, keyNonce)
+        w.writeBytesField(5, wrappedKey)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): recipientMemberPubkey = try r.readLengthDelimited()
+            case (2, 2): recipientDevicePubkey = try r.readLengthDelimited()
+            case (3, 2): ephemeralPubkey = try r.readLengthDelimited()
+            case (4, 2): keyNonce = try r.readLengthDelimited()
+            case (5, 2): wrappedKey = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// A blob announcement record (`BlobAnnouncement` in
+/// content.proto fields 1–16), the payload of a content-type
+/// 165 envelope. Signed by the actor DEVICE key over TWBLOB;
+/// carried in the clear. See `blobs.rs` for the box contract.
+public struct BlobAnnouncementRecord: Equatable {
+    public var blobId: Data // 32 bytes: SHA-256 of the ciphertext
+    public var size: UInt64 // ciphertext size in bytes
+    public var kind: String // "photo" | "video" | "file"
+    public var filename: String
+    public var senderMemberPubkey: Data
+    public var senderDevicePubkey: Data
+    public var createdAt: UInt64
+    public var updatedAt: UInt64
+    public var deleted: Bool
+    public var groupId: Data
+    public var sessionId: Data
+    public var keyWraps: [BlobKeyWrapRecord]
+    public var signature: Data
+    public var actorMemberPubkey: Data
+    public var actorDevicePubkey: Data
+    public var library: Bool
+
+    public init(
+        blobId: Data = Data(), size: UInt64 = 0, kind: String = "", filename: String = "",
+        senderMemberPubkey: Data = Data(), senderDevicePubkey: Data = Data(),
+        createdAt: UInt64 = 0, updatedAt: UInt64 = 0, deleted: Bool = false,
+        groupId: Data = Data(), sessionId: Data = Data(), keyWraps: [BlobKeyWrapRecord] = [],
+        signature: Data = Data(), actorMemberPubkey: Data = Data(),
+        actorDevicePubkey: Data = Data(), library: Bool = false
+    ) {
+        self.blobId = blobId
+        self.size = size
+        self.kind = kind
+        self.filename = filename
+        self.senderMemberPubkey = senderMemberPubkey
+        self.senderDevicePubkey = senderDevicePubkey
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deleted = deleted
+        self.groupId = groupId
+        self.sessionId = sessionId
+        self.keyWraps = keyWraps
+        self.signature = signature
+        self.actorMemberPubkey = actorMemberPubkey
+        self.actorDevicePubkey = actorDevicePubkey
+        self.library = library
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, blobId)
+        w.writeUInt64Field(2, size)
+        w.writeStringField(3, kind)
+        w.writeStringField(4, filename)
+        w.writeBytesField(5, senderMemberPubkey)
+        w.writeBytesField(6, senderDevicePubkey)
+        w.writeUInt64Field(7, createdAt)
+        w.writeUInt64Field(8, updatedAt)
+        w.writeBoolField(9, deleted)
+        w.writeBytesField(10, groupId)
+        w.writeBytesField(11, sessionId)
+        for wrap in keyWraps { w.writeMessageField(12, wrap.encoded()) }
+        w.writeBytesField(13, signature)
+        w.writeBytesField(14, actorMemberPubkey)
+        w.writeBytesField(15, actorDevicePubkey)
+        w.writeBoolField(16, library)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): blobId = try r.readLengthDelimited()
+            case (2, 0): size = try r.readVarint()
+            case (3, 2): kind = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (4, 2): filename = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
+            case (5, 2): senderMemberPubkey = try r.readLengthDelimited()
+            case (6, 2): senderDevicePubkey = try r.readLengthDelimited()
+            case (7, 0): createdAt = try r.readVarint()
+            case (8, 0): updatedAt = try r.readVarint()
+            case (9, 0): deleted = try r.readVarint() != 0
+            case (10, 2): groupId = try r.readLengthDelimited()
+            case (11, 2): sessionId = try r.readLengthDelimited()
+            case (12, 2): keyWraps.append(try BlobKeyWrapRecord(decoding: r.readLengthDelimited()))
+            case (13, 2): signature = try r.readLengthDelimited()
+            case (14, 2): actorMemberPubkey = try r.readLengthDelimited()
+            case (15, 2): actorDevicePubkey = try r.readLengthDelimited()
+            case (16, 0): library = try r.readVarint() != 0
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+
+    /// The wall entry for a live photo announcement; nil for
+    /// tombstones, non-photos and malformed blob ids.
+    public var wallPhoto: NodeWallPhoto? {
+        guard !deleted, kind == "photo", blobId.count == 32 else { return nil }
+        return NodeWallPhoto(
+            blob_id: blobId.twHex, created_at: createdAt,
+            member_pubkey: senderMemberPubkey.twHex,
+            kind: kind, filename: filename, size: size)
+    }
+}
+
+public enum BlobAnnouncements {
+    /// The record inside a type-165 envelope's bytes.
+    public static func record(inEnvelopeBytes bytes: Data) throws -> BlobAnnouncementRecord {
+        try BlobAnnouncementRecord(decoding: Envelope(decoding: bytes).payloadCiphertext)
     }
 }
 

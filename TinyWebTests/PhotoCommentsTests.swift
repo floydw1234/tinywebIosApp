@@ -40,6 +40,70 @@ final class PhotoCommentsTests: XCTestCase {
         XCTAssertEqual(payload.text, "Nice.")
     }
 
+    func testBlobAnnouncementRecordRoundTrip() throws {
+        let record = BlobAnnouncementRecord(
+            blobId: Data(repeating: 0xAB, count: 32), size: 1234, kind: "photo",
+            filename: "cat.jpg",
+            senderMemberPubkey: Data(repeating: 0xAA, count: 32),
+            senderDevicePubkey: Data(repeating: 0xBB, count: 32),
+            createdAt: 1_700_000_000, updatedAt: 1_700_000_100,
+            keyWraps: [BlobKeyWrapRecord(
+                recipientMemberPubkey: Data(repeating: 0xAA, count: 32),
+                recipientDevicePubkey: Data(repeating: 0xBB, count: 32),
+                ephemeralPubkey: Data(repeating: 0xCC, count: 32),
+                keyNonce: Data(repeating: 0xDD, count: 24),
+                wrappedKey: Data(repeating: 0xEE, count: 48))],
+            signature: Data(repeating: 0xFF, count: 64),
+            actorMemberPubkey: Data(repeating: 0xAA, count: 32),
+            actorDevicePubkey: Data(repeating: 0xBB, count: 32))
+        XCTAssertEqual(try BlobAnnouncementRecord(decoding: record.encoded()), record)
+        XCTAssertEqual(record.wallPhoto?.blob_id, Data(repeating: 0xAB, count: 32).twHex)
+        XCTAssertEqual(record.wallPhoto?.size, 1234)
+    }
+
+    /// Box contract: `handle_content_recent` returns
+    /// `{"for","content_type","envelopes":[{"content_type","timestamp","envelope":hex}],"count"}`
+    /// where each envelope's payload is a `BlobAnnouncement`.
+    func testPhotoWallBuiltFromContentRecentType165() async throws {
+        let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x11, count: 32))
+        let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x22, count: 32))
+        let identity = TinyWebIdentity(member: member, device: device)
+        let record = BlobAnnouncementRecord(
+            blobId: Data(repeating: 0xAB, count: 32), size: 99, kind: "photo",
+            senderMemberPubkey: member.publicKey, senderDevicePubkey: device.publicKey,
+            createdAt: 1_700_000_000, updatedAt: 1_700_000_000,
+            actorMemberPubkey: member.publicKey, actorDevicePubkey: device.publicKey)
+        let envelope = Envelope(
+            header: EnvelopeHeader(
+                version: 1, contentType: TinyWebContentType.blobAnnouncement,
+                schemaVersion: 1, timestamp: 1_700_000_000,
+                senderPubkey: device.publicKey, recipientsPubkey: [], groupId: nil),
+            payloadNonce: Data(repeating: 0, count: 24),
+            ephemeralPubkey: device.publicKey,
+            payloadCiphertext: record.encoded(), keywraps: [], signature: Data())
+        let envelopeHex = envelope.encoded().twHex
+        var capturedQuery: String?
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node.test/api")!, apiKey: "unit-test-key"),
+            identity: identity,
+            transport: { request in
+                capturedQuery = request.url?.query
+                let body = Data(
+                    ("{\"for\":\"" + identity.memberPubkeyHex + "\",\"content_type\":165,\"envelopes\":[{\"content_type\":165,\"timestamp\":1700000000,\"envelope\":\"" + envelopeHex + "\"}],\"count\":1}").utf8)
+                return (body, HTTPURLResponse(
+                    url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let wall = try await client.getPhotoWall()
+        XCTAssertTrue(capturedQuery?.contains("content_type=165") == true)
+        XCTAssertEqual(wall.count, 1)
+        XCTAssertEqual(wall[0].blob_id, Data(repeating: 0xAB, count: 32).twHex)
+        XCTAssertEqual(wall[0].member_pubkey, identity.memberPubkeyHex)
+        XCTAssertEqual(wall[0].created_at, 1_700_000_000)
+    }
+
     func testGetPhotoCommentsStubPath() async throws {
         let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x11, count: 32))
         let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x22, count: 32))
