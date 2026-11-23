@@ -21,6 +21,16 @@ public enum FamilyRole: String, Codable, Equatable, CaseIterable {
 
     public var isAdmin: Bool { self == .founder || self == .superUser }
 
+    /// Byte bound into the v2 enroll-approval digest
+    /// (`user` = 0, `super_user` = 1, `fledgling` = 2).
+    public var enrollmentApprovalRoleByte: UInt8 {
+        switch self {
+        case .user, .founder: return 0
+        case .superUser: return 1
+        case .fledgling: return 2
+        }
+    }
+
     /// Tolerant parse of a wire role: case, spaces and hyphens
     /// are normalised, and `member` is accepted for `user`.
     public init?(wireValue: String) {
@@ -377,6 +387,19 @@ public enum FamilyPermissions {
         case .superUser: return [.user, .fledgling]
         default: return []
         }
+    }
+
+    /// Roles shown when letting someone join (always all three).
+    public static let joinApprovalOfferedRoles: [FamilyRole] = [
+        .user, .superUser, .fledgling,
+    ]
+
+    /// Roles the approver may actually pick when letting someone in.
+    /// Only the founder may enroll a super user.
+    public static func joinApprovalSelectableRoles(approverIsFounder: Bool) -> [FamilyRole] {
+        approverIsFounder
+            ? joinApprovalOfferedRoles
+            : [.user, .fledgling]
     }
 
     /// Whether tapping this member may open their detail sheet:
