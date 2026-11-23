@@ -2633,23 +2633,35 @@ public final class AppModel: ObservableObject {
 
     public func loadAnnouncements() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
+        var firstError: Error?
         var fromEndpoint: [NodeAnnouncement] = []
-        if let listed = try? await client.getAnnouncements() {
-            fromEndpoint = listed.sorted { $0.created_at > $1.created_at }
-        }
+        do {
+            fromEndpoint = try await client.getAnnouncements()
+                .sorted { $0.created_at > $1.created_at }
+        } catch { firstError = error }
         var fromRecent: [NodeAnnouncement] = []
-        if let deviceHex = meta?.devicePubkey,
-           let envelopes = try? await client.getContentRecent(
-               forHex: deviceHex,
-               contentType: TinyWebContentType.announcement,
-               limit: 20
-           ) {
-            for fetched in envelopes where fetched.content_type == TinyWebContentType.announcement {
-                guard let bytes = try? TinyWebHex.decode(fetched.envelope),
-                      let record = try? Announcements.record(inEnvelopeBytes: bytes),
-                      let node = Announcements.nodeAnnouncement(from: record) else { continue }
-                fromRecent.append(node)
-            }
+        if let deviceHex = meta?.devicePubkey {
+            do {
+                let envelopes = try await client.getContentRecent(
+                    forHex: deviceHex,
+                    contentType: TinyWebContentType.announcement,
+                    limit: 20
+                )
+                for fetched in envelopes where fetched.content_type == TinyWebContentType.announcement {
+                    guard let bytes = try? TinyWebHex.decode(fetched.envelope),
+                          let record = try? Announcements.record(inEnvelopeBytes: bytes),
+                          let node = Announcements.nodeAnnouncement(from: record) else { continue }
+                    fromRecent.append(node)
+                }
+            } catch { if firstError == nil { firstError = error } }
+        }
+        guard isCurrentFamily(generation: generation, client: client) else { return }
+        if let firstError {
+            // Keep the last good list: a failed load must not
+            // masquerade as "no announcements".
+            warningMessage = "Could not load announcements. \(FriendlyError.message(for: firstError))"
+            return
         }
         announcements = Announcements.merge(fromEndpoint, with: fromRecent)
     }
@@ -3432,15 +3444,19 @@ public final class AppModel: ObservableObject {
     private var openPhotoBlobIdHex: String = ""
     private var wallPhotoImageCache: [String: Data] = [:]
 
-    /// Loads the wall listing; failures stay quiet so an empty
-    /// strip still renders honestly.
+    /// Loads the wall listing. On failure the last good list is
+    /// kept and the error is surfaced — a failed load must not
+    /// masquerade as an empty wall.
     public func refreshPhotoWall() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
-            wallPhotos = try await client.getPhotoWall()
-            wallPhotos.sort { $0.created_at > $1.created_at }
+            let fetched = try await client.getPhotoWall()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            wallPhotos = fetched.sorted { $0.created_at > $1.created_at }
         } catch {
-            wallPhotos = []
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            warningMessage = "Could not load the photo wall. \(FriendlyError.message(for: error))"
         }
     }
 
