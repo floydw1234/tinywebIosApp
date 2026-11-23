@@ -1315,9 +1315,31 @@ public extension TinyWebClient {
 
     // Game-room voice lobby (content types 177/178)
 
-    /// GET /lobby/presence?room= (signed, device auth).
+    /// GET /lobby/presence?room= (signed, device auth). The box
+    /// wraps the list as `members`; `occupants` is kept as a
+    /// legacy alias only.
     func getLobbyPresence(room: String = GameRoomLobby.roomName) async throws -> [NodeLobbyOccupant] {
-        struct Reply: Decodable { var room: String?; var occupants: [NodeLobbyOccupant]; var count: Int? }
+        struct Reply: Decodable {
+            var room: String?
+            var occupants: [NodeLobbyOccupant]
+            var count: Int?
+            private enum CodingKeys: String, CodingKey { case room, members, occupants, count }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                room = try c.decodeIfPresent(String.self, forKey: .room)
+                count = try c.decodeIfPresent(Int.self, forKey: .count)
+                if let members = try c.decodeIfPresent([NodeLobbyOccupant].self, forKey: .members) {
+                    occupants = members
+                } else if let legacy = try c.decodeIfPresent([NodeLobbyOccupant].self, forKey: .occupants) {
+                    occupants = legacy
+                } else {
+                    throw DecodingError.keyNotFound(
+                        CodingKeys.members,
+                        DecodingError.Context(codingPath: decoder.codingPath,
+                                              debugDescription: "Lobby presence reply has no members list"))
+                }
+            }
+        }
         func encode(_ value: String) -> String {
             value.addingPercentEncoding(
                 withAllowedCharacters: CharacterSet(
