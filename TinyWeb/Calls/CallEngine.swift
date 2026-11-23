@@ -307,6 +307,12 @@ public final class CallEngine: NSObject {
         self.wantsVideo = wantsVideo
         muteState = CallMuteState()
         isSpeakerOn = wantsVideo
+        // Prune engines that went away without closing, so a
+        // dead id can never keep ownership from a live engine.
+        Self.liveEnginesById = Self.liveEnginesById.filter { $0.value.engine != nil }
+        for id in Self.audioOwnership.liveIds where Self.liveEnginesById[id] == nil {
+            Self.audioOwnership.unregister(id)
+        }
         Self.liveEnginesById[audioId] = WeakCallEngine(self)
         Self.audioOwnership.register(audioId)
         audioRegistered = true
