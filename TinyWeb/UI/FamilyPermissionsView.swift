@@ -35,7 +35,9 @@ struct PeoplePermissionsCard: View {
                 monitoringRow
             }
         }
-        .task { await model.loadFamilyPermissions() }
+        // No `.task` load here: the hosting Settings view loads
+        // permissions once on appearance, and the model coalesces
+        // concurrent loads, so this card must not load again.
         .sheet(item: selectedMember) { target in
             MemberPermissionsSheet(model: model, target: target)
         }
