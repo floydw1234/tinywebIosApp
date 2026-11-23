@@ -938,6 +938,13 @@ public final class AppModel: ObservableObject {
         familyConfig = .unrestricted; configWarning = nil
         setupStatus = nil
         entryRoute = nil; scanMessage = nil; settingsScanMessage = nil
+        familyRoles = []; familyVisibility = []; familyMonitoring = nil
+        familyPermissionsError = nil; isLoadingFamilyPermissions = false
+        syncStatus = nil; syncStatusError = nil
+        games = []; openGameIdHex = ""; gameChatLines = []
+        stopGamePolling()
+        groupCallRostersByGroup = [:]
+        reactionsByTarget = [:]; resolvedReactions = []; lastReactionUpdatedAt = [:]
     }
 
     /// Tears the current session down and builds it for
@@ -1568,20 +1575,7 @@ public final class AppModel: ObservableObject {
         } catch { surface(error); return }
         signedClient = nil
         meta = nil
-        setupStatus = nil
-        users = []; conversations = []; groups = []; events = []
-        directThread = []; groupThread = []
-        selectedPartnerHex = nil; selectedGroupId = nil
-        housePath = []; houseBadges = [:]; houseRecentMessages = []
-        locations = []
-        watchItems = []; watchProgress = []; posterCache = [:]
-        wallPhotos = []; photoComments = []; wallPhotoImageCache = [:]
-        tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
-        cancelTVStandbyAutoOff()
-        locationPublisher.stop()
-        pendingJoiner = nil; joinApprovalStatus = nil
-        entryRoute = nil; scanMessage = nil
-        familyConfig = .unrestricted; configWarning = nil
+        clearPerFamilyUIState()
         selectedFeatureId = FeatureRegistry.peopleId
         statusText = "Not enrolled yet."
         if let next = familyStore.activeRecord {
