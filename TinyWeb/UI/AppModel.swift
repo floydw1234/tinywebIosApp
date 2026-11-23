@@ -2450,6 +2450,27 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Runs one wake-window operation with a hard timeout:
+    /// whichever finishes first wins, and a timeout throws so
+    /// the caller falls back to a placeholder report in time.
+    private func withWakeTimeout<T>(
+        _ operation: @escaping () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(
+                    nanoseconds: UInt64(PushWake.wakeFetchTimeoutSeconds * 1_000_000_000))
+                throw TinyWebClientError.transport("wake fetch timed out")
+            }
+            guard let first = try await group.next() else {
+                throw TinyWebClientError.transport("wake fetch timed out")
+            }
+            group.cancelAll()
+            return first
+        }
+    }
+
     /// One VoIP wake: fetch the pending call signals, feed a
     /// live invite to the call engine so a CallKit answer can
     /// accept it, and decide what CallKit shows. Exposed for
@@ -2485,12 +2506,20 @@ public final class AppModel: ObservableObject {
         // rings, connects, or is live must attach, never feed
         // the invite again as a new (busy) call.
         let ringingCallId: String? = callPhase.isActive ? activeCallIdHex : nil
-        // Full pending list, never the poll cursor: the launch
-        // or foreground poll may already have advanced its
-        // cursor past the invite that caused this wake.
+        // Pending list from the ring window, never the poll
+        // cursor (the launch/foreground poll may already have
+        // advanced past the invite that caused this wake) and
+        // never since 0: unbounded history work inside the VoIP
+        // window grows with the box's signal history. The fetch
+        // is also time-bounded; on expiry the wake reports a
+        // placeholder instead of arriving late at CallKit.
+        let wakeSince = Calls.coldStartPollCursor(
+            now: UInt64(Date().timeIntervalSince1970))
         let signals: [NodeCallSignal]
         do {
-            signals = try await client.getCallSignals(since: 0)
+            signals = try await withWakeTimeout {
+                try await client.getCallSignals(since: wakeSince)
+            }
         } catch {
             VoIPPushManager.log.error("Wake signal fetch failed: fetched 0 signals, 0 invites; \(error.localizedDescription, privacy: .public)")
             Self.callsLog.error("Wake signal fetch failed; reporting a placeholder call: \(error.localizedDescription, privacy: .public)")
@@ -2500,7 +2529,8 @@ public final class AppModel: ObservableObject {
         // the wake arrived: cold-start network time must not
         // eat the ring window.
         let now = UInt64(Date().timeIntervalSince1970)
-        if users.isEmpty, let fetched = try? await client.getUsers() {
+        if users.isEmpty,
+           let fetched = try? await withWakeTimeout({ try await client.getUsers() }) {
             users = fetched
         }
         let evaluation = PushWake.evaluate(

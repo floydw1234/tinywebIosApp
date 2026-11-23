@@ -23,6 +23,12 @@ public enum PushWake {
     /// invite staleness check and the cold-start poll cursor.
     public static let liveInviteWindow: UInt64 = Calls.ringWindow
 
+    /// Seconds the wake fetch may take before the wake falls
+    /// back to a placeholder report. iOS gives a VoIP wake a
+    /// short window and mandates a CallKit report inside it, so
+    /// the fetch is bounded instead of open-ended.
+    public static let wakeFetchTimeoutSeconds: TimeInterval = 5
+
     /// Lowercase hex for a PushKit token, as the box expects it.
     public static func tokenHex(_ token: Data) -> String {
         TinyWebHex.encode(token)
@@ -642,7 +648,17 @@ public final class VoIPPushManager: NSObject {
         }
         switch decision {
         case .suppressDuplicate(let callId):
-            Self.log.info("Wake duplicates the in-app ring for call \(callId, privacy: .public); CallKit left alone")
+            // Suppress only when the call is verifiably already
+            // presented. A bound-but-never-presented call (the
+            // provider was missing at bind time) is still owed
+            // its CallKit report — staying silent there is the
+            // outcome iOS revokes VoIP entitlement for.
+            if shouldPresentBoundCall {
+                Self.log.info("Wake duplicates a bound but unpresented call \(callId, privacy: .public); presenting it now")
+                presentReportedCallIfNeeded()
+            } else {
+                Self.log.info("Wake duplicates the in-app ring for call \(callId, privacy: .public); CallKit left alone")
+            }
             Self.callsLog.info("Calls wake duplicate for call \(String(callId.prefix(8)), privacy: .public); one ring already shows that call")
         case .reportInvite(let callId, let callerName, let hasVideo):
             reportIncomingCall(callId: callId, callerName: callerName, hasVideo: hasVideo)
