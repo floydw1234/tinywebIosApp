@@ -81,6 +81,12 @@ public final class AppModel: ObservableObject {
     public private(set) var configuration: TinyWebClientConfiguration
     /// Signed client, built once enrollment is approved/loaded.
     @Published public private(set) var signedClient: TinyWebClient?
+    /// Monotonic counter bumped whenever the active family
+    /// changes (switch or leave). Loaders capture it (with the
+    /// client) at entry and drop results that arrive after a
+    /// change, so an in-flight refresh from the old family can
+    /// never land in the new one.
+    public private(set) var familyGeneration: Int = 0
 
     // Enrollment
     @Published public private(set) var meta: EnrollmentMeta?
@@ -788,6 +794,12 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// True while a loader's captured family is still the one on
+    /// screen: same generation and same signed client object.
+    private func isCurrentFamily(generation: Int, client: TinyWebClient) -> Bool {
+        generation == familyGeneration && client === signedClient
+    }
+
     private static func joinApprovalMessage(_ error: ApproveJoinError) -> String {
         switch error {
         case .notEnrolled: return "You need to finish joining before you can approve someone else."
@@ -953,6 +965,7 @@ public final class AppModel: ObservableObject {
     /// signing identity following the record. Synchronous —
     /// `switchFamily(id:)` adds the reload on top.
     private func activateFamily(_ record: FamilyRecord) {
+        familyGeneration += 1
         cancelPolling()
         stopJoinerPresence()
         stopNearbyPresenceScan()
@@ -1573,6 +1586,7 @@ public final class AppModel: ObservableObject {
             }
             try groupSessions.resetAllState()
         } catch { surface(error); return }
+        familyGeneration += 1
         signedClient = nil
         meta = nil
         clearPerFamilyUIState()
@@ -1612,10 +1626,14 @@ public final class AppModel: ObservableObject {
     /// features are never hidden on an error.
     public func refreshFamilyConfig() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
-            familyConfig = try await client.fetchFamilyConfig()
+            let fetched = try await client.fetchFamilyConfig()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            familyConfig = fetched
             configWarning = nil
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             familyConfig = .unrestricted
             configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
         }
@@ -1627,17 +1645,29 @@ public final class AppModel: ObservableObject {
 
     public func loadUsers() async {
         guard let client = signedClient else { return }
-        do { users = try await client.getUsers() } catch { surface(error) }
+        let generation = familyGeneration
+        do {
+            let fetched = try await client.getUsers()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            users = fetched
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     /// Loads box sync status for the Utility Room. Failures are
     /// surfaced on the card only — they do not use the global banner.
     public func loadSyncStatus() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
-            syncStatus = try await client.getSyncStatus()
+            let fetched = try await client.getSyncStatus()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            syncStatus = fetched
             syncStatusError = nil
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             syncStatus = nil
             syncStatusError = "Couldn't reach the box to check sync."
         }
@@ -1672,24 +1702,35 @@ public final class AppModel: ObservableObject {
     /// part that did load still shows the box's state.
     public func loadFamilyPermissions() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         isLoadingFamilyPermissions = true
         defer { isLoadingFamilyPermissions = false }
         var firstError: String?
         do {
-            familyRoles = try await client.getFamilyRoles()
+            let fetched = try await client.getFamilyRoles()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            familyRoles = fetched
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
         do {
-            familyVisibility = try await client.getFamilyVisibility()
+            let fetched = try await client.getFamilyVisibility()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            familyVisibility = fetched
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
         do {
-            familyMonitoring = try await client.getFamilyMonitoring()
+            let fetched = try await client.getFamilyMonitoring()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            familyMonitoring = fetched
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
+        guard isCurrentFamily(generation: generation, client: client) else { return }
         familyPermissionsError = firstError
     }
 
@@ -1752,26 +1793,44 @@ public final class AppModel: ObservableObject {
 
     public func loadConversations() async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
+        let generation = familyGeneration
         do {
-            conversations = try await client.getConversations(userPubkeyHex: me)
-        } catch { surface(error) }
+            let fetched = try await client.getConversations(userPubkeyHex: me)
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            conversations = fetched
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     public func loadGroups() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
-            groups = try await client.getGroups()
+            let fetched = try await client.getGroups()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            groups = fetched
             for group in groups { groupSessions.noteGroupMembers(group) }
-        } catch { surface(error) }
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     /// Loads [now, now+30d].
     public func loadEvents() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         let now = Int64(Date().timeIntervalSince1970)
         do {
-            events = try await client.getEvents(from: now, to: now + 30 * 86_400)
-        } catch { surface(error) }
+            let fetched = try await client.getEvents(from: now, to: now + 30 * 86_400)
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            events = fetched
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     // MARK: People / direct messages
