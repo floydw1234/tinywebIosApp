@@ -387,6 +387,27 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(signals.first?.created_at, 1_700_000_000)
     }
 
+    func testAudioOwnershipFirstLiveOwnsAndClosePromotes() {
+        var ownership = CallAudioOwnership()
+        XCTAssertTrue(ownership.register("pair-a"))
+        XCTAssertFalse(ownership.register("pair-b"))
+        XCTAssertEqual(ownership.ownerId, "pair-a")
+        // A non-owner leaving must not disable the shared unit.
+        var out = ownership.unregister("pair-b")
+        XCTAssertFalse(out.wasOwner)
+        XCTAssertFalse(out.isLast)
+        XCTAssertNil(out.promotedId)
+        XCTAssertTrue(ownership.register("pair-b"))
+        // The owner leaving promotes the next live engine.
+        out = ownership.unregister("pair-a")
+        XCTAssertTrue(out.wasOwner)
+        XCTAssertFalse(out.isLast)
+        XCTAssertEqual(out.promotedId, "pair-b")
+        // Only the last close may disable the shared unit.
+        out = ownership.unregister("pair-b")
+        XCTAssertTrue(out.isLast)
+    }
+
     func testPollSinceStepsBackOneSecondAndHandledSetDedupes() {
         XCTAssertEqual(Calls.pollSince(forCursor: 0), 0)
         XCTAssertEqual(Calls.pollSince(forCursor: 1), 0)

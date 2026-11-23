@@ -71,6 +71,45 @@ public struct CallAudioGate: Equatable {
     }
 }
 
+/// One audio owner per call (H17). `RTCAudioSession` is a
+/// singleton shared by every pair engine in a group call, so
+/// exactly one live engine — the first registered — may
+/// configure it, enable/disable its audio unit, or receive
+/// CallKit activation. When the owner goes away the next live
+/// engine is promoted; the shared unit is disabled only when
+/// the last engine unregisters. Pure and testable; `CallEngine`
+/// supplies ids and performs the promoted owner's reconfigure.
+public struct CallAudioOwnership: Equatable {
+    public private(set) var liveIds: [String] = []
+
+    public init() {}
+
+    /// The owning engine's id: the first live registrant.
+    public var ownerId: String? { liveIds.first }
+    public var isEmpty: Bool { liveIds.isEmpty }
+
+    public func isOwner(_ id: String) -> Bool { ownerId == id }
+
+    /// Registers one engine; returns true when it is (now) the owner.
+    @discardableResult
+    public mutating func register(_ id: String) -> Bool {
+        if !liveIds.contains(id) { liveIds.append(id) }
+        return isOwner(id)
+    }
+
+    /// Removes one engine. `isLast` is true when no engine
+    /// remains (only then may the shared unit be disabled);
+    /// `promotedId` names the new owner when the old one left.
+    @discardableResult
+    public mutating func unregister(_ id: String)
+        -> (wasOwner: Bool, isLast: Bool, promotedId: String?)
+    {
+        let wasOwner = isOwner(id)
+        liveIds.removeAll { $0 == id }
+        return (wasOwner, liveIds.isEmpty, wasOwner ? ownerId : nil)
+    }
+}
+
 /// Connection progress of the peer connection, surfaced plainly.
 public enum CallConnectionState: Equatable {
     case connecting
@@ -119,8 +158,27 @@ public final class CallEngine: NSObject {
     /// being ready; `prepare` seeds its gate from this instead
     /// of losing the activation.
     private static var callKitAudioActive = false
-    private static weak var activeEngine: CallEngine?
+    /// Shared audio ownership for this call (H17): the first
+    /// live engine owns the singleton `RTCAudioSession`; pair
+    /// engines after it never configure, enable, or disable it.
+    private static var audioOwnership = CallAudioOwnership()
+    private static var liveEnginesById: [String: WeakCallEngine] = [:]
+    private let audioId = UUID().uuidString
+    private var audioRegistered = false
+    /// True when this engine is the call's one audio owner.
+    public var isAudioOwner: Bool { Self.audioOwnership.isOwner(audioId) }
     private var audioGate = CallAudioGate()
+
+    private final class WeakCallEngine {
+        weak var engine: CallEngine?
+        init(_ engine: CallEngine) { self.engine = engine }
+    }
+
+    /// The call's current audio-owning engine, if any.
+    private static var audioOwnerEngine: CallEngine? {
+        guard let ownerId = audioOwnership.ownerId else { return nil }
+        return liveEnginesById[ownerId]?.engine
+    }
 
     public var localVideoTrackForPreview: RTCVideoTrack? { localVideoTrack }
 
@@ -146,8 +204,10 @@ public final class CallEngine: NSObject {
         self.wantsVideo = wantsVideo
         muteState = CallMuteState()
         isSpeakerOn = wantsVideo
-        Self.activeEngine = self
-        Self.log.info("Engine started at \(Date().timeIntervalSince1970, privacy: .public) (video=\(wantsVideo, privacy: .public), CallKit audio already active=\(Self.callKitAudioActive, privacy: .public))")
+        Self.liveEnginesById[audioId] = WeakCallEngine(self)
+        Self.audioOwnership.register(audioId)
+        audioRegistered = true
+        Self.log.info("Engine started at \(Date().timeIntervalSince1970, privacy: .public) (video=\(wantsVideo, privacy: .public), CallKit audio already active=\(Self.callKitAudioActive, privacy: .public), audio owner=\(self.isAudioOwner, privacy: .public))")
         let config = RTCConfiguration()
         config.iceServers = iceServers.map { server in
             RTCIceServer(urlStrings: server.urls, username: server.username, credential: server.credential)
@@ -183,6 +243,21 @@ public final class CallEngine: NSObject {
                 startCapture()
             }
         }
+        // Only the call's audio owner configures the shared
+        // session; other pair engines leave the singleton alone.
+        if isAudioOwner {
+            configureAudioSession(video: wantsVideo)
+        } else {
+            Self.log.info("Audio session left to the call's audio owner; this pair engine does not configure it")
+        }
+    }
+
+    /// This engine just became the call's audio owner (the old
+    /// owner closed while pairs remain): take over the shared
+    /// session — configure it and apply the gate, seeding from
+    /// any CallKit activation that already arrived.
+    private func becomeAudioOwner() {
+        if Self.callKitAudioActive { audioGate.callKitActivated() }
         configureAudioSession(video: wantsVideo)
     }
 
@@ -218,6 +293,10 @@ public final class CallEngine: NSObject {
     /// CallKit activation the unit stays off — the app never
     /// activates the session itself.
     private func refreshAudioEnablement(reason: String) {
+        guard isAudioOwner else {
+            Self.log.info("Audio enablement left to the call's audio owner (\(reason, privacy: .public))")
+            return
+        }
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.useManualAudio = true
         guard audioGate.isConfigured else {
@@ -251,6 +330,7 @@ public final class CallEngine: NSObject {
     }
 
     private func applySpeakerOverride() {
+        guard isAudioOwner else { return }
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.lockForConfiguration()
         do {
@@ -268,11 +348,11 @@ public final class CallEngine: NSObject {
     public static func handleCallKitAudioActivated(_ session: AVAudioSession) {
         callKitAudioActive = true
         log.info("CallKit didActivate audio session (category=\(session.category.rawValue, privacy: .public) mode=\(session.mode.rawValue, privacy: .public)) at \(Date().timeIntervalSince1970, privacy: .public)")
-        if let activeEngine {
+        if let audioOwnerEngine {
             // Engine already running: its gate forwards the
             // activation to RTCAudioSession and enables.
-            log.info("audioSessionDidActivate forwarded to RTCAudioSession via the running engine")
-            activeEngine.callKitAudioActivated()
+            log.info("audioSessionDidActivate forwarded to RTCAudioSession via the call's audio owner")
+            audioOwnerEngine.callKitAudioActivated()
         } else {
             // No engine yet: forward now and remember it;
             // prepare seeds its gate from callKitAudioActive
@@ -289,7 +369,7 @@ public final class CallEngine: NSObject {
     /// stop the audio unit.
     public static func handleCallKitAudioDeactivated(_ session: AVAudioSession) {
         callKitAudioActive = false
-        activeEngine?.callKitAudioDeactivated()
+        audioOwnerEngine?.callKitAudioDeactivated()
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.audioSessionDidDeactivate(session)
         rtcSession.isAudioEnabled = false
@@ -512,14 +592,29 @@ public final class CallEngine: NSObject {
         audioSource = nil
         muteState = CallMuteState()
         isSpeakerOn = false
-        if Self.activeEngine === self { Self.activeEngine = nil }
         audioGate.callEnded()
-        // Stop the audio unit. CallKit owns activation, so its
-        // didDeactivate does the final session deactivation;
-        // the app never deactivates the session itself.
-        let rtcSession = RTCAudioSession.sharedInstance()
-        rtcSession.isAudioEnabled = false
-        Self.log.info("Audio unit disabled at engine close; CallKit deactivates the session")
+        // Shared-audio teardown (H17): only the owner closing as
+        // the LAST live engine may disable the shared unit. A
+        // non-owner's close touches nothing; an owner closing
+        // with pairs remaining hands ownership to the next live
+        // engine, which reconfigures and re-enables instead.
+        // CallKit owns activation, so its didDeactivate does the
+        // final session deactivation; the app never deactivates.
+        guard audioRegistered else { return }
+        audioRegistered = false
+        let outcome = Self.audioOwnership.unregister(audioId)
+        Self.liveEnginesById.removeValue(forKey: audioId)
+        if outcome.isLast {
+            let rtcSession = RTCAudioSession.sharedInstance()
+            rtcSession.isAudioEnabled = false
+            Self.log.info("Audio unit disabled at last engine close; CallKit deactivates the session")
+        } else if let promotedId = outcome.promotedId,
+                  let promoted = Self.liveEnginesById[promotedId]?.engine {
+            Self.log.info("Audio ownership passed to the next live pair engine; shared unit stays enabled")
+            promoted.becomeAudioOwner()
+        } else if outcome.wasOwner {
+            Self.log.info("Audio owner closed with pairs remaining; shared unit stays enabled")
+        }
     }
 }
 
