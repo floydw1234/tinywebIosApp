@@ -338,7 +338,10 @@ struct LivingRoomView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Photo Wall", systemImage: "photo.on.rectangle.angled")
                 .font(.subheadline).bold()
-            if model.wallPhotos.isEmpty {
+            if let wallError = model.photoWallError, model.wallPhotos.isEmpty {
+                Text("Photos couldn't load: \(wallError)")
+                    .font(.subheadline).foregroundStyle(.red)
+            } else if model.wallPhotos.isEmpty {
                 Text("No photos on the wall yet.")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {

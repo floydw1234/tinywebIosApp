@@ -1976,9 +1976,14 @@ public final class AppModel: ObservableObject {
         guard !item.poster_blob_id.isEmpty else { return nil }
         if let cached = posterCache[item.poster_blob_id] { return cached }
         guard let client = signedClient else { return nil }
-        guard let data = try? await client.fetchBlob(blobId: item.poster_blob_id) else { return nil }
-        posterCache[item.poster_blob_id] = data
-        return data
+        do {
+            let data = try await client.fetchBlob(blobId: item.poster_blob_id)
+            posterCache[item.poster_blob_id] = data
+            return data
+        } catch {
+            Self.watchProgressLog.error("Poster fetch failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     /// Cached poster without fetching (for synchronous views).
@@ -2138,12 +2143,23 @@ public final class AppModel: ObservableObject {
         tvNotice = FriendlyError.message(for: error)
     }
 
-    /// Fetches TV + couch. Quiet on failure (a poll must never
-    /// banner during playback); the next poll retries.
+    /// Fetches TV + couch. Quiet in the UI on failure (a poll
+    /// must never banner during playback) but never silent:
+    /// failures are logged and last-good state is kept, so a
+    /// box outage does not present stale state as fresh truth
+    /// or an empty couch as real. The next poll retries.
     public func loadTV() async {
         guard let client = signedClient else { return }
-        if let state = try? await client.getTVState() { tvState = state }
-        if let seats = try? await client.getCouch() { couchSeats = seats }
+        do {
+            tvState = try await client.getTVState()
+        } catch {
+            Self.watchProgressLog.error("TV state fetch failed; keeping last known state: \(error.localizedDescription, privacy: .public)")
+        }
+        do {
+            couchSeats = try await client.getCouch()
+        } catch {
+            Self.watchProgressLog.error("Couch fetch failed; keeping last known seats: \(error.localizedDescription, privacy: .public)")
+        }
         reevaluateTVStandbyAutoOff()
     }
 
@@ -2407,7 +2423,10 @@ public final class AppModel: ObservableObject {
             }
         } catch {
             // Signaling poll failures stay quiet in the banner;
-            // the next pass retries in ~2s.
+            // the next pass retries in ~2s — but they are logged,
+            // never swallowed: a persistent failure (revoked
+            // device, auth drift) must be visible somewhere.
+            Self.callsLog.error("Call signal poll failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -3487,20 +3506,29 @@ public final class AppModel: ObservableObject {
     // MARK: Photo wall
 
     @Published public private(set) var wallPhotos: [NodeWallPhoto] = []
+    /// Last photo-wall refresh failure, shown in place of an
+    /// empty wall; known-good photos are kept on failure.
+    @Published public private(set) var photoWallError: String?
+    /// Blobs whose image fetch failed, so the view can show a
+    /// failure (and retry) instead of a spinner forever.
+    @Published public private(set) var wallPhotoFailedIds: Set<String> = []
     @Published public private(set) var photoComments: [NodePhotoComment] = []
     @Published public private(set) var photoCommentError: String?
     private var openPhotoBlobIdHex: String = ""
     private var wallPhotoImageCache: [String: Data] = [:]
 
-    /// Loads the wall listing; failures stay quiet so an empty
-    /// strip still renders honestly.
+    /// Loads the wall listing. A failure keeps the last-good
+    /// photos and records `photoWallError` — a transient outage
+    /// must never render as "wall is empty".
     public func refreshPhotoWall() async {
         guard let client = signedClient else { return }
         do {
             wallPhotos = try await client.getPhotoWall()
             wallPhotos.sort { $0.created_at > $1.created_at }
+            photoWallError = nil
         } catch {
-            wallPhotos = []
+            Self.callsLog.error("Photo wall fetch failed; keeping last known wall: \(error.localizedDescription, privacy: .public)")
+            photoWallError = FriendlyError.message(for: error)
         }
     }
 
@@ -3601,9 +3629,22 @@ public final class AppModel: ObservableObject {
         guard let client = signedClient else { return nil }
         let id = blobIdHex.lowercased()
         if let cached = wallPhotoImageCache[id] { return cached }
-        guard let data = try? await client.fetchBlob(blobId: id) else { return nil }
-        wallPhotoImageCache[id] = data
-        return data
+        do {
+            let data = try await client.fetchBlob(blobId: id)
+            wallPhotoImageCache[id] = data
+            wallPhotoFailedIds.remove(id)
+            return data
+        } catch {
+            Self.callsLog.error("Wall photo fetch failed for blob \(String(id.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            wallPhotoFailedIds.insert(id)
+            return nil
+        }
+    }
+
+    /// True when this blob's image fetch has failed (the view
+    /// shows a failure + retry instead of a spinner forever).
+    public func wallPhotoFailed(_ blobIdHex: String) -> Bool {
+        wallPhotoFailedIds.contains(blobIdHex.lowercased())
     }
 
     public func wallPhotoImage(for blobIdHex: String) -> UIImage? {
