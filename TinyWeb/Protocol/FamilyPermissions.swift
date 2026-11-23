@@ -297,13 +297,13 @@ public struct FamilyVisibilityResponse: Decodable, Equatable {
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
         monitoringEnabled = try container.decodeIfPresent(Bool.self, forKey: .monitoring_enabled)
-        if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .settings) {
+        if let listed = try? container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .settings) ?? nil {
             settings = listed
-        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .visibility) {
+        } else if let listed = try? container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .visibility) ?? nil {
             settings = listed
-        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .members) {
+        } else if let listed = try? container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .members) ?? nil {
             settings = listed
-        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .entries) {
+        } else if let listed = try? container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .entries) ?? nil {
             settings = listed
         } else if container.contains(.member_pubkey) || container.contains(.member)
             || container.contains(.pubkey) || container.contains(.memberPubkey) {
