@@ -1770,9 +1770,9 @@ public final class AppModel: ObservableObject {
     }
 
     /// Loads roles, visibility and household monitoring for the
-    /// People & permissions section. Each fetch is independent:
-    /// a failure is shown in plain words on the card, and any
-    /// part that did load still shows the box's state.
+    /// People & permissions section, atomically: either the whole
+    /// fresh trio is published or the previous trio stays, flagged
+    /// stale by `familyPermissionsError`.
     public func loadFamilyPermissions() async {
         guard let client = signedClient else { return }
         // Coalesce concurrent callers (Settings view + embedded
