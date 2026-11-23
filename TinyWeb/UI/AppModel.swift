@@ -1877,7 +1877,6 @@ public final class AppModel: ObservableObject {
     // MARK: People / direct messages
 
     public func selectPerson(_ user: NodeUser) async {
-        selectedPartnerHex = user.pubkey
         housePath = [.bedroom(user.pubkey)]
         chatPath = [.direct(user.pubkey)]
         await loadDirectThread(partnerHex: user.pubkey)
@@ -1885,15 +1884,24 @@ public final class AppModel: ObservableObject {
 
     public func loadDirectThread(partnerHex: String) async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
-        selectedPartnerHex = partnerHex
+        let generation = familyGeneration
         do {
             let identity = try enrollmentManager.identity()
             let messages = try await client.getConversation(
                 userPubkeyHex: me, withPubkeyHex: partnerHex
             )
-            directThread = Messaging.decodeDirect(messages: messages, ourKeyPair: identity.member)
+            let decoded = Messaging.decodeDirect(messages: messages, ourKeyPair: identity.member)
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            // Set the "current" pointer only on success, so a
+            // failed load never shows the previous person's
+            // messages under the new name.
+            selectedPartnerHex = partnerHex
+            directThread = decoded
             await loadReactions(context: partnerHex)
-        } catch { surface(error) }
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) async {
@@ -4699,7 +4707,6 @@ public final class AppModel: ObservableObject {
     }
 
     public func selectGroup(_ group: NodeGroup) async {
-        selectedGroupId = group.group_id
         await loadGroupThread(group: group)
     }
 
@@ -4708,7 +4715,7 @@ public final class AppModel: ObservableObject {
     /// each. Undecryptable messages stay visible with a reason.
     public func loadGroupThread(group: NodeGroup) async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
-        selectedGroupId = group.group_id
+        let generation = familyGeneration
         do {
             let accepted = try await groupSessions.acceptPendingShares(using: client)
             if !accepted.warnings.isEmpty {
@@ -4721,7 +4728,7 @@ public final class AppModel: ObservableObject {
             let mine = recent
                 .filter { $0.header.groupId?.twHex == group.group_id }
                 .sorted { $0.header.timestamp < $1.header.timestamp }
-            groupThread = mine.map { message in
+            let items = mine.map { message in
                 let result = groupSessions.decryptGroupMessage(message)
                 let payload = result.text.map { MessagePayload.decode($0) }
                 return GroupThreadItem(
@@ -4734,9 +4741,17 @@ public final class AppModel: ObservableObject {
                     replyTo: payload?.replyTo
                 )
             }
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            // Set the "current" pointer only on success (see
+            // `loadDirectThread`).
+            selectedGroupId = group.group_id
+            groupThread = items
             await refreshGroupCallNotes()
             await loadReactions(context: group.group_id)
-        } catch { surface(error) }
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     /// On sessionRetired the draft is kept by the view and the
