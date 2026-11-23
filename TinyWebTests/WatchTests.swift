@@ -429,17 +429,32 @@ final class WatchTests: XCTestCase {
     func testFetchBlobAndSubmitProgressPaths() async throws {
         let (identity, _, _) = try identity()
         var paths: [String] = []
+        let posterBytes = Data([0xFF, 0xD8, 0xFF])
+        let posterId = Digests.sha256(posterBytes).twHex
         let client = stubClient { request in
             paths.append(request.url?.path ?? "")
-            if request.url?.path == "/api/blobs/cc" {
-                return (200, Data([0xFF, 0xD8, 0xFF]))
+            if request.url?.path == "/api/blobs/\(posterId)" {
+                return (200, posterBytes)
             }
             return (200, Data("ok".utf8))
         }.withIdentity(identity)
-        let poster = try await client.fetchBlob(blobId: "cc")
-        XCTAssertEqual(poster, Data([0xFF, 0xD8, 0xFF]))
+        let poster = try await client.fetchBlob(blobId: posterId)
+        XCTAssertEqual(poster, posterBytes)
         let bytes = try Watch.buildProgressEnvelope(itemId: twFill(0x11, 16), positionSeconds: 5, watched: false, identity: identity, now: 7)
         _ = try await client.submitWatchProgress(bytes)
-        XCTAssertEqual(paths, ["/api/blobs/cc", "/api/content/submit"])
+        XCTAssertEqual(paths, ["/api/blobs/\(posterId)", "/api/content/submit"])
+    }
+
+    func testFetchBlobRejectsBytesThatDoNotMatchHashId() async throws {
+        let (identity, _, _) = try identity()
+        let client = stubClient { _ in
+            (200, Data("not the blob".utf8))
+        }.withIdentity(identity)
+        do {
+            _ = try await client.fetchBlob(blobId: String(repeating: "ab", count: 32))
+            XCTFail("bytes that do not hash to the blob id must throw")
+        } catch TinyWebClientError.decoding {
+            // Expected: corrupt/wrong bytes never reach a caller.
+        }
     }
 }

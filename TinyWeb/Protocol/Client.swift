@@ -1445,11 +1445,21 @@ public extension TinyWebClient {
     }
 
     /// GET /blobs/<id> (signed) — small blobs such as posters,
-    /// fetched whole (never streamed).
+    /// fetched whole (never streamed). Blob ids are the SHA-256
+    /// of the bytes (that is how `uploadBlob` derives them), so
+    /// the download is verified against its id before any
+    /// caller renders or plays it; a mismatch throws instead
+    /// of handing corrupt/wrong bytes to the image view, the
+    /// voice player, or drawing fetches, and is never cached
+    /// (callers cache only on success).
     func fetchBlob(blobId: String) async throws -> Data {
         let (data, _) = try await perform(makeRequest(
             method: "GET", nodePath: "/blobs/\(blobId)", signed: true
         ))
+        guard Digests.sha256(data).twHex == blobId.lowercased() else {
+            throw TinyWebClientError.decoding(
+                "blob \(blobId.lowercased()) failed its content-hash check")
+        }
         return data
     }
 
