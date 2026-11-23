@@ -1258,7 +1258,7 @@ public extension TinyWebClient {
     /// newest per (target, member); removed stay hidden unless
     /// `includeRemoved` is set.
     func getReactions(context: String, targetId: String? = nil, includeRemoved: Bool = false) async throws -> [NodeReaction] {
-        struct Reply: Decodable { var context: String; var count: Int; var reactions: [NodeReaction] }
+        struct Reply: Decodable { var context: String; var count: Int?; var reactions: [NodeReaction] }
         func encode(_ value: String) -> String {
             value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? value
         }
@@ -1283,7 +1283,7 @@ public extension TinyWebClient {
     /// GET /missed-notes?since= (signed). Only notes addressed
     /// to me ever come back, newest first.
     func getMissedNotes(since: UInt64 = 0) async throws -> [NodeMissedNote] {
-        struct Reply: Decodable { var notes: [NodeMissedNote]; var count: Int }
+        struct Reply: Decodable { var notes: [NodeMissedNote]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/missed-notes", query: "since=\(since)", signed: true
         ))
@@ -1295,7 +1295,7 @@ public extension TinyWebClient {
     /// GET /games (signed). Every game record the box holds,
     /// grouped by game, in seq order; the app folds them.
     func getGames() async throws -> [NodeGameRecord] {
-        struct Reply: Decodable { var records: [NodeGameRecord]; var count: Int }
+        struct Reply: Decodable { var records: [NodeGameRecord]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/games", signed: true
         ))
@@ -1305,7 +1305,7 @@ public extension TinyWebClient {
     /// GET /game-chat?game=&since= (signed). One game's chat
     /// lines, oldest first.
     func getGameChat(gameIdHex: String, since: UInt64 = 0) async throws -> [NodeGameChatLine] {
-        struct Reply: Decodable { var lines: [NodeGameChatLine]; var count: Int }
+        struct Reply: Decodable { var lines: [NodeGameChatLine]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/game-chat",
             query: "game=\(gameIdHex)&since=\(since)", signed: true
@@ -1347,7 +1347,7 @@ public extension TinyWebClient {
     /// GET /photo-wall (signed). Photos on the family wall,
     /// newest first (the UI may reorder for display).
     func getPhotoWall() async throws -> [NodeWallPhoto] {
-        struct Reply: Decodable { var photos: [NodeWallPhoto]; var count: Int }
+        struct Reply: Decodable { var photos: [NodeWallPhoto]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/photo-wall", signed: true
         ))
@@ -1357,7 +1357,7 @@ public extension TinyWebClient {
     /// GET /photo-comments?photo= (signed). One photo's comments,
     /// oldest first.
     func getPhotoComments(photoBlobIdHex: String) async throws -> [NodePhotoComment] {
-        struct Reply: Decodable { var comments: [NodePhotoComment]; var count: Int }
+        struct Reply: Decodable { var comments: [NodePhotoComment]; var count: Int? }
         func encode(_ value: String) -> String {
             value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? value
         }
@@ -1391,7 +1391,7 @@ public extension TinyWebClient {
     /// GET /locations (signed, member endpoints auth). Only
     /// members currently sharing appear in the reply.
     func getLocations() async throws -> [NodeLocation] {
-        struct Reply: Decodable { var locations: [NodeLocation]; var count: Int }
+        struct Reply: Decodable { var locations: [NodeLocation]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/locations", signed: true
         ))
@@ -1409,7 +1409,7 @@ public extension TinyWebClient {
 
     /// GET /watch/items (signed).
     func getWatchItems() async throws -> [NodeWatchItem] {
-        struct Reply: Decodable { var items: [NodeWatchItem]; var count: Int }
+        struct Reply: Decodable { var items: [NodeWatchItem]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/watch/items", signed: true
         ))
@@ -1419,7 +1419,7 @@ public extension TinyWebClient {
     /// GET /watch/progress (signed). Only the caller's own
     /// rows ever come back.
     func getWatchProgress() async throws -> [NodeWatchProgress] {
-        struct Reply: Decodable { var progress: [NodeWatchProgress]; var count: Int }
+        struct Reply: Decodable { var progress: [NodeWatchProgress]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/watch/progress", signed: true
         ))
@@ -1479,7 +1479,7 @@ public extension TinyWebClient {
     /// GET /watch/couch (signed). Only current-session seats
     /// fresher than 120s come back.
     func getCouch() async throws -> [NodeCouchSeat] {
-        struct Reply: Decodable { var seats: [NodeCouchSeat]; var count: Int }
+        struct Reply: Decodable { var seats: [NodeCouchSeat]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/watch/couch", signed: true
         ))
@@ -1488,7 +1488,7 @@ public extension TinyWebClient {
 
     /// GET /watch/chat?session=&since= (signed), oldest first.
     func getCouchChat(session: String, since: UInt64) async throws -> [NodeCouchChatLine] {
-        struct Reply: Decodable { var lines: [NodeCouchChatLine]; var count: Int }
+        struct Reply: Decodable { var lines: [NodeCouchChatLine]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/watch/chat",
             query: "session=\(session)&since=\(since)", signed: true
@@ -1564,7 +1564,7 @@ public extension TinyWebClient {
     /// GET /calls/signals?since=<unix> (signed). Signals
     /// addressed to MY devices, oldest first.
     func getCallSignals(since: UInt64) async throws -> [NodeCallSignal] {
-        struct Reply: Decodable { var signals: [NodeCallSignal]; var count: Int }
+        struct Reply: Decodable { var signals: [NodeCallSignal]; var count: Int? }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/calls/signals",
             query: "since=\(since)", signed: true

@@ -423,6 +423,16 @@ final class CallTests: XCTestCase {
         XCTAssertTrue(handled.markIfNew(other), "a different candidate in the same second is new")
     }
 
+    func testGetCallSignalsDecodesWithoutCount() async throws {
+        let (identity, _, _) = try identity()
+        let client = stubClient { _ in
+            (200, Data(#"{"signals":[{"call_id":"00112233445566778899aabbccddeeff","kind":"invite","from_member_pubkey":"aa","from_device_pubkey":"bb","media_fingerprint":"","payload":"SDP","created_at":1700000000}]}"#.utf8))
+        }.withIdentity(identity)
+        let signals = try await client.getCallSignals(since: 42)
+        XCTAssertEqual(signals.count, 1)
+        XCTAssertEqual(signals.first?.kind, "invite")
+    }
+
     func testSubmitCallSignalUsesContentSubmit() async throws {
         let (identity, _, _) = try identity()
         var paths: [String] = []
