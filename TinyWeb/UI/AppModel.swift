@@ -2852,7 +2852,8 @@ public final class AppModel: ObservableObject {
             packetsLostPct: lastCallStats?.packetsLostPct ?? 0,
             jitterMs: lastCallStats?.jitterMs ?? 0,
             rttMs: lastCallStats?.rttMs ?? 0,
-            endedReason: endedReason
+            endedReason: endedReason,
+            devicePubkey: client.identity?.devicePubkeyHex ?? meta?.devicePubkey ?? ""
         )
         Task {
             do {

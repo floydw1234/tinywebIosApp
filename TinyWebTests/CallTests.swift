@@ -1068,7 +1068,8 @@ final class CallTests: XCTestCase {
         }.withIdentity(identity)
         try await client.postCallStats(CallStatsSummary(
             callId: "abc", role: "caller", durationSeconds: 12.5, path: "relayed",
-            packetsLostPct: 3.5, jitterMs: 21, rttMs: 88, endedReason: "connection-lost"))
+            packetsLostPct: 3.5, jitterMs: 21, rttMs: 88, endedReason: "connection-lost",
+            devicePubkey: "dd11"))
         XCTAssertEqual(seenPath, "/api/calls/stats")
         let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: XCTUnwrap(seenBody)) as? [String: Any])
@@ -1080,6 +1081,7 @@ final class CallTests: XCTestCase {
         XCTAssertEqual((object["packets_lost_pct"] as? NSNumber)?.doubleValue, 3.5)
         XCTAssertEqual((object["jitter_ms"] as? NSNumber)?.doubleValue, 21)
         XCTAssertEqual((object["rtt_ms"] as? NSNumber)?.doubleValue, 88)
+        XCTAssertEqual(object["device_pubkey"] as? String, "dd11")
     }
 
     @MainActor
