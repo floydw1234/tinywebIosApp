@@ -53,7 +53,7 @@ public enum FamilyRole: String, Codable, Equatable, CaseIterable {
 /// (`GET`/`PUT /family/visibility`).
 public enum FamilyVisibilityLevel: String, Codable, Equatable, CaseIterable {
     case none
-    case recipientsTimes = "recipients_times"
+    case recipientsTimes = "recipients_and_times"
     case full
 
     /// Plain words for the visibility picker and read-only card.

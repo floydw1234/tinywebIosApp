@@ -1745,7 +1745,7 @@ public extension TinyWebClient {
     }
 
     /// PUT /family/visibility (signed) `{member_pubkey, level}` with
-    /// level `none` | `recipients_times` | `full`; admins only,
+    /// level `none` | `recipients_and_times` | `full`; admins only,
     /// Member/Fledgling targets only on the box.
     func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async throws {
         _ = try await perform(makeRequest(

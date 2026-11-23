@@ -33,6 +33,8 @@ final class FamilyPermissionsTests: XCTestCase {
         XCTAssertEqual(FamilyRole(wireValue: "member"), .user)
         XCTAssertNil(FamilyRole(wireValue: "owner"))
         XCTAssertEqual(FamilyVisibilityLevel(wireValue: "recipients_times"), .recipientsTimes)
+        XCTAssertEqual(FamilyVisibilityLevel(wireValue: "recipients_and_times"), .recipientsTimes)
+        XCTAssertEqual(FamilyVisibilityLevel.recipientsTimes.rawValue, "recipients_and_times")
         XCTAssertEqual(FamilyVisibilityLevel(wireValue: "full"), .full)
         XCTAssertNil(FamilyVisibilityLevel(wireValue: "everything"))
     }
@@ -213,7 +215,27 @@ final class FamilyPermissionsTests: XCTestCase {
         XCTAssertEqual(seenPath, "/api/family/visibility")
         XCTAssertEqual(seenMethod, "PUT")
         XCTAssertEqual(seenFields["member_pubkey"] as? String, "dd44")
-        XCTAssertEqual(seenFields["level"] as? String, "recipients_times")
+        XCTAssertEqual(seenFields["level"] as? String, "recipients_and_times")
+    }
+
+    /// Wire round-trip for every level: the exact `level` bytes
+    /// `setFamilyVisibility` sends must be the spellings the box's
+    /// `parse_visibility_level` accepts, and must decode back.
+    func testVisibilityLevelsRoundTripOnWire() async throws {
+        for (level, wire) in [
+            (FamilyVisibilityLevel.none, "none"),
+            (.recipientsTimes, "recipients_and_times"),
+            (.full, "full"),
+        ] {
+            var seenFields: [String: Any] = [:]
+            let client = stubClient { request in
+                seenFields = self.bodyFields(request)
+                return (200, Data(#"{"ok":true}"#.utf8))
+            }.withIdentity(try identity())
+            try await client.setFamilyVisibility(member: "dd44", level: level)
+            XCTAssertEqual(seenFields["level"] as? String, wire)
+            XCTAssertEqual(FamilyVisibilityLevel(wireValue: wire), level)
+        }
     }
 
     func testMonitoringGetAndPutShapes() async throws {
