@@ -110,6 +110,92 @@ public struct CallAudioOwnership: Equatable {
     }
 }
 
+/// One shared local video source + camera capturer for a whole
+/// call (H18). The phone has one physical camera, so a group
+/// call must not start a capturer per pair: this object owns
+/// the single `RTCVideoSource`/`RTCCameraVideoCapturer`, each
+/// pair engine creates its own `RTCVideoTrack` from that one
+/// source for its own peer connection, and the self-preview
+/// uses the stable `previewTrack` from the same source.
+/// Leased by reference count: the capturer starts on the first
+/// acquire and stops when the last pair releases.
+public final class SharedLocalVideo {
+    private let factory = RTCPeerConnectionFactory(
+        encoderFactory: RTCDefaultVideoEncoderFactory(),
+        decoderFactory: RTCDefaultVideoDecoderFactory()
+    )
+    private var source: RTCVideoSource?
+    private var capturer: RTCCameraVideoCapturer?
+    public private(set) var previewTrack: RTCVideoTrack?
+    public private(set) var usingFrontCamera = true
+    private var leases = 0
+    public var isLeased: Bool { leases > 0 }
+
+    public init() { RTCInitializeSSL() }
+
+    /// Acquires the shared source, starting the one camera
+    /// capture on the first lease.
+    public func acquireSource() -> RTCVideoSource? {
+        leases += 1
+        if source == nil {
+            source = factory.videoSource()
+            if let source {
+                previewTrack = factory.videoTrack(with: source, trackId: "video0")
+                capturer = RTCCameraVideoCapturer(delegate: source)
+                startCapture()
+            }
+        }
+        return source
+    }
+
+    /// One video track for one peer connection, from the shared source.
+    public func makeTrack(using factory: RTCPeerConnectionFactory) -> RTCVideoTrack? {
+        guard let source else { return nil }
+        return factory.videoTrack(with: source, trackId: "video0")
+    }
+
+    /// Releases one lease; the last release stops the camera.
+    public func release() {
+        leases = max(0, leases - 1)
+        guard leases == 0 else { return }
+        capturer?.stopCapture()
+        capturer = nil
+        source = nil
+        previewTrack = nil
+    }
+
+    public func setCapturerEnabled(_ enabled: Bool) {
+        if enabled { startCapture() } else { capturer?.stopCapture() }
+    }
+
+    public func flipCamera() {
+        usingFrontCamera.toggle()
+        capturer?.stopCapture()
+        startCapture()
+    }
+
+    private func startCapture() {
+        guard let capturer else { return }
+        let devices = RTCCameraVideoCapturer.captureDevices()
+        let position: AVCaptureDevice.Position = usingFrontCamera ? .front : .back
+        guard let device = devices.first(where: { $0.position == position }) ?? devices.first else {
+            CallEngine.log.error("Shared camera capture failed: no camera device available")
+            return
+        }
+        let formats = RTCCameraVideoCapturer.supportedFormats(for: device)
+        let format = formats.min(by: { abs($0.formatDescription.dimensions.width - 640) < abs($1.formatDescription.dimensions.width - 640) }) ?? formats.first
+        guard let format else {
+            CallEngine.log.error("Shared camera capture failed: no supported format")
+            return
+        }
+        capturer.startCapture(with: device, format: format, fps: 30) { error in
+            if let error {
+                CallEngine.log.error("Shared camera capture failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+}
+
 /// Connection progress of the peer connection, surfaced plainly.
 public enum CallConnectionState: Equatable {
     case connecting
@@ -146,6 +232,9 @@ public final class CallEngine: NSObject {
     private var videoSource: RTCVideoSource?
     private var localVideoTrack: RTCVideoTrack?
     private var capturer: RTCCameraVideoCapturer?
+    /// Shared camera source when in a group call (H18); nil for
+    /// a 1:1 call, which owns its own capturer as before.
+    private var sharedVideo: SharedLocalVideo?
     private(set) public var remoteVideoTrack: RTCVideoTrack?
     public private(set) var remoteAudioTrack: RTCAudioTrack?
     private(set) public var usingFrontCamera = true
@@ -198,7 +287,16 @@ public final class CallEngine: NSObject {
     }
 
     public func prepare(wantsVideo: Bool, iceServers: [IceServerConfig]) {
+        prepare(wantsVideo: wantsVideo, iceServers: iceServers, sharedVideo: nil)
+    }
+
+    /// Group-call prepare: video comes from the call's one
+    /// shared camera source instead of a per-pair capturer.
+    public func prepare(
+        wantsVideo: Bool, iceServers: [IceServerConfig], sharedVideo: SharedLocalVideo?
+    ) {
         close()
+        self.sharedVideo = sharedVideo
         audioGate = CallAudioGate()
         if Self.callKitAudioActive { audioGate.callKitActivated() }
         self.wantsVideo = wantsVideo
@@ -235,12 +333,24 @@ public final class CallEngine: NSObject {
             Self.log.error("Local audio source could not be created; this call will have no outgoing audio")
         }
         if wantsVideo {
-            videoSource = factory.videoSource()
-            if let videoSource {
-                localVideoTrack = factory.videoTrack(with: videoSource, trackId: "video0")
-                if let localVideoTrack { peerConnection?.add(localVideoTrack, streamIds: ["stream0"]) }
-                capturer = RTCCameraVideoCapturer(delegate: videoSource)
-                startCapture()
+            if let sharedVideo {
+                // One camera for the whole group call: fan the
+                // shared source out as this pair's own track.
+                _ = sharedVideo.acquireSource()
+                localVideoTrack = sharedVideo.makeTrack(using: factory)
+                if let localVideoTrack {
+                    peerConnection?.add(localVideoTrack, streamIds: ["stream0"])
+                } else {
+                    Self.log.error("Shared local video track could not be created; this pair will have no outgoing video")
+                }
+            } else {
+                videoSource = factory.videoSource()
+                if let videoSource {
+                    localVideoTrack = factory.videoTrack(with: videoSource, trackId: "video0")
+                    if let localVideoTrack { peerConnection?.add(localVideoTrack, streamIds: ["stream0"]) }
+                    capturer = RTCCameraVideoCapturer(delegate: videoSource)
+                    startCapture()
+                }
             }
         }
         // Only the call's audio owner configures the shared
@@ -561,10 +671,16 @@ public final class CallEngine: NSObject {
 
     public func setCameraEnabled(_ enabled: Bool) {
         localVideoTrack?.isEnabled = enabled
-        if enabled { startCapture() } else { capturer?.stopCapture() }
+        if let sharedVideo {
+            sharedVideo.setCapturerEnabled(enabled)
+        } else if enabled { startCapture() } else { capturer?.stopCapture() }
     }
 
     public func flipCamera() {
+        if let sharedVideo {
+            sharedVideo.flipCamera()
+            return
+        }
         usingFrontCamera.toggle()
         capturer?.stopCapture()
         startCapture()
@@ -579,6 +695,10 @@ public final class CallEngine: NSObject {
     public func close() {
         capturer?.stopCapture()
         capturer = nil
+        // Release this pair's lease on the shared camera; the
+        // capturer stops only when the last pair closes.
+        sharedVideo?.release()
+        sharedVideo = nil
         peerConnection?.close()
         peerConnection = nil
         pendingRemoteCandidates = []

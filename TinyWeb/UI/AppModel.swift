@@ -331,6 +331,10 @@ public final class AppModel: ObservableObject {
     /// Remote video tracks by peer member hex, for the tile grid.
     @Published public private(set) var groupCallRemoteTracks: [String: RTCVideoTrack] = [:]
     private var groupCallEngines: [String: CallEngine] = [:]
+    /// The group call's one shared camera source (H18), created
+    /// when a video group call starts/joins and fanned out to
+    /// every pair engine; self-preview reads its stable track.
+    private var groupSharedVideo: SharedLocalVideo?
     private var groupCallPeerDeviceHex: [String: String] = [:]
     private var groupCallPendingOffers: [String: (sdp: String, fingerprint: String, fromDeviceHex: String)] = [:]
     private var groupCallQueuedCandidates: [String: [String]] = [:]
@@ -4234,6 +4238,8 @@ public final class AppModel: ObservableObject {
         guard errorMessage == nil else { return }
         groupCallGroupId = group.group_id
         groupCallMedia = media
+        groupSharedVideo = media == .video ? SharedLocalVideo() : nil
+        _ = groupSharedVideo?.acquireSource()
         groupCallStartedAt = Date()
         isMuted = false
         isCameraOn = media == .video
@@ -4271,6 +4277,8 @@ public final class AppModel: ObservableObject {
         guard errorMessage == nil else { return }
         groupCallGroupId = group.group_id
         groupCallMedia = roster.media
+        groupSharedVideo = roster.media == .video ? SharedLocalVideo() : nil
+        _ = groupSharedVideo?.acquireSource()
         groupCallStartedAt = Date()
         isMuted = false
         isCameraOn = roster.media == .video
@@ -4381,6 +4389,10 @@ public final class AppModel: ObservableObject {
         }
         for engine in groupCallEngines.values { engine.close() }
         groupCallEngines = [:]
+        // Engines released their leases on close; release the
+        // preview lease too (capturer stops at last release).
+        groupSharedVideo?.release()
+        groupSharedVideo = nil
         groupCallPeerDeviceHex = [:]
         groupCallPendingOffers = [:]
         groupCallQueuedCandidates = [:]
@@ -4420,7 +4432,12 @@ public final class AppModel: ObservableObject {
         guard groupCallMesh != nil else { return }
         let engine = makeGroupEngine(pairCallId: pairCallId, peerHex: peerHex)
         groupCallEngines[pairCallId] = engine
-        engine.prepare(wantsVideo: groupCallMedia == .video, iceServers: iceServers)
+        if groupCallMedia == .video, groupSharedVideo == nil {
+            groupSharedVideo = SharedLocalVideo()
+        }
+        engine.prepare(
+            wantsVideo: groupCallMedia == .video, iceServers: iceServers,
+            sharedVideo: groupCallMedia == .video ? groupSharedVideo : nil)
         if groupCallMesh?.myHex != nil,
            GroupCallPairing.isOfferer(myHex: groupCallMesh!.myHex, peerHex: peerHex) {
             do {
@@ -4473,10 +4490,12 @@ public final class AppModel: ObservableObject {
         return engine
     }
 
-    /// Local video track for the grid's self tile (first engine's
-    /// preview; every pair shares the same camera settings).
+    /// Local video track for the grid's self tile: the shared
+    /// camera's stable preview track (H18), never an arbitrary
+    /// pair engine's track.
     public var groupCallLocalVideoTrack: RTCVideoTrack? {
-        groupCallEngines.values.first?.localVideoTrackForPreview
+        groupSharedVideo?.previewTrack
+            ?? groupCallEngines.values.first?.localVideoTrackForPreview
     }
 
     /// Routes one signal to the group mesh. Returns true when
@@ -4577,7 +4596,13 @@ public final class AppModel: ObservableObject {
     }
 
     public func flipGroupCamera() {
-        for engine in groupCallEngines.values { engine.flipCamera() }
+        // Flip the one shared camera once — looping the pair
+        // engines would flip it once per pair.
+        if let groupSharedVideo {
+            groupSharedVideo.flipCamera()
+        } else {
+            for engine in groupCallEngines.values { engine.flipCamera() }
+        }
     }
 
     public func createGroup(name: String, memberPubkeys: [String]) async {
