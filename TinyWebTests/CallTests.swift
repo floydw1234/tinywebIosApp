@@ -387,6 +387,21 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(signals.first?.created_at, 1_700_000_000)
     }
 
+    func testPollSinceStepsBackOneSecondAndHandledSetDedupes() {
+        XCTAssertEqual(Calls.pollSince(forCursor: 0), 0)
+        XCTAssertEqual(Calls.pollSince(forCursor: 1), 0)
+        XCTAssertEqual(Calls.pollSince(forCursor: 1_700_000_000), 1_699_999_999)
+        var handled = CallSignalHandledSet()
+        let candidate = NodeCallSignal(
+            call_id: "aa", kind: "candidate", from_member_pubkey: "bb",
+            from_device_pubkey: "cc", payload: "candidate:1", created_at: 100)
+        XCTAssertTrue(handled.markIfNew(candidate))
+        XCTAssertFalse(handled.markIfNew(candidate), "same-second re-delivery must be skipped")
+        var other = candidate
+        other.payload = "candidate:2"
+        XCTAssertTrue(handled.markIfNew(other), "a different candidate in the same second is new")
+    }
+
     func testSubmitCallSignalUsesContentSubmit() async throws {
         let (identity, _, _) = try identity()
         var paths: [String] = []

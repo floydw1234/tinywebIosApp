@@ -277,6 +277,10 @@ public final class AppModel: ObservableObject {
     private var callPollTask: Task<Void, Never>?
     private var callRingTask: Task<Void, Never>?
     private var callCursor: UInt64 = 0
+    /// Signals already handled; the poll steps its `since` back
+    /// one second from `callCursor` (see `Calls.pollSince`), so
+    /// re-delivered signals from that second are skipped here.
+    private var handledCallSignals = CallSignalHandledSet()
     private var activeCallIdHex: String?
     private var activePeerMemberHex: String?
     private var activePeerDeviceHex: String?
@@ -2373,9 +2377,11 @@ public final class AppModel: ObservableObject {
     public func pollCallSignalsOnce() async {
         guard let client = signedClient else { return }
         do {
-            let signals = try await client.getCallSignals(since: callCursor)
+            let signals = try await client.getCallSignals(
+                since: Calls.pollSince(forCursor: callCursor))
             for signal in signals {
                 if signal.created_at > callCursor { callCursor = signal.created_at }
+                guard handledCallSignals.markIfNew(signal) else { continue }
                 await handleCallSignal(signal)
             }
         } catch {
@@ -2506,6 +2512,7 @@ public final class AppModel: ObservableObject {
                     continue
                 }
                 if signal.created_at > callCursor { callCursor = signal.created_at }
+                guard handledCallSignals.markIfNew(signal) else { continue }
                 await handleCallSignal(signal)
             }
             // Only a call the engine actually rings may go to
