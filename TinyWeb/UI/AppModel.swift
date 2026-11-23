@@ -203,6 +203,41 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var resolvedReactions: [NodeReaction] = []
     private var lastReactionUpdatedAt: [String: UInt64] = [:]
     @Published public private(set) var isLoading: Bool = false
+    /// Number of top-level operations currently running; the
+    /// honest backing for `isLoading` under overlap (the first
+    /// operation to finish must not clear the spinner for others
+    /// still running).
+    private var loadingCount: Int = 0
+    /// Per-loader failures from the last `refreshAll`, keyed by
+    /// loader name, so one loader's failure is never overwritten
+    /// by (or mistaken for) another's.
+    @Published public private(set) var loaderErrors: [String: String] = [:]
+
+    private func beginLoading() {
+        loadingCount += 1
+        isLoading = true
+    }
+
+    private func endLoading() {
+        loadingCount = max(0, loadingCount - 1)
+        isLoading = loadingCount > 0
+    }
+
+    /// Runs one `refreshAll` step, moving any banner error it
+    /// raised into `loaderErrors` under its own name and clearing
+    /// the shared banner for the next step.
+    private func refreshStep(_ name: String, _ step: () async -> Void) async {
+        errorMessage = nil
+        warningMessage = nil
+        await step()
+        if let message = errorMessage {
+            loaderErrors[name] = message
+            errorMessage = nil
+        } else if let message = warningMessage {
+            loaderErrors[name] = message
+            warningMessage = nil
+        }
+    }
 
     // Presentation
     @Published public var errorMessage: String?
@@ -1075,7 +1110,7 @@ public final class AppModel: ObservableObject {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
-        isLoading = true; defer { isLoading = false }
+        beginLoading(); defer { endLoading() }
         do {
             let outcome = try await enrollmentManager.setupFounder(
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
@@ -1155,7 +1190,7 @@ public final class AppModel: ObservableObject {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
         let label = Self.currentDeviceLabel()
-        isLoading = true; defer { isLoading = false }
+        beginLoading(); defer { endLoading() }
         switch route {
         case .setup(let nodeURL):
             let tempStore = InMemoryEnrollmentStore()
@@ -1211,7 +1246,7 @@ public final class AppModel: ObservableObject {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
-        isLoading = true; defer { isLoading = false }
+        beginLoading(); defer { endLoading() }
         do {
             _ = try enrollmentManager.createIdentity(
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
@@ -1635,20 +1670,25 @@ public final class AppModel: ObservableObject {
 
     public func refreshAll() async {
         guard signedClient != nil else { return }
-        isLoading = true; defer { isLoading = false }
-        await refreshFamilyConfig()
-        await loadUsers()
-        await loadConversations()
-        await loadGroups()
-        await loadEvents()
-        await loadLocations()
-        await loadHouseRecentMessages()
-        await loadHouseholdMembers()
-        await loadFamilyPermissions()
-        await loadAnnouncements()
-        await refreshGames()
-        await refreshPhotoWall()
+        beginLoading(); defer { endLoading() }
+        loaderErrors = [:]
+        await refreshStep("Family settings") { await self.refreshFamilyConfig() }
+        await refreshStep("People") { await self.loadUsers() }
+        await refreshStep("Conversations") { await self.loadConversations() }
+        await refreshStep("Groups") { await self.loadGroups() }
+        await refreshStep("Events") { await self.loadEvents() }
+        await refreshStep("Locations") { await self.loadLocations() }
+        await refreshStep("New messages") { await self.loadHouseRecentMessages() }
+        await refreshStep("Household members") { await self.loadHouseholdMembers() }
+        await refreshStep("People & permissions") { await self.loadFamilyPermissions() }
+        await refreshStep("Announcements") { await self.loadAnnouncements() }
+        await refreshStep("Games") { await self.refreshGames() }
+        await refreshStep("Photo wall") { await self.refreshPhotoWall() }
         refreshHouseBadges()
+        if !loaderErrors.isEmpty {
+            let names = loaderErrors.keys.sorted().joined(separator: ", ")
+            errorMessage = "Some things could not be loaded: \(names). Pull to refresh to try again."
+        }
     }
 
     /// Failure sets a warning and falls back to unrestricted —
@@ -1667,6 +1707,10 @@ public final class AppModel: ObservableObject {
             configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
         }
         // Keep the selected tab valid under the new visibility.
+        // NOTE: family-config room visibility is not applied in
+        // the House shell (its rooms are hardcoded there), so this
+        // re-validation is currently the config's only effect on
+        // the House; gating its rooms on `visibleFeatures` is a gap.
         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
             selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
         }

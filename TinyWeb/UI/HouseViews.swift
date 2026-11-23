@@ -407,6 +407,7 @@ struct BedroomView: View {
         }
         .background(AppBackground())
         .navigationTitle(door?.name ?? model.userName(forPubkeyHex: partnerHex))
+        .onAppear { model.enterHouseRoom(.bedroom(partnerHex)) }
         .sheet(isPresented: $showGive) {
             GiveSheet(model: model, partnerHex: partnerHex)
         }
