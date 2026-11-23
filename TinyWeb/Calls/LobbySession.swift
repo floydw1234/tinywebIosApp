@@ -154,24 +154,30 @@ public final class LobbySession {
         for signal in signals {
             let key = signal.dedupeKey
             guard !processedSignalKeys.contains(key) else { continue }
+            // Only mark processed after successful handling, so
+            // a failed (e.g. answer) signal can be retried when
+            // the box re-delivers it instead of being deduped away.
+            guard await handle(signal) else { continue }
             processedSignalKeys.insert(key)
             processedSignalOrder.append(key)
             while processedSignalOrder.count > Self.maxProcessedSignalKeys {
                 processedSignalKeys.remove(processedSignalOrder.removeFirst())
             }
-            await handle(signal)
         }
     }
 
-    private func handle(_ signal: NodeLobbySignal) async {
+    /// Returns true when the signal is done with (mark it
+    /// processed); false when handling failed and a re-delivery
+    /// should be allowed to retry it.
+    private func handle(_ signal: NodeLobbySignal) async -> Bool {
         let peer = signal.from_device_pubkey.lowercased()
         switch signal.kind {
         case "offer":
-            guard !signal.data.isEmpty else { return }
+            guard !signal.data.isEmpty else { return true }
             if engines[peer] == nil {
                 await connectIfNeeded(peerDeviceHex: peer, asAnswerer: true)
             }
-            guard let engine = engines[peer] else { return }
+            guard let engine = engines[peer] else { return true }
             do {
                 try await engine.setRemoteOffer(signal.data)
                 let answer = try await engine.makeAnswer()
@@ -179,29 +185,35 @@ public final class LobbySession {
                 for ice in queuedCandidates.removeValue(forKey: peer) ?? [] {
                     await engine.addCandidate(json: ice)
                 }
+                return true
             } catch {
                 Self.log.error("Lobby answer failed: \(error.localizedDescription, privacy: .public)")
                 onError("Could not answer voice from someone in the lobby.")
+                return false
             }
         case "answer":
-            guard !signal.data.isEmpty, let engine = engines[peer] else { return }
+            guard !signal.data.isEmpty, let engine = engines[peer] else { return true }
             do {
                 try await engine.setRemoteAnswer(signal.data)
                 for ice in queuedCandidates.removeValue(forKey: peer) ?? [] {
                     await engine.addCandidate(json: ice)
                 }
+                return true
             } catch {
                 Self.log.error("Lobby remote answer failed: \(error.localizedDescription, privacy: .public)")
+                onError("Could not apply voice answer from someone in the lobby — they may be silent until it retries.")
+                return false
             }
         case "ice":
-            guard !signal.data.isEmpty else { return }
+            guard !signal.data.isEmpty else { return true }
             if let engine = engines[peer] {
                 await engine.addCandidate(json: signal.data)
             } else {
                 queuedCandidates[peer, default: []].append(signal.data)
             }
+            return true
         default:
-            break
+            return true
         }
     }
 
