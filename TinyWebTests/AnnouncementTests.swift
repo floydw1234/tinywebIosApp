@@ -66,15 +66,19 @@ final class AnnouncementTests: XCTestCase {
             try HouseAnnouncementRecord(decoding: record.encoded()), record)
     }
 
-    func testParentDetectionFromHouseholdDevices() {
-        let parent = HouseholdMember(
-            member: "aa", username: "Mom", parents: [], devices: [])
-        let child = HouseholdMember(
-            member: "bb", username: "Kid", parents: ["aa"], devices: [])
-        let members = [parent, child]
-        XCTAssertTrue(HouseholdMembers.isParent(memberHex: "aa", in: members))
-        XCTAssertFalse(HouseholdMembers.isParent(memberHex: "bb", in: members))
-        XCTAssertFalse(HouseholdMembers.isParent(memberHex: "cc", in: members))
+    func testParentDetectionFromFlatRoles() {
+        // Flat roles decide parenthood; parent links are ignored,
+        // so a founder with a recorded parent is still a parent and
+        // a plain user with no parents is not.
+        let roles = [
+            FamilyMemberRole(member: "aa", name: "Mom", role: .founder),
+            FamilyMemberRole(member: "bb", name: "Kid", role: .user),
+            FamilyMemberRole(member: "cc", name: "Gran", role: .superUser),
+        ]
+        XCTAssertTrue(HouseholdMembers.isParent(memberHex: "aa", in: roles))
+        XCTAssertFalse(HouseholdMembers.isParent(memberHex: "bb", in: roles))
+        XCTAssertTrue(HouseholdMembers.isParent(memberHex: "cc", in: roles))
+        XCTAssertFalse(HouseholdMembers.isParent(memberHex: "dd", in: roles))
     }
 
     func testBannerDismissesOnlyMatchingNewest() {

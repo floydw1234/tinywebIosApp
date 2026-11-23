@@ -81,6 +81,12 @@ public final class AppModel: ObservableObject {
     public private(set) var configuration: TinyWebClientConfiguration
     /// Signed client, built once enrollment is approved/loaded.
     @Published public private(set) var signedClient: TinyWebClient?
+    /// Monotonic counter bumped whenever the active family
+    /// changes (switch or leave). Loaders capture it (with the
+    /// client) at entry and drop results that arrive after a
+    /// change, so an in-flight refresh from the old family can
+    /// never land in the new one.
+    public private(set) var familyGeneration: Int = 0
 
     // Enrollment
     @Published public private(set) var meta: EnrollmentMeta?
@@ -181,6 +187,9 @@ public final class AppModel: ObservableObject {
     /// detail sheet; nil when the last load/change succeeded.
     @Published public private(set) var familyPermissionsError: String?
     @Published public private(set) var isLoadingFamilyPermissions: Bool = false
+    /// True while a monitoring toggle write is in flight; toggle
+    /// writes are serialized so quick flips cannot race.
+    @Published public private(set) var isChangingFamilyMonitoring: Bool = false
 
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
@@ -194,6 +203,41 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var resolvedReactions: [NodeReaction] = []
     private var lastReactionUpdatedAt: [String: UInt64] = [:]
     @Published public private(set) var isLoading: Bool = false
+    /// Number of top-level operations currently running; the
+    /// honest backing for `isLoading` under overlap (the first
+    /// operation to finish must not clear the spinner for others
+    /// still running).
+    private var loadingCount: Int = 0
+    /// Per-loader failures from the last `refreshAll`, keyed by
+    /// loader name, so one loader's failure is never overwritten
+    /// by (or mistaken for) another's.
+    @Published public private(set) var loaderErrors: [String: String] = [:]
+
+    private func beginLoading() {
+        loadingCount += 1
+        isLoading = true
+    }
+
+    private func endLoading() {
+        loadingCount = max(0, loadingCount - 1)
+        isLoading = loadingCount > 0
+    }
+
+    /// Runs one `refreshAll` step, moving any banner error it
+    /// raised into `loaderErrors` under its own name and clearing
+    /// the shared banner for the next step.
+    private func refreshStep(_ name: String, _ step: () async -> Void) async {
+        errorMessage = nil
+        warningMessage = nil
+        await step()
+        if let message = errorMessage {
+            loaderErrors[name] = message
+            errorMessage = nil
+        } else if let message = warningMessage {
+            loaderErrors[name] = message
+            warningMessage = nil
+        }
+    }
 
     // Presentation
     @Published public var errorMessage: String?
@@ -609,12 +653,13 @@ public final class AppModel: ObservableObject {
             myPubkeyHex: myPubkeyHex)
     }
 
-    /// True when this member is a household parent (no recorded
-    /// parents on the box). Used for intercom publish and matches
-    /// the node's parent-only rules (e.g. TV remote takeover).
+    /// True when this member is a household parent: a founder or
+    /// super user under the box's flat roles. Used for intercom
+    /// publish and matches the node's parent-only rules. Parent
+    /// links are ignored by the box and never used here.
     public var iAmHouseholdParent: Bool {
         guard let me = myPubkeyHex else { return false }
-        return HouseholdMembers.isParent(memberHex: me, in: householdMembers)
+        return HouseholdMembers.isParent(memberHex: me, in: familyRoles)
     }
 
     /// Newest announcement to show on the house home screen, or nil
@@ -807,6 +852,12 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// True while a loader's captured family is still the one on
+    /// screen: same generation and same signed client object.
+    private func isCurrentFamily(generation: Int, client: TinyWebClient) -> Bool {
+        generation == familyGeneration && client === signedClient
+    }
+
     private static func joinApprovalMessage(_ error: ApproveJoinError) -> String {
         switch error {
         case .notEnrolled: return "You need to finish joining before you can approve someone else."
@@ -957,6 +1008,13 @@ public final class AppModel: ObservableObject {
         familyConfig = .unrestricted; configWarning = nil
         setupStatus = nil
         entryRoute = nil; scanMessage = nil; settingsScanMessage = nil
+        familyRoles = []; familyVisibility = []; familyMonitoring = nil
+        familyPermissionsError = nil; isLoadingFamilyPermissions = false
+        syncStatus = nil; syncStatusError = nil
+        games = []; openGameIdHex = ""; gameChatLines = []
+        stopGamePolling()
+        groupCallRostersByGroup = [:]
+        reactionsByTarget = [:]; resolvedReactions = []; lastReactionUpdatedAt = [:]
     }
 
     /// Tears the current session down and builds it for
@@ -965,6 +1023,7 @@ public final class AppModel: ObservableObject {
     /// signing identity following the record. Synchronous —
     /// `switchFamily(id:)` adds the reload on top.
     private func activateFamily(_ record: FamilyRecord) {
+        familyGeneration += 1
         cancelPolling()
         stopJoinerPresence()
         stopNearbyPresenceScan()
@@ -1071,7 +1130,7 @@ public final class AppModel: ObservableObject {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
-        isLoading = true; defer { isLoading = false }
+        beginLoading(); defer { endLoading() }
         do {
             let outcome = try await enrollmentManager.setupFounder(
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
@@ -1151,7 +1210,7 @@ public final class AppModel: ObservableObject {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
         let label = Self.currentDeviceLabel()
-        isLoading = true; defer { isLoading = false }
+        beginLoading(); defer { endLoading() }
         switch route {
         case .setup(let nodeURL):
             let tempStore = InMemoryEnrollmentStore()
@@ -1164,8 +1223,13 @@ public final class AppModel: ObservableObject {
                 let record = try newFamilyRecord(
                     nodeURL: nodeURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
-                entryRoute = nil
                 await switchFamily(id: record.id)
+                // Clear the route only once the switch actually
+                // landed, so a failed switch can be retried from
+                // the same scan instead of re-scanning.
+                if familyStore.activeFamilyId == record.id {
+                    entryRoute = nil
+                }
             } catch {
                 surface(error)
             }
@@ -1177,12 +1241,21 @@ public final class AppModel: ObservableObject {
                 _ = try tempManager.createIdentity(
                     displayName: name, deviceLabel: label
                 )
-                _ = try await tempManager.begin(inviteId: inviteId)
+                // Persist the keys-only family BEFORE `begin`, then
+                // begin through the saved family's manager: the
+                // pending enrollment the box creates is owned by
+                // keys in durable storage, so a save failure after
+                // `begin` cannot orphan it with keys nobody holds.
                 let record = try newFamilyRecord(
                     nodeURL: nodeURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
-                entryRoute = nil
+                let savedManager = enrollmentManager.managerForFamily(
+                    store: familyStore.store(for: record.id), nodeURL: nodeURL)
+                _ = try await savedManager.begin(inviteId: inviteId)
                 await switchFamily(id: record.id)
+                if familyStore.activeFamilyId == record.id {
+                    entryRoute = nil
+                }
             } catch {
                 surface(error)
             }
@@ -1193,7 +1266,7 @@ public final class AppModel: ObservableObject {
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
-        isLoading = true; defer { isLoading = false }
+        beginLoading(); defer { endLoading() }
         do {
             _ = try enrollmentManager.createIdentity(
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
@@ -1216,7 +1289,7 @@ public final class AppModel: ObservableObject {
                     intervalSeconds: 2, timeoutSeconds: 600
                 )
                 if Task.isCancelled { return }
-                await self.handleEnrollmentCheck(result)
+                await self.handleEnrollmentCheck(result, fromPolling: true)
             } catch is CancellationError {
                 // Cancelled on reset/new begin: nothing to surface.
             } catch {
@@ -1261,7 +1334,9 @@ public final class AppModel: ObservableObject {
         resetEnrollment()
     }
 
-    private func handleEnrollmentCheck(_ result: EnrollmentCheck) async {
+    private func handleEnrollmentCheck(
+        _ result: EnrollmentCheck, fromPolling: Bool = false
+    ) async {
         do { meta = try enrollmentManager.meta() } catch { surface(error) }
         syncActiveRecordFromManager()
         switch result {
@@ -1273,6 +1348,14 @@ public final class AppModel: ObservableObject {
             await refreshAll()
         case .pending(let expiresAt):
             statusText = "Waiting for approval… (expires \(Self.formatTime(expiresAt)))"
+            // `pollUntilApproved` gives up after its timeout and
+            // reports `.pending`; the waiting screen promises
+            // automatic checks, so a polling caller restarts
+            // instead of silently stopping. A manual Check now
+            // does not spin up a new polling task.
+            if fromPolling, isPending {
+                startPolling()
+            }
         case .expired:
             statusText = "Pairing code expired — begin again."
         case .unknown:
@@ -1353,8 +1436,20 @@ public final class AppModel: ObservableObject {
             let found = try await enrollmentManager.lookupPendingJoins(inviteId: inviteId)
             Self.presenceLog.info(
                 "Presence pending lookup for invite id=\(inviteId, privacy: .public) found=\(found.count)")
-            for joiner in found { rememberPendingJoiner(joiner) }
-            pendingJoiner = found.first ?? pendingJoiner
+            // Each refresh is authoritative for this invite:
+            // joiners the box no longer lists (expired, approved
+            // elsewhere, abandoned) are pruned, not kept forever.
+            var deduped: [PendingJoiner] = []
+            for joiner in found
+            where !deduped.contains(where: { $0.approvalKey == joiner.approvalKey }) {
+                deduped.append(joiner)
+            }
+            knownPendingJoiners = deduped
+            pendingJoiner = deduped.first
+            joinApprovalErrors = joinApprovalErrors.filter { key, _ in
+                deduped.contains(where: { $0.approvalKey == key })
+            }
+            presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
         } catch {
             Self.presenceLog.error(
                 "Presence pending lookup failed, will retry: \(error.localizedDescription, privacy: .public)")
@@ -1439,11 +1534,8 @@ public final class AppModel: ObservableObject {
     /// from the box, run the GATT exchange with the joining
     /// phone, and approve with the proof attached.
     private func presenceApproveAttempt(_ nearby: NearbyJoiner) async throws {
-        Self.presenceLog.info(
-            "Presence exchange step: fetching challenge for name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
+        Self.presenceLog.info("Presence exchange step: fetching challenge")
         let challenge = try await enrollmentManager.presenceChallenge(for: nearby.pending)
-        Self.presenceLog.info(
-            "Presence DEBUG challenge fetched name=\(nearby.pending.displayName, privacy: .public) code_hash=\(nearby.pending.codeHash ?? "none", privacy: .public) nonce=\(challenge.nonce, privacy: .public)")
         Self.presenceLog.info("Presence exchange step: got challenge, running GATT exchange")
         let nonce = try TinyWebHex.decode(challenge.nonce)
         guard nonce.count == Presence.nonceSize else {
@@ -1456,24 +1548,17 @@ public final class AppModel: ObservableObject {
             throw TinyWebClientError.decoding(
                 "This phone could not start the in-person check. Try again.")
         }
-        Self.presenceLog.info(
-            "Presence DEBUG challenge write value=\(challengeValue.twHex, privacy: .public)")
         let exchange = try await presenceScanner.runPresenceExchange(
             peripheralId: nearby.peripheralId, challengeValue: challengeValue,
             expectedToken: Presence.expectedToken(for: nearby.pending))
         Self.presenceLog.info(
-            "Presence DEBUG signature received=\(exchange.signature.twHex, privacy: .public)")
-        Self.presenceLog.info(
-            "Presence exchange step: GATT exchange done name=\(exchange.joinerName ?? nearby.pending.displayName, privacy: .public), approving with proof")
-        Self.presenceLog.info(
-            "Presence DEBUG approving presence_nonce=\(challenge.nonce, privacy: .public) presence_signature=\(exchange.signature.twHex, privacy: .public)")
+            "Presence exchange step: GATT exchange done, approving with proof")
         _ = try await enrollmentManager.approvePendingJoin(
             nearby.pending,
             presenceNonceHex: challenge.nonce,
             presenceSignatureHex: exchange.signature.twHex
         )
-        Self.presenceLog.info(
-            "Presence exchange step: approved name=\(nearby.pending.displayName, privacy: .public)")
+        Self.presenceLog.info("Presence exchange step: approved")
     }
 
     private func isStaleChallengeError(_ error: Error) -> Bool {
@@ -1585,22 +1670,10 @@ public final class AppModel: ObservableObject {
             }
             try groupSessions.resetAllState()
         } catch { surface(error); return }
+        familyGeneration += 1
         signedClient = nil
         meta = nil
-        setupStatus = nil
-        users = []; conversations = []; groups = []; events = []
-        directThread = []; groupThread = []
-        selectedPartnerHex = nil; selectedGroupId = nil
-        housePath = []; houseBadges = [:]; houseRecentMessages = []
-        locations = []
-        watchItems = []; watchProgress = []; posterCache = [:]
-        wallPhotos = []; photoComments = []; wallPhotoImageCache = [:]
-        tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
-        cancelTVStandbyAutoOff()
-        locationPublisher.stop()
-        pendingJoiner = nil; joinApprovalStatus = nil
-        entryRoute = nil; scanMessage = nil
-        familyConfig = .unrestricted; configWarning = nil
+        clearPerFamilyUIState()
         selectedFeatureId = FeatureRegistry.peopleId
         statusText = "Not enrolled yet."
         if let next = familyStore.activeRecord {
@@ -1617,33 +1690,47 @@ public final class AppModel: ObservableObject {
 
     public func refreshAll() async {
         guard signedClient != nil else { return }
-        isLoading = true; defer { isLoading = false }
-        await refreshFamilyConfig()
-        await loadUsers()
-        await loadConversations()
-        await loadGroups()
-        await loadEvents()
-        await loadLocations()
-        await loadHouseRecentMessages()
-        await loadHouseholdMembers()
-        await loadAnnouncements()
-        await refreshGames()
-        await refreshPhotoWall()
+        beginLoading(); defer { endLoading() }
+        loaderErrors = [:]
+        await refreshStep("Family settings") { await self.refreshFamilyConfig() }
+        await refreshStep("People") { await self.loadUsers() }
+        await refreshStep("Conversations") { await self.loadConversations() }
+        await refreshStep("Groups") { await self.loadGroups() }
+        await refreshStep("Events") { await self.loadEvents() }
+        await refreshStep("Locations") { await self.loadLocations() }
+        await refreshStep("New messages") { await self.loadHouseRecentMessages() }
+        await refreshStep("Household members") { await self.loadHouseholdMembers() }
+        await refreshStep("People & permissions") { await self.loadFamilyPermissions() }
+        await refreshStep("Announcements") { await self.loadAnnouncements() }
+        await refreshStep("Games") { await self.refreshGames() }
+        await refreshStep("Photo wall") { await self.refreshPhotoWall() }
         refreshHouseBadges()
+        if !loaderErrors.isEmpty {
+            let names = loaderErrors.keys.sorted().joined(separator: ", ")
+            errorMessage = "Some things could not be loaded: \(names). Pull to refresh to try again."
+        }
     }
 
     /// Failure sets a warning and falls back to unrestricted —
     /// features are never hidden on an error.
     public func refreshFamilyConfig() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
-            familyConfig = try await client.fetchFamilyConfig()
+            let fetched = try await client.fetchFamilyConfig()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            familyConfig = fetched
             configWarning = nil
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             familyConfig = .unrestricted
             configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
         }
         // Keep the selected tab valid under the new visibility.
+        // NOTE: family-config room visibility is not applied in
+        // the House shell (its rooms are hardcoded there), so this
+        // re-validation is currently the config's only effect on
+        // the House; gating its rooms on `visibleFeatures` is a gap.
         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
             selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
         }
@@ -1651,17 +1738,29 @@ public final class AppModel: ObservableObject {
 
     public func loadUsers() async {
         guard let client = signedClient else { return }
-        do { users = try await client.getUsers() } catch { surface(error) }
+        let generation = familyGeneration
+        do {
+            let fetched = try await client.getUsers()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            users = fetched
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     /// Loads box sync status for the Utility Room. Failures are
     /// surfaced on the card only — they do not use the global banner.
     public func loadSyncStatus() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
-            syncStatus = try await client.getSyncStatus()
+            let fetched = try await client.getSyncStatus()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            syncStatus = fetched
             syncStatusError = nil
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             syncStatus = nil
             syncStatusError = "Couldn't reach the box to check sync."
         }
@@ -1691,17 +1790,28 @@ public final class AppModel: ObservableObject {
     }
 
     /// Loads roles, visibility and household monitoring for the
-    /// People & permissions section. Each fetch is independent:
-    /// a failure is shown in plain words on the card, and any
-    /// part that did load still shows the box's state.
+    /// People & permissions section, atomically: either the whole
+    /// fresh trio is published or the previous trio stays, flagged
+    /// stale by `familyPermissionsError`.
     public func loadFamilyPermissions() async {
         guard let client = signedClient else { return }
+        // Coalesce concurrent callers (Settings view + embedded
+        // card): one fetch trio in flight at a time.
+        guard !isLoadingFamilyPermissions else { return }
+        let generation = familyGeneration
         isLoadingFamilyPermissions = true
         defer { isLoadingFamilyPermissions = false }
+        // Atomic: fetch all three into locals and publish them
+        // together only when every fetch succeeded, so the pickers
+        // never pair roles from one time with visibility from
+        // another. On any failure the previous trio stays, flagged
+        // stale by `familyPermissionsError` (views disable actions
+        // while it is set).
         var firstError: String?
-        do {
-            familyRoles = try await client.getFamilyRoles()
-        } catch {
+        var fetchedRoles: [FamilyMemberRole]?
+        var fetchedVisibility: [FamilyVisibilitySetting]?
+        var fetchedMonitoring: FamilyMonitoring?
+        do { fetchedRoles = try await client.getFamilyRoles() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
         do {
@@ -1709,19 +1819,27 @@ public final class AppModel: ObservableObject {
             // read their own via the box's `?member=` form (a bare
             // list from a non-admin is 403).
             if isFamilyAdmin {
-                familyVisibility = try await client.getFamilyVisibility()
+                fetchedVisibility = try await client.getFamilyVisibility()
             } else if let me = myPubkeyHex {
-                familyVisibility = try await client.getMyFamilyVisibilitySettings(member: me)
+                fetchedVisibility = try await client.getMyFamilyVisibilitySettings(member: me)
             }
         } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
-        do {
-            familyMonitoring = try await client.getFamilyMonitoring()
-        } catch {
+        do { fetchedMonitoring = try await client.getFamilyMonitoring() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
-        familyPermissionsError = firstError
+        guard isCurrentFamily(generation: generation, client: client) else { return }
+        if let firstError {
+            familyPermissionsError = firstError
+            return
+        }
+        if let fetchedRoles, let fetchedVisibility, let fetchedMonitoring {
+            familyRoles = fetchedRoles
+            familyVisibility = fetchedVisibility
+            familyMonitoring = fetchedMonitoring
+        }
+        familyPermissionsError = nil
     }
 
     /// Sets a member's role, then re-fetches so the screen shows
@@ -1760,6 +1878,12 @@ public final class AppModel: ObservableObject {
     /// box), then re-fetches.
     public func setFamilyMonitoring(enabled: Bool) async {
         guard let client = signedClient else { return }
+        // Serialize toggle writes: a flip while one is in flight
+        // is dropped rather than racing a second concurrent PUT.
+        guard !isChangingFamilyMonitoring else { return }
+        guard enabled != (familyMonitoring?.enabled ?? false) else { return }
+        isChangingFamilyMonitoring = true
+        defer { isChangingFamilyMonitoring = false }
         familyPermissionsError = nil
         do {
             try await client.setFamilyMonitoring(enabled: enabled)
@@ -1788,32 +1912,49 @@ public final class AppModel: ObservableObject {
 
     public func loadConversations() async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
+        let generation = familyGeneration
         do {
-            conversations = try await client.getConversations(userPubkeyHex: me)
-        } catch { surface(error) }
+            let fetched = try await client.getConversations(userPubkeyHex: me)
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            conversations = fetched
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     public func loadGroups() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
-            groups = try await client.getGroups()
+            let fetched = try await client.getGroups()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            groups = fetched
             for group in groups { groupSessions.noteGroupMembers(group) }
-        } catch { surface(error) }
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     /// Loads [now, now+30d].
     public func loadEvents() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         let now = Int64(Date().timeIntervalSince1970)
         do {
-            events = try await client.getEvents(from: now, to: now + 30 * 86_400)
-        } catch { surface(error) }
+            let fetched = try await client.getEvents(from: now, to: now + 30 * 86_400)
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            events = fetched
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     // MARK: People / direct messages
 
     public func selectPerson(_ user: NodeUser) async {
-        selectedPartnerHex = user.pubkey
         housePath = [.bedroom(user.pubkey)]
         chatPath = [.direct(user.pubkey)]
         await loadDirectThread(partnerHex: user.pubkey)
@@ -1821,15 +1962,24 @@ public final class AppModel: ObservableObject {
 
     public func loadDirectThread(partnerHex: String) async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
-        selectedPartnerHex = partnerHex
+        let generation = familyGeneration
         do {
             let identity = try enrollmentManager.identity()
             let messages = try await client.getConversation(
                 userPubkeyHex: me, withPubkeyHex: partnerHex
             )
-            directThread = Messaging.decodeDirect(messages: messages, ourKeyPair: identity.member)
+            let decoded = Messaging.decodeDirect(messages: messages, ourKeyPair: identity.member)
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            // Set the "current" pointer only on success, so a
+            // failed load never shows the previous person's
+            // messages under the new name.
+            selectedPartnerHex = partnerHex
+            directThread = decoded
             await loadReactions(context: partnerHex)
-        } catch { surface(error) }
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) async {
@@ -2668,8 +2818,10 @@ public final class AppModel: ObservableObject {
     /// Refreshes parent detection and the device cache used for TV remote pass.
     public func loadHouseholdMembers() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
             let members = try await client.getHouseholdDevices()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             householdMembers = members
             householdDeviceCache = [:]
             for member in members {
@@ -2677,31 +2829,45 @@ public final class AppModel: ObservableObject {
                     .filter { $0.status == "active" }.map(\.device_pubkey)
             }
         } catch {
-            // Parent gating falls back to "not a parent" until the next refresh.
-            householdMembers = []
-            householdDeviceCache = [:]
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            // Keep the last good members and device cache: clearing
+            // them on a transient failure flips parent gating and
+            // breaks call diagnosis. Surface the failure instead.
+            warningMessage = "Could not load household members. \(FriendlyError.message(for: error))"
         }
     }
 
     public func loadAnnouncements() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
+        var firstError: Error?
         var fromEndpoint: [NodeAnnouncement] = []
-        if let listed = try? await client.getAnnouncements() {
+        do {
+            let listed = try await client.getAnnouncements()
             fromEndpoint = listed.sorted { $0.created_at > $1.created_at }
-        }
+        } catch { firstError = error }
         var fromRecent: [NodeAnnouncement] = []
-        if let deviceHex = meta?.devicePubkey,
-           let envelopes = try? await client.getContentRecent(
-               forHex: deviceHex,
-               contentType: TinyWebContentType.announcement,
-               limit: 20
-           ) {
-            for fetched in envelopes where fetched.content_type == TinyWebContentType.announcement {
-                guard let bytes = try? TinyWebHex.decode(fetched.envelope),
-                      let record = try? Announcements.record(inEnvelopeBytes: bytes),
-                      let node = Announcements.nodeAnnouncement(from: record) else { continue }
-                fromRecent.append(node)
-            }
+        if let deviceHex = meta?.devicePubkey {
+            do {
+                let envelopes = try await client.getContentRecent(
+                    forHex: deviceHex,
+                    contentType: TinyWebContentType.announcement,
+                    limit: 20
+                )
+                for fetched in envelopes where fetched.content_type == TinyWebContentType.announcement {
+                    guard let bytes = try? TinyWebHex.decode(fetched.envelope),
+                          let record = try? Announcements.record(inEnvelopeBytes: bytes),
+                          let node = Announcements.nodeAnnouncement(from: record) else { continue }
+                    fromRecent.append(node)
+                }
+            } catch { if firstError == nil { firstError = error } }
+        }
+        guard isCurrentFamily(generation: generation, client: client) else { return }
+        if let firstError {
+            // Keep the last good list: a failed load must not
+            // masquerade as "no announcements".
+            warningMessage = "Could not load announcements. \(FriendlyError.message(for: firstError))"
+            return
         }
         announcements = Announcements.merge(fromEndpoint, with: fromRecent)
     }
@@ -3564,15 +3730,18 @@ public final class AppModel: ObservableObject {
     private var wallPhotoImageCache: [String: Data] = [:]
 
     /// Loads the wall listing. A failure keeps the last-good
-    /// photos and records `photoWallError` — a transient outage
+    /// photos and records `photoWallError` - a transient outage
     /// must never render as "wall is empty".
     public func refreshPhotoWall() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
-            wallPhotos = try await client.getPhotoWall()
-            wallPhotos.sort { $0.created_at > $1.created_at }
+            let fetched = try await client.getPhotoWall()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            wallPhotos = fetched.sorted { $0.created_at > $1.created_at }
             photoWallError = nil
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             Self.callsLog.error("Photo wall fetch failed; keeping last known wall: \(error.localizedDescription, privacy: .public)")
             photoWallError = FriendlyError.message(for: error)
         }
@@ -4820,7 +4989,6 @@ public final class AppModel: ObservableObject {
     }
 
     public func selectGroup(_ group: NodeGroup) async {
-        selectedGroupId = group.group_id
         await loadGroupThread(group: group)
     }
 
@@ -4829,7 +4997,7 @@ public final class AppModel: ObservableObject {
     /// each. Undecryptable messages stay visible with a reason.
     public func loadGroupThread(group: NodeGroup) async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
-        selectedGroupId = group.group_id
+        let generation = familyGeneration
         do {
             let accepted = try await groupSessions.acceptPendingShares(using: client)
             if !accepted.warnings.isEmpty {
@@ -4842,7 +5010,7 @@ public final class AppModel: ObservableObject {
             let mine = recent
                 .filter { $0.header.groupId?.twHex == group.group_id }
                 .sorted { $0.header.timestamp < $1.header.timestamp }
-            groupThread = mine.map { message in
+            let items = mine.map { message in
                 let result = groupSessions.decryptGroupMessage(message)
                 let payload = result.text.map { MessagePayload.decode($0) }
                 return GroupThreadItem(
@@ -4855,9 +5023,17 @@ public final class AppModel: ObservableObject {
                     replyTo: payload?.replyTo
                 )
             }
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            // Set the "current" pointer only on success (see
+            // `loadDirectThread`).
+            selectedGroupId = group.group_id
+            groupThread = items
             await refreshGroupCallNotes()
             await loadReactions(context: group.group_id)
-        } catch { surface(error) }
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            surface(error)
+        }
     }
 
     /// On sessionRetired the draft is kept by the view and the
