@@ -333,13 +333,26 @@ final class GroupCallRecordTests: XCTestCase {
     private func makeRecord(
         _ identity: TinyWebIdentity, groupId: Data, callId: Data,
         kind: GroupCallNote.Kind, at: UInt64,
-        count: UInt64 = 0, duration: UInt64 = 0
+        count: UInt64 = 0, duration: UInt64 = 0, media: CallMedia = .voice
     ) throws -> GroupCallNoteRecord {
         let bytes = try GroupCallNoteRecords.buildEnvelope(
             groupId: groupId, groupCallId: callId, kind: kind,
-            participantCount: count, durationSeconds: duration,
+            participantCount: count, durationSeconds: duration, media: media,
             identity: identity, now: at)
         return try GroupCallNoteRecords.record(inEnvelopeBytes: bytes)
+    }
+
+    func testFoldRecordsCarriesVideoStartMedia() throws {
+        let alice = try makeIdentity(0x41, 0x42)
+        let groupId = Data((0..<16).map { UInt8($0) })
+        let callId = Data((16..<32).map { UInt8($0) })
+        let started = try makeRecord(
+            alice, groupId: groupId, callId: callId, kind: .start, at: 100, media: .video)
+        XCTAssertEqual(started.media, "video")
+        XCTAssertTrue(GroupCallNoteRecords.verify(started),
+                      "media must not break the fields 1-8 signature")
+        let live = GroupCallRosters.fold(records: [started], groupId: groupId.twHex)
+        XCTAssertEqual(live.first?.media, .video)
     }
 
     func testFoldRecordsBuildsAndEndsTheRoster() throws {

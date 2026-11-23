@@ -4532,6 +4532,7 @@ public final class AppModel: ObservableObject {
                 kind: note.kind,
                 participantCount: participantCount,
                 durationSeconds: durationSeconds,
+                media: note.media,
                 identity: identity)
             try await client.submitContent(bytes)
         } catch { surface(error) }
