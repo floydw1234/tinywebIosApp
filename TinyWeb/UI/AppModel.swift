@@ -277,9 +277,21 @@ public final class AppModel: ObservableObject {
     private var callPollTask: Task<Void, Never>?
     private var callRingTask: Task<Void, Never>?
     private var callCursor: UInt64 = 0
+    /// Signals already handled; the poll steps its `since` back
+    /// one second from `callCursor` (see `Calls.pollSince`), so
+    /// re-delivered signals from that second are skipped here.
+    private var handledCallSignals = CallSignalHandledSet()
     private var activeCallIdHex: String?
     private var activePeerMemberHex: String?
     private var activePeerDeviceHex: String?
+    /// Every device of the partner this outgoing call invited
+    /// (same call_id to each). A decline from one device must
+    /// not end the call while another is still ringing.
+    private var invitedPeerDeviceHexes: [String] = []
+    private var declinedPeerDeviceHexes: Set<String> = []
+    /// The device whose `accept` pinned this call, once accepted.
+    /// Later candidates from any other device are dropped.
+    private var acceptedPeerDeviceHex: String?
     private var pendingOfferSDP: String?
     private var pendingOfferFingerprint: String?
     private var pendingOfferFromDeviceHex: String?
@@ -287,8 +299,12 @@ public final class AppModel: ObservableObject {
     /// Local candidates gathered before the call was addressed
     /// (peer/call id not set yet); flushed as soon as it is.
     private var queuedLocalCandidates: [String] = []
-    /// Remote candidates that arrived before their invite.
-    private var earlyRemoteCandidates: [String: [String]] = [:]
+    /// Remote candidates that arrived before their invite,
+    /// with sender device + arrival second so stale entries can
+    /// expire (ring window) and per-call entries can be capped
+    /// instead of growing for the life of the process.
+    private var earlyRemoteCandidates: [String: [(payload: String, fromDevice: String, createdAt: UInt64)]] = [:]
+    private static let maxEarlyCandidatesPerCall = 32
     private var localCandidatesSent = 0
     private var remoteCandidatesReceived = 0
     private var callConnected = false
@@ -327,6 +343,10 @@ public final class AppModel: ObservableObject {
     /// Remote video tracks by peer member hex, for the tile grid.
     @Published public private(set) var groupCallRemoteTracks: [String: RTCVideoTrack] = [:]
     private var groupCallEngines: [String: CallEngine] = [:]
+    /// The group call's one shared camera source (H18), created
+    /// when a video group call starts/joins and fanned out to
+    /// every pair engine; self-preview reads its stable track.
+    private var groupSharedVideo: SharedLocalVideo?
     private var groupCallPeerDeviceHex: [String: String] = [:]
     private var groupCallPendingOffers: [String: (sdp: String, fingerprint: String, fromDeviceHex: String)] = [:]
     private var groupCallQueuedCandidates: [String: [String]] = [:]
@@ -1972,9 +1992,14 @@ public final class AppModel: ObservableObject {
         guard !item.poster_blob_id.isEmpty else { return nil }
         if let cached = posterCache[item.poster_blob_id] { return cached }
         guard let client = signedClient else { return nil }
-        guard let data = try? await client.fetchBlob(blobId: item.poster_blob_id) else { return nil }
-        posterCache[item.poster_blob_id] = data
-        return data
+        do {
+            let data = try await client.fetchBlob(blobId: item.poster_blob_id)
+            posterCache[item.poster_blob_id] = data
+            return data
+        } catch {
+            Self.watchProgressLog.error("Poster fetch failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     /// Cached poster without fetching (for synchronous views).
@@ -2134,19 +2159,39 @@ public final class AppModel: ObservableObject {
         tvNotice = FriendlyError.message(for: error)
     }
 
-    /// Fetches TV + couch. Quiet on failure (a poll must never
-    /// banner during playback); the next poll retries.
+    /// Fetches TV + couch. Quiet in the UI on failure (a poll
+    /// must never banner during playback) but never silent:
+    /// failures are logged and last-good state is kept, so a
+    /// box outage does not present stale state as fresh truth
+    /// or an empty couch as real. The next poll retries.
     public func loadTV() async {
         guard let client = signedClient else { return }
-        if let state = try? await client.getTVState() { tvState = state }
-        if let seats = try? await client.getCouch() { couchSeats = seats }
+        do {
+            tvState = try await client.getTVState()
+        } catch {
+            Self.watchProgressLog.error("TV state fetch failed; keeping last known state: \(error.localizedDescription, privacy: .public)")
+        }
+        do {
+            couchSeats = try await client.getCouch()
+        } catch {
+            Self.watchProgressLog.error("Couch fetch failed; keeping last known seats: \(error.localizedDescription, privacy: .public)")
+        }
         reevaluateTVStandbyAutoOff()
     }
 
     public func loadCouchChat(reset: Bool = false) async {
         guard let client = signedClient, let session = tvState?.session_id, !session.isEmpty else { return }
         if reset { couchChatCursor = 0; couchChatLines = [] }
-        guard let lines = try? await client.getCouchChat(session: session, since: couchChatCursor) else { return }
+        // Same same-second loss as call signals: poll one second
+        // behind the cursor and dedupe by message_id (already done).
+        let lines: [NodeCouchChatLine]
+        do {
+            lines = try await client.getCouchChat(
+                session: session, since: Calls.pollSince(forCursor: couchChatCursor))
+        } catch {
+            Self.watchProgressLog.error("Couch chat fetch failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
         for line in lines where !couchChatLines.contains(where: { $0.message_id == line.message_id }) {
             couchChatLines.append(line)
             if line.created_at > couchChatCursor { couchChatCursor = line.created_at }
@@ -2385,14 +2430,19 @@ public final class AppModel: ObservableObject {
     public func pollCallSignalsOnce() async {
         guard let client = signedClient else { return }
         do {
-            let signals = try await client.getCallSignals(since: callCursor)
+            let signals = try await client.getCallSignals(
+                since: Calls.pollSince(forCursor: callCursor))
             for signal in signals {
                 if signal.created_at > callCursor { callCursor = signal.created_at }
+                guard handledCallSignals.markIfNew(signal) else { continue }
                 await handleCallSignal(signal)
             }
         } catch {
             // Signaling poll failures stay quiet in the banner;
-            // the next pass retries in ~2s.
+            // the next pass retries in ~2s — but they are logged,
+            // never swallowed: a persistent failure (revoked
+            // device, auth drift) must be visible somewhere.
+            Self.callsLog.error("Call signal poll failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -2435,6 +2485,27 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Runs one wake-window operation with a hard timeout:
+    /// whichever finishes first wins, and a timeout throws so
+    /// the caller falls back to a placeholder report in time.
+    private func withWakeTimeout<T>(
+        _ operation: @escaping () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(
+                    nanoseconds: UInt64(PushWake.wakeFetchTimeoutSeconds * 1_000_000_000))
+                throw TinyWebClientError.transport("wake fetch timed out")
+            }
+            guard let first = try await group.next() else {
+                throw TinyWebClientError.transport("wake fetch timed out")
+            }
+            group.cancelAll()
+            return first
+        }
+    }
+
     /// One VoIP wake: fetch the pending call signals, feed a
     /// live invite to the call engine so a CallKit answer can
     /// accept it, and decide what CallKit shows. Exposed for
@@ -2470,12 +2541,20 @@ public final class AppModel: ObservableObject {
         // rings, connects, or is live must attach, never feed
         // the invite again as a new (busy) call.
         let ringingCallId: String? = callPhase.isActive ? activeCallIdHex : nil
-        // Full pending list, never the poll cursor: the launch
-        // or foreground poll may already have advanced its
-        // cursor past the invite that caused this wake.
+        // Pending list from the ring window, never the poll
+        // cursor (the launch/foreground poll may already have
+        // advanced past the invite that caused this wake) and
+        // never since 0: unbounded history work inside the VoIP
+        // window grows with the box's signal history. The fetch
+        // is also time-bounded; on expiry the wake reports a
+        // placeholder instead of arriving late at CallKit.
+        let wakeSince = Calls.coldStartPollCursor(
+            now: UInt64(Date().timeIntervalSince1970))
         let signals: [NodeCallSignal]
         do {
-            signals = try await client.getCallSignals(since: 0)
+            signals = try await withWakeTimeout {
+                try await client.getCallSignals(since: wakeSince)
+            }
         } catch {
             VoIPPushManager.log.error("Wake signal fetch failed: fetched 0 signals, 0 invites; \(error.localizedDescription, privacy: .public)")
             Self.callsLog.error("Wake signal fetch failed; reporting a placeholder call: \(error.localizedDescription, privacy: .public)")
@@ -2485,7 +2564,8 @@ public final class AppModel: ObservableObject {
         // the wake arrived: cold-start network time must not
         // eat the ring window.
         let now = UInt64(Date().timeIntervalSince1970)
-        if users.isEmpty, let fetched = try? await client.getUsers() {
+        if users.isEmpty,
+           let fetched = try? await withWakeTimeout({ try await client.getUsers() }) {
             users = fetched
         }
         let evaluation = PushWake.evaluate(
@@ -2518,6 +2598,7 @@ public final class AppModel: ObservableObject {
                     continue
                 }
                 if signal.created_at > callCursor { callCursor = signal.created_at }
+                guard handledCallSignals.markIfNew(signal) else { continue }
                 await handleCallSignal(signal)
             }
             // Only a call the engine actually rings may go to
@@ -2696,7 +2777,15 @@ public final class AppModel: ObservableObject {
             try await client.submitCallSignal(bytes)
         } catch {
             Self.callsLog.error("Call signal \(kind, privacy: .public) failed to send: \(error.localizedDescription, privacy: .public)")
-            surface(error)
+            // Only terminal signaling failures reach the user:
+            // a failed invite/accept means the call does not
+            // happen, while candidate/restart trickle failures
+            // (dozens per call) must not banner over a healthy
+            // call, and end/decline failures tear down locally
+            // anyway — the call is already ending.
+            if kind == "invite" || kind == "accept" {
+                surface(error)
+            }
         }
     }
 
@@ -2848,7 +2937,8 @@ public final class AppModel: ObservableObject {
             packetsLostPct: lastCallStats?.packetsLostPct ?? 0,
             jitterMs: lastCallStats?.jitterMs ?? 0,
             rttMs: lastCallStats?.rttMs ?? 0,
-            endedReason: endedReason
+            endedReason: endedReason,
+            devicePubkey: client.identity?.devicePubkeyHex ?? meta?.devicePubkey ?? ""
         )
         Task {
             do {
@@ -2862,6 +2952,12 @@ public final class AppModel: ObservableObject {
     /// Knock to call: from a person's room or your chat with them.
     public func startCall(partnerHex: String, media: CallMedia) async {
         guard callPhase == .idle else { return }
+        // The lobby owns the shared audio session while joined
+        // (H19); a call must not stomp that claim.
+        guard !isInGameRoomLobby else {
+            errorMessage = "Leave the game-room lobby before making a call."
+            return
+        }
         guard let client = signedClient else { return }
         _ = client
         if media == .video {
@@ -2893,6 +2989,9 @@ public final class AppModel: ObservableObject {
         activeCallIdHex = callIdHex
         activePeerMemberHex = partnerHex
         activePeerDeviceHex = firstDevice
+        invitedPeerDeviceHexes = deviceHexes.map { $0.lowercased() }
+        declinedPeerDeviceHexes = []
+        acceptedPeerDeviceHex = nil
         callConnected = false
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
@@ -3170,6 +3269,9 @@ public final class AppModel: ObservableObject {
         activeCallIdHex = nil
         activePeerMemberHex = nil
         activePeerDeviceHex = nil
+        invitedPeerDeviceHexes = []
+        declinedPeerDeviceHexes = []
+        acceptedPeerDeviceHex = nil
         callConnected = false
         callStartedAt = nil
         lastCallStats = nil
@@ -3240,7 +3342,9 @@ public final class AppModel: ObservableObject {
             callConnected = false
             localCandidatesSent = 0
             remoteCandidatesReceived = 0
-            queuedCandidates = earlyRemoteCandidates.removeValue(forKey: signal.call_id) ?? []
+            queuedCandidates = (earlyRemoteCandidates.removeValue(forKey: signal.call_id) ?? [])
+                .filter { $0.fromDevice.lowercased() == signal.from_device_pubkey.lowercased() }
+                .map(\.payload)
             if !queuedCandidates.isEmpty {
                 Self.callsLog.info("Invite for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with \(self.queuedCandidates.count, privacy: .public) remote candidate(s) already waiting; they will be applied after answering")
             }
@@ -3328,6 +3432,9 @@ public final class AppModel: ObservableObject {
                 for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
                 queuedCandidates = []
                 activePeerDeviceHex = signal.from_device_pubkey
+                // Pin the accepting device: candidates from any
+                // other invited device are dropped from here on.
+                acceptedPeerDeviceHex = signal.from_device_pubkey.lowercased()
                 if isRestartAnswer {
                     // Same call continues; wait for connected.
                     scheduleReconnectWatchdog(seconds: 8)
@@ -3341,6 +3448,21 @@ public final class AppModel: ObservableObject {
             }
         case "decline":
             guard let active = activeCallIdHex, active == signal.call_id else { return }
+            if case .outgoing = callPhase, !invitedPeerDeviceHexes.isEmpty {
+                // Multi-device outgoing: one device declining
+                // (or auto-declining as busy) ends nothing while
+                // another invited device is still ringing. Only
+                // when every invited device has declined is the
+                // call declined — single-device calls keep the
+                // old first-decline behavior (one invited device).
+                declinedPeerDeviceHexes.insert(signal.from_device_pubkey.lowercased())
+                guard invitedPeerDeviceHexes.allSatisfy({
+                    declinedPeerDeviceHexes.contains($0)
+                }) else {
+                    Self.callsLog.info("One device declined call \(String(signal.call_id.prefix(8)), privacy: .public); other invited device(s) still ringing")
+                    return
+                }
+            }
             if case .outgoing = callPhase {
                 // They declined: note in their room.
                 if let partner = callPhase.partnerHex { markMissedCall(from: partner) }
@@ -3369,12 +3491,44 @@ public final class AppModel: ObservableObject {
             let receivedCount = remoteCandidatesReceived
             let candidateType = Calls.candidateType(fromJSON: signal.payload)
             guard let active = activeCallIdHex, active == signal.call_id else {
-                earlyRemoteCandidates[signal.call_id, default: []].append(signal.payload)
+                // Bound this queue: expire anything older than
+                // the ring window, and cap per call — candidates
+                // for calls that never materialize must not
+                // accumulate for the life of the process.
+                let cutoff = now > Calls.ringWindow ? now - Calls.ringWindow : 0
+                earlyRemoteCandidates = earlyRemoteCandidates.mapValues { entries in
+                    entries.filter { $0.createdAt >= cutoff }
+                }.filter { !$0.value.isEmpty }
+                var entries = earlyRemoteCandidates[signal.call_id, default: []]
+                entries.append((
+                    payload: signal.payload,
+                    fromDevice: signal.from_device_pubkey,
+                    createdAt: signal.created_at))
+                if entries.count > Self.maxEarlyCandidatesPerCall {
+                    entries.removeFirst(entries.count - Self.maxEarlyCandidatesPerCall)
+                }
+                earlyRemoteCandidates[signal.call_id] = entries
                 Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived before its invite; queued")
                 return
             }
             guard callPhase.isActive else {
                 Self.callsLog.error("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived for an idle call and was dropped")
+                return
+            }
+            // Device scoping: once an accept pinned the peer
+            // device (or, for an incoming call, the invite did),
+            // candidates from any other device are dropped. An
+            // outgoing call with no accept yet has no pin, so
+            // its candidates are still accepted as before.
+            let isOutgoingRinging: Bool = {
+                if case .outgoing = callPhase { return true }
+                return false
+            }()
+            let pinnedDevice = acceptedPeerDeviceHex
+                ?? (isOutgoingRinging ? nil : activePeerDeviceHex?.lowercased())
+            if let pinnedDevice,
+               signal.from_device_pubkey.lowercased() != pinnedDevice {
+                Self.callsLog.error("Remote candidate \(receivedCount, privacy: .public) from a non-accepting device dropped for call \(String(signal.call_id.prefix(8)), privacy: .public)")
                 return
             }
             Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) received")
@@ -3398,20 +3552,29 @@ public final class AppModel: ObservableObject {
     // MARK: Photo wall
 
     @Published public private(set) var wallPhotos: [NodeWallPhoto] = []
+    /// Last photo-wall refresh failure, shown in place of an
+    /// empty wall; known-good photos are kept on failure.
+    @Published public private(set) var photoWallError: String?
+    /// Blobs whose image fetch failed, so the view can show a
+    /// failure (and retry) instead of a spinner forever.
+    @Published public private(set) var wallPhotoFailedIds: Set<String> = []
     @Published public private(set) var photoComments: [NodePhotoComment] = []
     @Published public private(set) var photoCommentError: String?
     private var openPhotoBlobIdHex: String = ""
     private var wallPhotoImageCache: [String: Data] = [:]
 
-    /// Loads the wall listing; failures stay quiet so an empty
-    /// strip still renders honestly.
+    /// Loads the wall listing. A failure keeps the last-good
+    /// photos and records `photoWallError` — a transient outage
+    /// must never render as "wall is empty".
     public func refreshPhotoWall() async {
         guard let client = signedClient else { return }
         do {
             wallPhotos = try await client.getPhotoWall()
             wallPhotos.sort { $0.created_at > $1.created_at }
+            photoWallError = nil
         } catch {
-            wallPhotos = []
+            Self.callsLog.error("Photo wall fetch failed; keeping last known wall: \(error.localizedDescription, privacy: .public)")
+            photoWallError = FriendlyError.message(for: error)
         }
     }
 
@@ -3446,21 +3609,36 @@ public final class AppModel: ObservableObject {
                 forHex: identity.device.publicKey.twHex,
                 contentType: TinyWebContentType.photoComment,
                 limit: 200)
-        } catch { return }
+        } catch {
+            Self.callsLog.error("Photo comment merge fetch failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        // Attribution needs the household device list: the
+        // envelope sender is a device key, the comment's member
+        // field is a member key (H21).
+        if householdMembers.isEmpty { await loadHouseholdMembers() }
         var merged = photoComments
         for item in fetched {
             guard item.content_type == TinyWebContentType.photoComment,
                   let bytes = try? TinyWebHex.decode(item.envelope),
-                  let payload = try? PhotoComments.payload(inEnvelopeBytes: bytes),
+                  let envelope = try? Envelope(decoding: bytes),
+                  // Signature first: never trust an unverified header.
+                  PhotoComments.verifyEnvelope(envelope),
+                  let payload = try? PhotoComments.decodePayload(envelope.payloadCiphertext),
                   payload.photo.caseInsensitiveCompare(openPhotoBlobIdHex) == .orderedSame
             else { continue }
-            let envelope = try? Envelope(decoding: bytes)
-            let senderDevice = envelope?.header.senderPubkey.twHex ?? ""
+            let senderDevice = envelope.header.senderPubkey.twHex
             let member: String
-            if senderDevice == identity.device.publicKey.twHex {
-                member = myPubkeyHex ?? senderDevice
+            if senderDevice.lowercased() == identity.device.publicKey.twHex.lowercased() {
+                guard let mine = myPubkeyHex else { continue }
+                member = mine
+            } else if let resolved = PhotoComments.memberHex(
+                forDeviceHex: senderDevice, in: householdMembers) {
+                member = resolved
             } else {
-                member = senderDevice
+                // Unmappable sender device: drop the comment
+                // rather than show a raw device hex as a person.
+                continue
             }
             let comment = NodePhotoComment(
                 comment_id: "\(item.timestamp)-\(payload.text.hashValue)",
@@ -3497,9 +3675,22 @@ public final class AppModel: ObservableObject {
         guard let client = signedClient else { return nil }
         let id = blobIdHex.lowercased()
         if let cached = wallPhotoImageCache[id] { return cached }
-        guard let data = try? await client.fetchBlob(blobId: id) else { return nil }
-        wallPhotoImageCache[id] = data
-        return data
+        do {
+            let data = try await client.fetchBlob(blobId: id)
+            wallPhotoImageCache[id] = data
+            wallPhotoFailedIds.remove(id)
+            return data
+        } catch {
+            Self.callsLog.error("Wall photo fetch failed for blob \(String(id.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            wallPhotoFailedIds.insert(id)
+            return nil
+        }
+    }
+
+    /// True when this blob's image fetch has failed (the view
+    /// shows a failure + retry instead of a spinner forever).
+    public func wallPhotoFailed(_ blobIdHex: String) -> Bool {
+        wallPhotoFailedIds.contains(blobIdHex.lowercased())
     }
 
     public func wallPhotoImage(for blobIdHex: String) -> UIImage? {
@@ -4223,6 +4414,10 @@ public final class AppModel: ObservableObject {
     /// for others to join. Never rings anyone.
     public func startGroupCall(group: NodeGroup, media: CallMedia) async {
         guard callPhase == .idle, groupCallMesh == nil else { return }
+        guard !isInGameRoomLobby else {
+            errorMessage = "Leave the game-room lobby before making a call."
+            return
+        }
         guard liveGroupCall(for: group.group_id) == nil else {
             errorMessage = "A group call is already going on here — join it instead."
             return
@@ -4243,6 +4438,8 @@ public final class AppModel: ObservableObject {
         guard errorMessage == nil else { return }
         groupCallGroupId = group.group_id
         groupCallMedia = media
+        groupSharedVideo = media == .video ? SharedLocalVideo() : nil
+        _ = groupSharedVideo?.acquireSource()
         groupCallStartedAt = Date()
         isMuted = false
         isCameraOn = media == .video
@@ -4259,6 +4456,10 @@ public final class AppModel: ObservableObject {
     /// then connects a pair to everyone currently in the call.
     public func joinGroupCall(group: NodeGroup) async {
         guard callPhase == .idle, groupCallMesh == nil else { return }
+        guard !isInGameRoomLobby else {
+            errorMessage = "Leave the game-room lobby before making a call."
+            return
+        }
         guard let me = myPubkeyHex, let roster = liveGroupCall(for: group.group_id) else { return }
         guard roster.canJoin(memberHex: me) else {
             errorMessage = roster.isFull
@@ -4280,6 +4481,8 @@ public final class AppModel: ObservableObject {
         guard errorMessage == nil else { return }
         groupCallGroupId = group.group_id
         groupCallMedia = roster.media
+        groupSharedVideo = roster.media == .video ? SharedLocalVideo() : nil
+        _ = groupSharedVideo?.acquireSource()
         groupCallStartedAt = Date()
         isMuted = false
         isCameraOn = roster.media == .video
@@ -4375,6 +4578,7 @@ public final class AppModel: ObservableObject {
                 kind: note.kind,
                 participantCount: participantCount,
                 durationSeconds: durationSeconds,
+                media: note.media,
                 identity: identity)
             try await client.submitContent(bytes)
         } catch { surface(error) }
@@ -4390,6 +4594,10 @@ public final class AppModel: ObservableObject {
         }
         for engine in groupCallEngines.values { engine.close() }
         groupCallEngines = [:]
+        // Engines released their leases on close; release the
+        // preview lease too (capturer stops at last release).
+        groupSharedVideo?.release()
+        groupSharedVideo = nil
         groupCallPeerDeviceHex = [:]
         groupCallPendingOffers = [:]
         groupCallQueuedCandidates = [:]
@@ -4429,7 +4637,12 @@ public final class AppModel: ObservableObject {
         guard groupCallMesh != nil else { return }
         let engine = makeGroupEngine(pairCallId: pairCallId, peerHex: peerHex)
         groupCallEngines[pairCallId] = engine
-        engine.prepare(wantsVideo: groupCallMedia == .video, iceServers: iceServers)
+        if groupCallMedia == .video, groupSharedVideo == nil {
+            groupSharedVideo = SharedLocalVideo()
+        }
+        engine.prepare(
+            wantsVideo: groupCallMedia == .video, iceServers: iceServers,
+            sharedVideo: groupCallMedia == .video ? groupSharedVideo : nil)
         if groupCallMesh?.myHex != nil,
            GroupCallPairing.isOfferer(myHex: groupCallMesh!.myHex, peerHex: peerHex) {
             do {
@@ -4482,10 +4695,12 @@ public final class AppModel: ObservableObject {
         return engine
     }
 
-    /// Local video track for the grid's self tile (first engine's
-    /// preview; every pair shares the same camera settings).
+    /// Local video track for the grid's self tile: the shared
+    /// camera's stable preview track (H18), never an arbitrary
+    /// pair engine's track.
     public var groupCallLocalVideoTrack: RTCVideoTrack? {
-        groupCallEngines.values.first?.localVideoTrackForPreview
+        groupSharedVideo?.previewTrack
+            ?? groupCallEngines.values.first?.localVideoTrackForPreview
     }
 
     /// Routes one signal to the group mesh. Returns true when
@@ -4586,7 +4801,13 @@ public final class AppModel: ObservableObject {
     }
 
     public func flipGroupCamera() {
-        for engine in groupCallEngines.values { engine.flipCamera() }
+        // Flip the one shared camera once — looping the pair
+        // engines would flip it once per pair.
+        if let groupSharedVideo {
+            groupSharedVideo.flipCamera()
+        } else {
+            for engine in groupCallEngines.values { engine.flipCamera() }
+        }
     }
 
     public func createGroup(name: String, memberPubkeys: [String]) async {

@@ -5,6 +5,17 @@ import WebRTC
 
 /// Audio-only WebRTC peer for the game-room lobby. Never uses
 /// CallKit, video, or the 1:1 / group-call engines.
+///
+/// Shared-audio ownership (H19): the lobby has no CallKit, so
+/// it must activate `RTCAudioSession` itself — but exactly once
+/// per lobby join, not once per peer engine. `LobbySession`
+/// claims the session via `claimSession()` on join and releases
+/// it via `releaseSession()` on leave (the one teardown place);
+/// individual peer engines never touch the shared session, and
+/// their `close()` has no audio teardown. The claim refuses
+/// while a call engine is live, and `CallEngine` logs loudly if
+/// it ever configures while the lobby holds the claim, so the
+/// two can never interleave on the singleton.
 public final class LobbyAudioEngine: NSObject {
     public static let log = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Lobby")
@@ -52,10 +63,23 @@ public final class LobbyAudioEngine: NSObject {
                 peerConnection?.add(localAudioTrack, streamIds: ["lobby"])
             }
         }
-        configureAudioSession()
+        // No per-engine session work: the session was claimed
+        // once for the whole lobby join (see claimSession()).
     }
 
-    private func configureAudioSession() {
+    /// Whether the lobby currently owns the shared audio session.
+    public static private(set) var sessionClaimed = false
+
+    /// Claims and configures the shared audio session once for
+    /// a lobby join. Returns false (and changes nothing) while
+    /// a call engine is live — lobby and call never own the
+    /// singleton at the same time.
+    public static func claimSession() -> Bool {
+        if sessionClaimed { return true }
+        guard !CallEngine.hasLiveAudioEngines else {
+            log.error("Lobby cannot claim the audio session while a call is live")
+            return false
+        }
         let voiceConfig = CallAudioSessionConfig.forCall(video: false)
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.useManualAudio = true
@@ -64,11 +88,29 @@ public final class LobbyAudioEngine: NSObject {
             try rtcSession.setConfiguration(voiceConfig.rtcConfiguration, active: true)
             rtcSession.audioSessionDidActivate(rtcSession.session)
             rtcSession.isAudioEnabled = true
-            Self.log.info("Lobby audio session active (voice chat, no CallKit)")
+            log.info("Lobby audio session active (voice chat, no CallKit; claimed once per join)")
         } catch {
-            Self.log.error("Lobby audio session failed: \(error.localizedDescription, privacy: .public)")
+            // The claim is logical ownership, not hardware
+            // success: still hold it (and release it on leave)
+            // so a call cannot interleave, and log the failure.
+            log.error("Lobby audio session failed: \(error.localizedDescription, privacy: .public)")
         }
+        sessionClaimed = true
         rtcSession.unlockForConfiguration()
+        return true
+    }
+
+    /// The one lobby audio teardown: disables the unit and
+    /// deactivates what `claimSession` activated, so the mic
+    /// does not stay live after leaving and a later call does
+    /// not inherit the lobby's configuration as live audio.
+    public static func releaseSession() {
+        guard sessionClaimed else { return }
+        sessionClaimed = false
+        let rtcSession = RTCAudioSession.sharedInstance()
+        rtcSession.isAudioEnabled = false
+        rtcSession.audioSessionDidDeactivate(rtcSession.session)
+        log.info("Lobby audio session released; audio unit disabled")
     }
 
     public func setMuted(_ muted: Bool) {

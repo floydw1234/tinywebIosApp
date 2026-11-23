@@ -387,6 +387,52 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(signals.first?.created_at, 1_700_000_000)
     }
 
+    func testAudioOwnershipFirstLiveOwnsAndClosePromotes() {
+        var ownership = CallAudioOwnership()
+        XCTAssertTrue(ownership.register("pair-a"))
+        XCTAssertFalse(ownership.register("pair-b"))
+        XCTAssertEqual(ownership.ownerId, "pair-a")
+        // A non-owner leaving must not disable the shared unit.
+        var out = ownership.unregister("pair-b")
+        XCTAssertFalse(out.wasOwner)
+        XCTAssertFalse(out.isLast)
+        XCTAssertNil(out.promotedId)
+        XCTAssertTrue(ownership.register("pair-b"))
+        // The owner leaving promotes the next live engine.
+        out = ownership.unregister("pair-a")
+        XCTAssertTrue(out.wasOwner)
+        XCTAssertFalse(out.isLast)
+        XCTAssertEqual(out.promotedId, "pair-b")
+        // Only the last close may disable the shared unit.
+        out = ownership.unregister("pair-b")
+        XCTAssertTrue(out.isLast)
+    }
+
+    func testPollSinceStepsBackOneSecondAndHandledSetDedupes() {
+        XCTAssertEqual(Calls.pollSince(forCursor: 0), 0)
+        XCTAssertEqual(Calls.pollSince(forCursor: 1), 0)
+        XCTAssertEqual(Calls.pollSince(forCursor: 1_700_000_000), 1_699_999_999)
+        var handled = CallSignalHandledSet()
+        let candidate = NodeCallSignal(
+            call_id: "aa", kind: "candidate", from_member_pubkey: "bb",
+            from_device_pubkey: "cc", payload: "candidate:1", created_at: 100)
+        XCTAssertTrue(handled.markIfNew(candidate))
+        XCTAssertFalse(handled.markIfNew(candidate), "same-second re-delivery must be skipped")
+        var other = candidate
+        other.payload = "candidate:2"
+        XCTAssertTrue(handled.markIfNew(other), "a different candidate in the same second is new")
+    }
+
+    func testGetCallSignalsDecodesWithoutCount() async throws {
+        let (identity, _, _) = try identity()
+        let client = stubClient { _ in
+            (200, Data(#"{"signals":[{"call_id":"00112233445566778899aabbccddeeff","kind":"invite","from_member_pubkey":"aa","from_device_pubkey":"bb","media_fingerprint":"","payload":"SDP","created_at":1700000000}]}"#.utf8))
+        }.withIdentity(identity)
+        let signals = try await client.getCallSignals(since: 42)
+        XCTAssertEqual(signals.count, 1)
+        XCTAssertEqual(signals.first?.kind, "invite")
+    }
+
     func testSubmitCallSignalUsesContentSubmit() async throws {
         let (identity, _, _) = try identity()
         var paths: [String] = []
@@ -979,6 +1025,19 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(fetchCount, 2, "an expired cache must refetch")
     }
 
+    func testRelayResolverCachesEmptyOnlyBriefly() async {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let resolver = TurnCredentialsResolver(now: { now })
+        var fetchCount = 0
+        let first = await resolver.resolve { fetchCount += 1; return [] }
+        XCTAssertEqual(first, [])
+        now = now.addingTimeInterval(TurnCredentialsResolver.emptyCacheTTL + 1)
+        let relay = [IceServerConfig(urls: ["turn:relay.test:3478"], username: "u", credential: "c")]
+        let second = await resolver.resolve { fetchCount += 1; return relay }
+        XCTAssertEqual(second, relay, "an empty result must not be cached for the full hour")
+        XCTAssertEqual(fetchCount, 2)
+    }
+
     func testRelayResolverEmptyIceListOnFailureAnd503() async throws {
         struct FetchFailed: Error {}
         let resolver = TurnCredentialsResolver(now: { Date(timeIntervalSince1970: 1_700_000_000) })
@@ -1032,7 +1091,8 @@ final class CallTests: XCTestCase {
         }.withIdentity(identity)
         try await client.postCallStats(CallStatsSummary(
             callId: "abc", role: "caller", durationSeconds: 12.5, path: "relayed",
-            packetsLostPct: 3.5, jitterMs: 21, rttMs: 88, endedReason: "connection-lost"))
+            packetsLostPct: 3.5, jitterMs: 21, rttMs: 88, endedReason: "connection-lost",
+            devicePubkey: "dd11"))
         XCTAssertEqual(seenPath, "/api/calls/stats")
         let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: XCTUnwrap(seenBody)) as? [String: Any])
@@ -1044,6 +1104,7 @@ final class CallTests: XCTestCase {
         XCTAssertEqual((object["packets_lost_pct"] as? NSNumber)?.doubleValue, 3.5)
         XCTAssertEqual((object["jitter_ms"] as? NSNumber)?.doubleValue, 21)
         XCTAssertEqual((object["rtt_ms"] as? NSNumber)?.doubleValue, 88)
+        XCTAssertEqual(object["device_pubkey"] as? String, "dd11")
     }
 
     @MainActor

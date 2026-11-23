@@ -178,6 +178,31 @@ final class PhotoCommentsTests: XCTestCase {
         XCTAssertEqual(announcedSize, UInt64(payload.count))
     }
 
+    func testVerifyEnvelopeAndDeviceToMemberResolution() throws {
+        let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x51, count: 32))
+        let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x52, count: 32))
+        let identity = TinyWebIdentity(member: member, device: device)
+        let photo = String(repeating: "cd", count: 32)
+        let bytes = try PhotoComments.buildEnvelope(
+            photoBlobIdHex: photo, text: "Nice.", identity: identity, now: 1_700_000_000)
+        let envelope = try Envelope(decoding: bytes)
+        XCTAssertTrue(PhotoComments.verifyEnvelope(envelope))
+        var tampered = envelope
+        tampered.payloadCiphertext = Data("forged".utf8)
+        XCTAssertFalse(PhotoComments.verifyEnvelope(tampered))
+        let members = [HouseholdMember(
+            member: member.publicKey.twHex, username: "Mum", parents: [],
+            devices: [NodeDevice(
+                device_pubkey: device.publicKey.twHex, label: "Phone",
+                status: "active", issued_at: 1, expires_at: 0, revoked_at: nil)])]
+        XCTAssertEqual(
+            PhotoComments.memberHex(forDeviceHex: device.publicKey.twHex, in: members),
+            member.publicKey.twHex)
+        XCTAssertNil(PhotoComments.memberHex(
+            forDeviceHex: String(repeating: "ff", count: 32), in: members),
+            "an unmappable device must not be attributed as itself")
+    }
+
     func testGetPhotoCommentsStubPath() async throws {
         let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x11, count: 32))
         let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x22, count: 32))

@@ -69,6 +69,11 @@ public struct TurnCredentialsResponse: Codable, Equatable {
 /// call proceeds with local-network ICE only and is never blocked.
 public final class TurnCredentialsResolver: @unchecked Sendable {
     public static let cacheTTL: TimeInterval = 3600
+    /// How long an empty result is cached. Empty usually means
+    /// "no relay configured yet"; caching that for the full hour
+    /// would run host-only ICE long after the relay appears, so
+    /// empty results get only this brief negative cache.
+    public static let emptyCacheTTL: TimeInterval = 60
 
     private var cachedServers: [IceServerConfig]?
     private var cachedAt: Date?
@@ -79,16 +84,20 @@ public final class TurnCredentialsResolver: @unchecked Sendable {
         self.nowProvider = now
     }
 
+    private func ttl(for servers: [IceServerConfig]) -> TimeInterval {
+        servers.isEmpty ? Self.emptyCacheTTL : Self.cacheTTL
+    }
+
     public var hasFreshCache: Bool {
         lock.lock(); defer { lock.unlock() }
-        guard let cachedAt else { return false }
-        return nowProvider().timeIntervalSince(cachedAt) < Self.cacheTTL
+        guard let cachedServers, let cachedAt else { return false }
+        return nowProvider().timeIntervalSince(cachedAt) < ttl(for: cachedServers)
     }
 
     public func cachedServersIfFresh() -> [IceServerConfig]? {
         lock.lock(); defer { lock.unlock() }
         guard let cachedServers, let cachedAt,
-              nowProvider().timeIntervalSince(cachedAt) < Self.cacheTTL else { return nil }
+              nowProvider().timeIntervalSince(cachedAt) < ttl(for: cachedServers) else { return nil }
         return cachedServers
     }
 
@@ -292,9 +301,15 @@ public struct CallStatsSummary: Codable, Equatable {
     public var jitterMs: Double
     public var rttMs: Double
     public var endedReason: String
+    /// This device's pubkey hex. Without it the box attributes
+    /// the record to the caller's oldest trusted device, so
+    /// per-device quality data is silently wrong for anyone
+    /// with several devices. Empty omits the key (box fallback).
+    public var devicePubkey: String
 
     public init(callId: String, role: String, durationSeconds: Double, path: String,
-                packetsLostPct: Double, jitterMs: Double, rttMs: Double, endedReason: String) {
+                packetsLostPct: Double, jitterMs: Double, rttMs: Double, endedReason: String,
+                devicePubkey: String = "") {
         self.callId = callId
         self.role = role
         self.durationSeconds = durationSeconds
@@ -303,6 +318,7 @@ public struct CallStatsSummary: Codable, Equatable {
         self.jitterMs = jitterMs
         self.rttMs = rttMs
         self.endedReason = endedReason
+        self.devicePubkey = devicePubkey
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -314,10 +330,11 @@ public struct CallStatsSummary: Codable, Equatable {
         case jitterMs = "jitter_ms"
         case rttMs = "rtt_ms"
         case endedReason = "ended_reason"
+        case devicePubkey = "device_pubkey"
     }
 
     public var jsonObject: [String: Any] {
-        [
+        var object: [String: Any] = [
             "call_id": callId,
             "role": role,
             "duration_seconds": durationSeconds,
@@ -327,6 +344,8 @@ public struct CallStatsSummary: Codable, Equatable {
             "rtt_ms": rttMs,
             "ended_reason": endedReason,
         ]
+        if !devicePubkey.isEmpty { object["device_pubkey"] = devicePubkey }
+        return object
     }
 }
 

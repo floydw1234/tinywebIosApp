@@ -124,13 +124,18 @@ extension GroupCallNote.Kind {
 }
 
 /// One group-call note as a signed record (content type
-/// 173, `GroupCallNote` in content.proto fields 1-9):
-/// signed by the actor DEVICE key over TWGCALL and
-/// carried in the clear — the design the server and the
-/// Android app already speak, so an iPhone and a Pixel
-/// fold the same notes into the same roster. The record
-/// has no media field: folded rosters default to
-/// voice-only group calls.
+/// 173, `GroupCallNote` in content.proto fields 1-9 plus
+/// the iOS extension field 10): signed by the actor DEVICE
+/// key over TWGCALL and carried in the clear — the design
+/// the server and the Android app already speak, so an
+/// iPhone and a Pixel fold the same notes into the same
+/// roster. Field 10 (`media`, start notes only) carries the
+/// call media the public API advertises: the box's proto has
+/// no such field, and protobuf readers skip unknown fields,
+/// while the TWGCALL digest covers fields 1-8 only — so the
+/// field is deliberately NOT part of the digest, old readers
+/// verify and fold the note exactly as before (defaulting to
+/// voice), and new readers fold a video start as video.
 public struct GroupCallNoteRecord: Equatable {
     public var groupId: Data // 16 bytes
     public var groupCallId: Data // 16 bytes
@@ -143,6 +148,9 @@ public struct GroupCallNoteRecord: Equatable {
     /// Ended notes only: how long the call ran, in seconds.
     public var durationSeconds: UInt64
     public var signature: Data
+    /// Start notes only (field 10, extension): `video` or
+    /// `voice`; empty when the writer predates the field.
+    public var media: String
 
     public init(
         groupId: Data = Data(),
@@ -153,7 +161,8 @@ public struct GroupCallNoteRecord: Equatable {
         createdAt: UInt64 = 0,
         participantCount: UInt64 = 0,
         durationSeconds: UInt64 = 0,
-        signature: Data = Data()
+        signature: Data = Data(),
+        media: String = ""
     ) {
         self.groupId = groupId
         self.groupCallId = groupCallId
@@ -164,6 +173,7 @@ public struct GroupCallNoteRecord: Equatable {
         self.participantCount = participantCount
         self.durationSeconds = durationSeconds
         self.signature = signature
+        self.media = media
     }
 
     public func encoded() -> Data {
@@ -177,6 +187,10 @@ public struct GroupCallNoteRecord: Equatable {
         w.writeUInt64Field(7, participantCount)
         w.writeUInt64Field(8, durationSeconds)
         w.writeBytesField(9, signature)
+        // Extension field: skipped by old readers, and excluded
+        // from the TWGCALL digest (fields 1-8) so signatures
+        // verify identically on the box and older apps.
+        w.writeStringField(10, media)
         return w.data
     }
 
@@ -195,6 +209,7 @@ public struct GroupCallNoteRecord: Equatable {
             case (7, 0): participantCount = try r.readVarint()
             case (8, 0): durationSeconds = try r.readVarint()
             case (9, 2): signature = try r.readLengthDelimited()
+            case (10, 2): media = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
             default: try r.skipField(wireType: tag.wireType)
             }
         }
@@ -212,6 +227,7 @@ public enum GroupCallNoteRecords {
         kind: GroupCallNote.Kind,
         participantCount: UInt64 = 0,
         durationSeconds: UInt64 = 0,
+        media: CallMedia = .voice,
         identity: TinyWebIdentity,
         now: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) throws -> Data {
@@ -223,7 +239,8 @@ public enum GroupCallNoteRecords {
             actorDevicePubkey: identity.device.publicKey,
             createdAt: now,
             participantCount: kind == .end ? participantCount : 0,
-            durationSeconds: kind == .end ? durationSeconds : 0
+            durationSeconds: kind == .end ? durationSeconds : 0,
+            media: kind == .start ? media.rawValue : ""
         )
         record.signature = try SodiumKit.signDetached(
             message: try Digests.groupCallDigest(note: record),
@@ -423,9 +440,9 @@ public enum GroupCallRosters {
     /// Folds one group's 173 records into rosters: keeps
     /// only this group's records, checks each signature,
     /// sorts them into the shared replay order, and runs
-    /// the same fold as the text era. Records carry no
-    /// media, so a folded roster defaults to voice-only
-    /// (.voice).
+    /// the same fold as the text era. The start record's
+    /// media (extension field 10) folds through; records
+    /// without it default to voice-only (.voice).
     public static func fold(
         records: [GroupCallNoteRecord], groupId: String
     ) -> [GroupCallRoster] {
@@ -440,7 +457,7 @@ public enum GroupCallRosters {
                 return (
                     note: GroupCallNote(
                         kind: kind, groupCallId: record.groupCallId.twHex,
-                        media: .voice),
+                        media: CallMedia(rawValue: record.media) ?? .voice),
                     senderHex: record.actorMemberPubkey.twHex,
                     timestamp: record.createdAt
                 )

@@ -363,4 +363,38 @@ public enum PhotoComments {
     public static func payload(inEnvelopeBytes bytes: Data) throws -> PhotoCommentPayload {
         try decodePayload(Envelope(decoding: bytes).payloadCiphertext)
     }
+
+    /// Verifies a fetched comment envelope's signature: the
+    /// header's sender (a DEVICE key) signed the envelope digest.
+    /// Callers must check this before trusting `senderPubkey`
+    /// for attribution — an unverified header is just a claim.
+    public static func verifyEnvelope(_ envelope: Envelope) -> Bool {
+        guard envelope.header.senderPubkey.count == 32,
+              envelope.signature.count == 64,
+              let digest = try? Digests.envelopeDigest(
+                header: envelope.header, ciphertext: envelope.payloadCiphertext)
+        else { return false }
+        return SodiumKit.verifyDetached(
+            signature: envelope.signature, message: digest,
+            publicKey: envelope.header.senderPubkey)
+    }
+
+    /// The member behind a sender device, from the household
+    /// device list (`device_pubkey` → owning member). Only
+    /// active devices map; anything else returns nil and the
+    /// comment must be dropped, never attributed to the raw
+    /// device hex.
+    public static func memberHex(
+        forDeviceHex deviceHex: String, in members: [HouseholdMember]
+    ) -> String? {
+        let needle = deviceHex.lowercased()
+        for member in members {
+            for device in member.devices where device.status == "active" {
+                if device.device_pubkey.lowercased() == needle {
+                    return member.member.lowercased()
+                }
+            }
+        }
+        return nil
+    }
 }

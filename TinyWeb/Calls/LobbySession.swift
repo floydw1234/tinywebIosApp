@@ -20,6 +20,10 @@ public final class LobbySession {
     private var engines: [String: LobbyAudioEngine] = [:]
     private var queuedCandidates: [String: [String]] = [:]
     private var processedSignalKeys: Set<String> = []
+    /// Insertion order for `processedSignalKeys`, so the set can
+    /// be bounded (oldest evicted) instead of growing all session.
+    private var processedSignalOrder: [String] = []
+    public static let maxProcessedSignalKeys = 512
     private var heartbeatTask: Task<Void, Never>?
     private var myDeviceHex = ""
     private var myMemberHex = ""
@@ -43,8 +47,19 @@ public final class LobbySession {
         }
         myDeviceHex = identity.devicePubkeyHex
         myMemberHex = identity.memberPubkeyHex
-        let envelope = try LobbyRecords.buildPresenceEnvelope(action: "join", identity: identity)
-        try await client.submitContent(envelope)
+        // Claim the shared audio session once for this join,
+        // before any peer engine exists; refused while a call
+        // owns it, so lobby and call never fight over it.
+        guard LobbyAudioEngine.claimSession() else {
+            throw LobbySessionError.audioBusy
+        }
+        do {
+            let envelope = try LobbyRecords.buildPresenceEnvelope(action: "join", identity: identity)
+            try await client.submitContent(envelope)
+        } catch {
+            LobbyAudioEngine.releaseSession()
+            throw error
+        }
         isJoined = true
         isMuted = false
         startHeartbeatLoop()
@@ -57,6 +72,8 @@ public final class LobbySession {
         heartbeatTask?.cancel()
         heartbeatTask = nil
         tearDownEngines()
+        // The one audio teardown for the whole lobby (H19).
+        LobbyAudioEngine.releaseSession()
         if let client = clientProvider(),
            let identity = identityProvider(),
            let envelope = try? LobbyRecords.buildPresenceEnvelope(action: "leave", identity: identity) {
@@ -68,6 +85,7 @@ public final class LobbySession {
             }
         }
         processedSignalKeys = []
+        processedSignalOrder = []
         Self.log.info("Left game-room lobby")
     }
 
@@ -90,7 +108,9 @@ public final class LobbySession {
         for peer in peers where engines[peer] == nil {
             await connectIfNeeded(peerDeviceHex: peer)
         }
-        for deviceHex in engines.keys where !peers.contains(deviceHex) {
+        // Snapshot first: never mutate a dictionary while
+        // iterating its keys view.
+        for deviceHex in Array(engines.keys) where !peers.contains(deviceHex) {
             engines[deviceHex]?.close()
             engines.removeValue(forKey: deviceHex)
             queuedCandidates.removeValue(forKey: deviceHex)
@@ -134,20 +154,30 @@ public final class LobbySession {
         for signal in signals {
             let key = signal.dedupeKey
             guard !processedSignalKeys.contains(key) else { continue }
+            // Only mark processed after successful handling, so
+            // a failed (e.g. answer) signal can be retried when
+            // the box re-delivers it instead of being deduped away.
+            guard await handle(signal) else { continue }
             processedSignalKeys.insert(key)
-            await handle(signal)
+            processedSignalOrder.append(key)
+            while processedSignalOrder.count > Self.maxProcessedSignalKeys {
+                processedSignalKeys.remove(processedSignalOrder.removeFirst())
+            }
         }
     }
 
-    private func handle(_ signal: NodeLobbySignal) async {
+    /// Returns true when the signal is done with (mark it
+    /// processed); false when handling failed and a re-delivery
+    /// should be allowed to retry it.
+    private func handle(_ signal: NodeLobbySignal) async -> Bool {
         let peer = signal.from_device_pubkey.lowercased()
         switch signal.kind {
         case "offer":
-            guard !signal.data.isEmpty else { return }
+            guard !signal.data.isEmpty else { return true }
             if engines[peer] == nil {
                 await connectIfNeeded(peerDeviceHex: peer, asAnswerer: true)
             }
-            guard let engine = engines[peer] else { return }
+            guard let engine = engines[peer] else { return true }
             do {
                 try await engine.setRemoteOffer(signal.data)
                 let answer = try await engine.makeAnswer()
@@ -155,29 +185,35 @@ public final class LobbySession {
                 for ice in queuedCandidates.removeValue(forKey: peer) ?? [] {
                     await engine.addCandidate(json: ice)
                 }
+                return true
             } catch {
                 Self.log.error("Lobby answer failed: \(error.localizedDescription, privacy: .public)")
                 onError("Could not answer voice from someone in the lobby.")
+                return false
             }
         case "answer":
-            guard !signal.data.isEmpty, let engine = engines[peer] else { return }
+            guard !signal.data.isEmpty, let engine = engines[peer] else { return true }
             do {
                 try await engine.setRemoteAnswer(signal.data)
                 for ice in queuedCandidates.removeValue(forKey: peer) ?? [] {
                     await engine.addCandidate(json: ice)
                 }
+                return true
             } catch {
                 Self.log.error("Lobby remote answer failed: \(error.localizedDescription, privacy: .public)")
+                onError("Could not apply voice answer from someone in the lobby — they may be silent until it retries.")
+                return false
             }
         case "ice":
-            guard !signal.data.isEmpty else { return }
+            guard !signal.data.isEmpty else { return true }
             if let engine = engines[peer] {
                 await engine.addCandidate(json: signal.data)
             } else {
                 queuedCandidates[peer, default: []].append(signal.data)
             }
+            return true
         default:
-            break
+            return true
         }
     }
 
@@ -230,4 +266,6 @@ public final class LobbySession {
 public enum LobbySessionError: Error {
     case notReady
     case lobbyFull
+    /// A call owns the shared audio session; the lobby cannot join.
+    case audioBusy
 }

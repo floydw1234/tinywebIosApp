@@ -36,6 +36,20 @@ struct PhotoDetailView: View {
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 20))
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        } else if model.wallPhotoFailed(photoBlobIdHex) {
+            RoundedRectangle(cornerRadius: 20)
+                .fill(Color.secondary.opacity(0.12))
+                .frame(height: 220)
+                .overlay {
+                    VStack(spacing: 8) {
+                        Text("This photo couldn't load.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Button("Try again") {
+                            Task { _ = await model.fetchWallPhotoImage(blobIdHex: photoBlobIdHex) }
+                        }
+                        .buttonStyle(.glass)
+                    }
+                }
         } else {
             RoundedRectangle(cornerRadius: 20)
                 .fill(Color.secondary.opacity(0.12))
@@ -123,6 +137,12 @@ struct PhotoWallThumb: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
+                } else if model.wallPhotoFailed(photo.blob_id) {
+                    Color.secondary.opacity(0.15)
+                        .overlay {
+                            Image(systemName: "photo.badge.exclamationmark")
+                                .foregroundStyle(.secondary)
+                        }
                 } else {
                     Color.secondary.opacity(0.15)
                         .overlay { ProgressView().controlSize(.small) }

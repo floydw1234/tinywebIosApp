@@ -32,15 +32,34 @@ public enum CallPhase: Equatable {
 struct RTCVideoViewWrapper: UIViewRepresentable {
     let track: RTCVideoTrack?
 
+    final class Coordinator {
+        /// The track currently rendering into the view, so an
+        /// update can detach the old track instead of stacking
+        /// renderers (stale frames + a renderer leak).
+        var attachedTrack: RTCVideoTrack?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> RTCMTLVideoView {
         let view = RTCMTLVideoView()
         view.videoContentMode = .scaleAspectFill
         track?.add(view)
+        context.coordinator.attachedTrack = track
         return view
     }
 
     func updateUIView(_ view: RTCMTLVideoView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.attachedTrack !== track else { return }
+        coordinator.attachedTrack?.remove(view)
+        coordinator.attachedTrack = track
         track?.add(view)
+    }
+
+    static func dismantleUIView(_ view: RTCMTLVideoView, coordinator: Coordinator) {
+        coordinator.attachedTrack?.remove(view)
+        coordinator.attachedTrack = nil
     }
 }
 

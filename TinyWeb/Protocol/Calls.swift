@@ -300,6 +300,18 @@ public enum Calls {
         now >= ringWindow ? now - ringWindow : 0
     }
 
+    /// The `since` to poll with for a cursor at the newest
+    /// `created_at` second seen. The box returns only
+    /// `created_at > since` at second granularity, so polling
+    /// at the cursor itself loses every signal written in that
+    /// same second after the first poll of it (the invite's
+    /// own second's ICE candidates are the common case).
+    /// Stepping back one second re-delivers that second;
+    /// `CallSignalHandledSet` dedupes the re-delivery.
+    public static func pollSince(forCursor cursor: UInt64) -> UInt64 {
+        cursor > 0 ? cursor - 1 : 0
+    }
+
     /// What to do with one invite signal.
     public enum InviteDisposition: Equatable {
         /// No call is active and the invite is live: ring it.
@@ -328,6 +340,45 @@ public enum Calls {
             return .missedStale
         }
         return .ring
+    }
+}
+
+/// Bounded set of call signals already handled, so polling
+/// with `Calls.pollSince` (cursor − 1) never handles the same
+/// signal twice. Keyed by call, kind, second, sender device
+/// and a hash of the payload (candidates in one second differ
+/// only by payload). Oldest-inserted entries are evicted past
+/// the cap, so a long session cannot grow it without bound;
+/// an evicted key can only be re-delivered while its second is
+/// still the poll's stepped-back second, which is one poll.
+public struct CallSignalHandledSet: Equatable {
+    public static let maxEntries = 2048
+
+    private var keys: Set<String> = []
+    private var order: [String] = []
+
+    public init() {}
+
+    public var count: Int { keys.count }
+
+    public static func key(for signal: NodeCallSignal) -> String {
+        let payloadHash = Digests.sha256(Data(signal.payload.utf8)).twHex
+        return "\(signal.call_id.lowercased())|\(signal.kind)"
+            + "|\(signal.created_at)|\(signal.from_device_pubkey.lowercased())"
+            + "|\(payloadHash)"
+    }
+
+    /// True (and records the signal) when it was not handled
+    /// before; false for a re-delivery to skip.
+    public mutating func markIfNew(_ signal: NodeCallSignal) -> Bool {
+        let key = Self.key(for: signal)
+        guard !keys.contains(key) else { return false }
+        keys.insert(key)
+        order.append(key)
+        while order.count > Self.maxEntries {
+            keys.remove(order.removeFirst())
+        }
+        return true
     }
 }
 

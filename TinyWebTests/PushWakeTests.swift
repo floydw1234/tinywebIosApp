@@ -512,8 +512,11 @@ final class PushWakeTests: XCTestCase {
             return XCTFail("the ringing call must survive the wake, got \(model.callPhase)")
         }
         XCTAssertTrue(
-            capture.signalQueries.contains("since=0"),
-            "wake must fetch with since=0, saw \(capture.signalQueries)"
+            capture.signalQueries.contains { query in
+                guard let value = UInt64(query.dropFirst("since=".count)) else { return false }
+                return value > 0 && value >= now - 60 && value <= now
+            },
+            "wake must fetch only the ring window, not since=0, saw \(capture.signalQueries)"
         )
     }
 
