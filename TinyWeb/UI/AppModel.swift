@@ -589,12 +589,13 @@ public final class AppModel: ObservableObject {
             myPubkeyHex: myPubkeyHex)
     }
 
-    /// True when this member is a household parent (no recorded
-    /// parents on the box). Used for intercom publish and matches
-    /// the node's parent-only rules (e.g. TV remote takeover).
+    /// True when this member is a household parent: a founder or
+    /// super user under the box's flat roles. Used for intercom
+    /// publish and matches the node's parent-only rules. Parent
+    /// links are ignored by the box and never used here.
     public var iAmHouseholdParent: Bool {
         guard let me = myPubkeyHex else { return false }
-        return HouseholdMembers.isParent(memberHex: me, in: householdMembers)
+        return HouseholdMembers.isParent(memberHex: me, in: familyRoles)
     }
 
     /// Newest announcement to show on the house home screen, or nil
@@ -1606,6 +1607,7 @@ public final class AppModel: ObservableObject {
         await loadLocations()
         await loadHouseRecentMessages()
         await loadHouseholdMembers()
+        await loadFamilyPermissions()
         await loadAnnouncements()
         await refreshGames()
         await refreshPhotoWall()

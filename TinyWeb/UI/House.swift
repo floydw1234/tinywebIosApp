@@ -141,13 +141,13 @@ public final class AnnouncementDismissStore {
     }
 }
 
-/// Household parent checks from `GET /household/devices`.
-/// Parents are members with no recorded parents — the same rule
-/// the node uses for TV remote takeover and announcement publish.
+/// Household parent checks from the flat family roles
+/// (`GET /family/roles`). Parents are founders and super users —
+/// the box's `is_household_parent` rule; parent links are ignored
+/// by the box and must not drive any local decision.
 public enum HouseholdMembers {
-    public static func isParent(memberHex: String, in members: [HouseholdMember]) -> Bool {
-        guard let row = members.first(where: { $0.member == memberHex }) else { return false }
-        return row.parents.isEmpty
+    public static func isParent(memberHex: String, in roles: [FamilyMemberRole]) -> Bool {
+        FamilyPermissions.role(of: memberHex, in: roles)?.isAdmin == true
     }
 }
 
