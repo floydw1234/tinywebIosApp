@@ -1168,8 +1168,13 @@ public final class AppModel: ObservableObject {
                 let record = try newFamilyRecord(
                     nodeURL: nodeURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
-                entryRoute = nil
                 await switchFamily(id: record.id)
+                // Clear the route only once the switch actually
+                // landed, so a failed switch can be retried from
+                // the same scan instead of re-scanning.
+                if familyStore.activeFamilyId == record.id {
+                    entryRoute = nil
+                }
             } catch {
                 surface(error)
             }
@@ -1181,12 +1186,21 @@ public final class AppModel: ObservableObject {
                 _ = try tempManager.createIdentity(
                     displayName: name, deviceLabel: label
                 )
-                _ = try await tempManager.begin(inviteId: inviteId)
+                // Persist the keys-only family BEFORE `begin`, then
+                // begin through the saved family's manager: the
+                // pending enrollment the box creates is owned by
+                // keys in durable storage, so a save failure after
+                // `begin` cannot orphan it with keys nobody holds.
                 let record = try newFamilyRecord(
                     nodeURL: nodeURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
-                entryRoute = nil
+                let savedManager = enrollmentManager.managerForFamily(
+                    store: familyStore.store(for: record.id), nodeURL: nodeURL)
+                _ = try await savedManager.begin(inviteId: inviteId)
                 await switchFamily(id: record.id)
+                if familyStore.activeFamilyId == record.id {
+                    entryRoute = nil
+                }
             } catch {
                 surface(error)
             }
