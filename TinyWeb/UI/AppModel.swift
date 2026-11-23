@@ -2142,7 +2142,16 @@ public final class AppModel: ObservableObject {
     public func loadCouchChat(reset: Bool = false) async {
         guard let client = signedClient, let session = tvState?.session_id, !session.isEmpty else { return }
         if reset { couchChatCursor = 0; couchChatLines = [] }
-        guard let lines = try? await client.getCouchChat(session: session, since: couchChatCursor) else { return }
+        // Same same-second loss as call signals: poll one second
+        // behind the cursor and dedupe by message_id (already done).
+        let lines: [NodeCouchChatLine]
+        do {
+            lines = try await client.getCouchChat(
+                session: session, since: Calls.pollSince(forCursor: couchChatCursor))
+        } catch {
+            Self.watchProgressLog.error("Couch chat fetch failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
         for line in lines where !couchChatLines.contains(where: { $0.message_id == line.message_id }) {
             couchChatLines.append(line)
             if line.created_at > couchChatCursor { couchChatCursor = line.created_at }

@@ -20,6 +20,10 @@ public final class LobbySession {
     private var engines: [String: LobbyAudioEngine] = [:]
     private var queuedCandidates: [String: [String]] = [:]
     private var processedSignalKeys: Set<String> = []
+    /// Insertion order for `processedSignalKeys`, so the set can
+    /// be bounded (oldest evicted) instead of growing all session.
+    private var processedSignalOrder: [String] = []
+    public static let maxProcessedSignalKeys = 512
     private var heartbeatTask: Task<Void, Never>?
     private var myDeviceHex = ""
     private var myMemberHex = ""
@@ -81,6 +85,7 @@ public final class LobbySession {
             }
         }
         processedSignalKeys = []
+        processedSignalOrder = []
         Self.log.info("Left game-room lobby")
     }
 
@@ -103,7 +108,9 @@ public final class LobbySession {
         for peer in peers where engines[peer] == nil {
             await connectIfNeeded(peerDeviceHex: peer)
         }
-        for deviceHex in engines.keys where !peers.contains(deviceHex) {
+        // Snapshot first: never mutate a dictionary while
+        // iterating its keys view.
+        for deviceHex in Array(engines.keys) where !peers.contains(deviceHex) {
             engines[deviceHex]?.close()
             engines.removeValue(forKey: deviceHex)
             queuedCandidates.removeValue(forKey: deviceHex)
@@ -148,6 +155,10 @@ public final class LobbySession {
             let key = signal.dedupeKey
             guard !processedSignalKeys.contains(key) else { continue }
             processedSignalKeys.insert(key)
+            processedSignalOrder.append(key)
+            while processedSignalOrder.count > Self.maxProcessedSignalKeys {
+                processedSignalKeys.remove(processedSignalOrder.removeFirst())
+            }
             await handle(signal)
         }
     }
