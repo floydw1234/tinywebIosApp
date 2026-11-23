@@ -3447,21 +3447,36 @@ public final class AppModel: ObservableObject {
                 forHex: identity.device.publicKey.twHex,
                 contentType: TinyWebContentType.photoComment,
                 limit: 200)
-        } catch { return }
+        } catch {
+            Self.callsLog.error("Photo comment merge fetch failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        // Attribution needs the household device list: the
+        // envelope sender is a device key, the comment's member
+        // field is a member key (H21).
+        if householdMembers.isEmpty { await loadHouseholdMembers() }
         var merged = photoComments
         for item in fetched {
             guard item.content_type == TinyWebContentType.photoComment,
                   let bytes = try? TinyWebHex.decode(item.envelope),
-                  let payload = try? PhotoComments.payload(inEnvelopeBytes: bytes),
+                  let envelope = try? Envelope(decoding: bytes),
+                  // Signature first: never trust an unverified header.
+                  PhotoComments.verifyEnvelope(envelope),
+                  let payload = try? PhotoComments.decodePayload(envelope.payloadCiphertext),
                   payload.photo.caseInsensitiveCompare(openPhotoBlobIdHex) == .orderedSame
             else { continue }
-            let envelope = try? Envelope(decoding: bytes)
-            let senderDevice = envelope?.header.senderPubkey.twHex ?? ""
+            let senderDevice = envelope.header.senderPubkey.twHex
             let member: String
-            if senderDevice == identity.device.publicKey.twHex {
-                member = myPubkeyHex ?? senderDevice
+            if senderDevice.lowercased() == identity.device.publicKey.twHex.lowercased() {
+                guard let mine = myPubkeyHex else { continue }
+                member = mine
+            } else if let resolved = PhotoComments.memberHex(
+                forDeviceHex: senderDevice, in: householdMembers) {
+                member = resolved
             } else {
-                member = senderDevice
+                // Unmappable sender device: drop the comment
+                // rather than show a raw device hex as a person.
+                continue
             }
             let comment = NodePhotoComment(
                 comment_id: "\(item.timestamp)-\(payload.text.hashValue)",
