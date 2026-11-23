@@ -2744,8 +2744,8 @@ public final class AppModel: ObservableObject {
         var firstError: Error?
         var fromEndpoint: [NodeAnnouncement] = []
         do {
-            fromEndpoint = try await client.getAnnouncements()
-                .sorted { $0.created_at > $1.created_at }
+            let listed = try await client.getAnnouncements()
+            fromEndpoint = listed.sorted { $0.created_at > $1.created_at }
         } catch { firstError = error }
         var fromRecent: [NodeAnnouncement] = []
         if let deviceHex = meta?.devicePubkey {
