@@ -1460,10 +1460,20 @@ public extension TinyWebClient {
         try await submitContent(envelopeBytes)
     }
 
-    /// PUT /blobs/<id> (signed): stores bytes under their own
-    /// SHA-256 (the blob id); returns the blob id as hex.
+    /// Announces `data` as a blob, then PUT /blobs/<id> (signed).
+    /// The box refuses a PUT with no live type-165 announcement
+    /// (404 `Blob not announced`) or a size mismatch (400), so the
+    /// signed announcement — committing to the exact ciphertext
+    /// size — is submitted BEFORE the upload. Returns the blob id
+    /// (SHA-256 of the bytes) as hex.
     @discardableResult
-    func uploadBlob(_ data: Data) async throws -> String {
+    func uploadBlob(
+        _ data: Data, kind: String = "file", filename: String = ""
+    ) async throws -> String {
+        guard let identity else { throw TinyWebClientError.missingIdentity }
+        let announcement = try BlobAnnouncements.buildEnvelope(
+            data: data, kind: kind, filename: filename, identity: identity)
+        try await submitContent(announcement)
         let blobId = Digests.sha256(data).twHex
         _ = try await perform(makeRequest(
             method: "PUT", nodePath: "/blobs/\(blobId)",

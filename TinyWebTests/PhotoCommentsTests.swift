@@ -104,6 +104,80 @@ final class PhotoCommentsTests: XCTestCase {
         XCTAssertEqual(wall[0].created_at, 1_700_000_000)
     }
 
+    func testBlobDigestHandComputed() throws {
+        let blobId = Data(repeating: 0x01, count: 32)
+        let member = Data(repeating: 0x02, count: 32)
+        let device = Data(repeating: 0x03, count: 32)
+        func lp(_ bytes: Data) -> Data {
+            var out = Data()
+            var len = UInt32(bytes.count).littleEndian
+            out.append(Data(bytes: &len, count: 4)); out.append(bytes); return out
+        }
+        func u64(_ v: UInt64) -> Data { var x = v.littleEndian; return Data(bytes: &x, count: 8) }
+        func u32(_ v: UInt32) -> Data { var x = v.littleEndian; return Data(bytes: &x, count: 4) }
+        var input = Data("TWBLOB".utf8); input.append(0)
+        input.append(blobId); input.append(u64(7)); input.append(lp(Data("file".utf8)))
+        input.append(lp(Data())); input.append(member); input.append(device)
+        input.append(u64(10)); input.append(u64(11)); input.append(0)
+        input.append(lp(Data())); input.append(lp(Data())); input.append(u32(0))
+        input.append(member); input.append(device); input.append(0)
+        let record = BlobAnnouncementRecord(
+            blobId: blobId, size: 7, kind: "file",
+            senderMemberPubkey: member, senderDevicePubkey: device,
+            createdAt: 10, updatedAt: 11,
+            actorMemberPubkey: member, actorDevicePubkey: device)
+        XCTAssertEqual(try Digests.blobDigest(record: record), Digests.sha256(input))
+    }
+
+    /// The stub enforces the box rule (`handle_blob_put`): a PUT
+    /// before its announcement is 404, a size mismatch is 400.
+    func testUploadBlobAnnouncesBeforePut() async throws {
+        let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x11, count: 32))
+        let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x22, count: 32))
+        let identity = TinyWebIdentity(member: member, device: device)
+        let payload = Data("voice-note-bytes".utf8)
+        var announcedSize: UInt64?
+        var order: [String] = []
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node.test/api")!, apiKey: "unit-test-key"),
+            identity: identity,
+            transport: { request in
+                let path = request.url?.path ?? ""
+                if path.hasSuffix("/content/submit") {
+                    order.append("submit")
+                    let record = try BlobAnnouncements.record(
+                        inEnvelopeBytes: try XCTUnwrap(request.httpBody))
+                    announcedSize = record.size
+                    XCTAssertEqual(record.blobId, Digests.sha256(payload))
+                    XCTAssertTrue(BlobAnnouncements.verify(record))
+                    return (Data("ok".utf8), HTTPURLResponse(
+                        url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: [:])!)
+                }
+                if path.contains("/blobs/") {
+                    order.append("put")
+                    guard announcedSize != nil else {
+                        return (Data(#"{"error":"Blob not announced"}"#.utf8), HTTPURLResponse(
+                            url: request.url!, statusCode: 404, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "application/json"])!)
+                    }
+                    XCTAssertEqual(UInt64(request.httpBody?.count ?? 0), announcedSize)
+                    return (Data(#"{"status":"stored"}"#.utf8), HTTPURLResponse(
+                        url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"])!)
+                }
+                return (Data(#"{"error":"no"}"#.utf8), HTTPURLResponse(
+                    url: request.url!, statusCode: 404, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let blobId = try await client.uploadBlob(payload)
+        XCTAssertEqual(blobId, Digests.sha256(payload).twHex)
+        XCTAssertEqual(order, ["submit", "put"])
+        XCTAssertEqual(announcedSize, UInt64(payload.count))
+    }
+
     func testGetPhotoCommentsStubPath() async throws {
         let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x11, count: 32))
         let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x22, count: 32))

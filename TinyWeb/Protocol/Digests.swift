@@ -12,6 +12,9 @@ public enum DigestError: Error, Equatable {
     case invalidCertHashLength
     case invalidNonceLength
     case invalidEnrollmentIdLength
+    case invalidBlobIdLength
+    case invalidGroupIdLength
+    case invalidIdLength(String)
 }
 
 public enum Digests {
@@ -93,6 +96,9 @@ public enum Digests {
             parts.append(recipient)
         }
         let groupId = header.groupId ?? Data()
+        // The box caps group_id at MAX_GROUP_ID_BYTES = 64
+        // (validation.rs) for message/client-request digests.
+        guard groupId.count <= 64 else { throw DigestError.invalidGroupIdLength }
         parts.append(u32le(UInt32(groupId.count)))
         if !groupId.isEmpty { parts.append(groupId) }
         parts.append(sha256(ciphertext))
@@ -358,6 +364,60 @@ public enum Digests {
         parts.append(u64le(createdAt))
         parts.append(actorMemberPubkey)
         parts.append(actorDevicePubkey)
+        return sha256(concat(parts))
+    }
+
+    // MARK: - TWBLOB (blob announcements, content type 165)
+
+    /// SHA256("TWBLOB\0" || blob_id raw || u64le(size) ||
+    /// lp(kind) || lp(filename) || sender_member || sender_device ||
+    /// u64le(created_at) || u64le(updated_at) || deleted(1 byte) ||
+    /// lp(group_id) || lp(session_id) || u32le(wrap count) ||
+    /// per wrap (recipient_member || recipient_device ||
+    /// ephemeral || key_nonce || lp(wrapped_key)) ||
+    /// actor_member || actor_device || library(1 byte)),
+    /// where lp is a u32le length prefix + bytes. Signature
+    /// excluded; signed with the actor DEVICE key. Byte-identical
+    /// to `blob_digest` in blobs.rs.
+    public static func blobDigest(record: BlobAnnouncementRecord) throws -> Data {
+        guard record.blobId.count == 32 else { throw DigestError.invalidBlobIdLength }
+        guard record.senderMemberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard record.senderDevicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        guard record.actorMemberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard record.actorDevicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        guard record.groupId.isEmpty || record.groupId.count == 16 else { throw DigestError.invalidIdLength("group_id") }
+        guard record.sessionId.isEmpty || record.sessionId.count == 16 else { throw DigestError.invalidIdLength("session_id") }
+        var parts: [Data] = [Data("TWBLOB\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(record.blobId)
+        parts.append(u64le(record.size))
+        lp(Data(record.kind.utf8))
+        lp(Data(record.filename.utf8))
+        parts.append(record.senderMemberPubkey)
+        parts.append(record.senderDevicePubkey)
+        parts.append(u64le(record.createdAt))
+        parts.append(u64le(record.updatedAt))
+        parts.append(Data([record.deleted ? 1 : 0]))
+        lp(record.groupId)
+        lp(record.sessionId)
+        parts.append(u32le(UInt32(record.keyWraps.count)))
+        for wrap in record.keyWraps {
+            guard wrap.recipientMemberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+            guard wrap.recipientDevicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+            guard wrap.ephemeralPubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+            guard wrap.keyNonce.count == 24 else { throw DigestError.invalidNonceLength }
+            parts.append(wrap.recipientMemberPubkey)
+            parts.append(wrap.recipientDevicePubkey)
+            parts.append(wrap.ephemeralPubkey)
+            parts.append(wrap.keyNonce)
+            lp(wrap.wrappedKey)
+        }
+        parts.append(record.actorMemberPubkey)
+        parts.append(record.actorDevicePubkey)
+        parts.append(Data([record.library ? 1 : 0]))
         return sha256(concat(parts))
     }
 

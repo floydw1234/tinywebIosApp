@@ -236,6 +236,80 @@ public enum BlobAnnouncements {
     public static func record(inEnvelopeBytes bytes: Data) throws -> BlobAnnouncementRecord {
         try BlobAnnouncementRecord(decoding: Envelope(decoding: bytes).payloadCiphertext)
     }
+
+    /// Builds the signed type-165 envelope announcing `data` as a
+    /// blob: blob id is SHA-256 of the exact bytes that will be
+    /// PUT, `size` is their exact count, and a fresh blob key is
+    /// wrapped for the sender's own device (the box requires a
+    /// live announcement to carry wraps or a session reference;
+    /// see `verify_blob_envelope` in blobs.rs). The record is
+    /// signed by the DEVICE key over TWBLOB; the envelope is
+    /// signed by the same key, header sender = actor device,
+    /// header timestamp = the record's `updated_at`.
+    public static func buildEnvelope(
+        data: Data,
+        kind: String = "file",
+        filename: String = "",
+        identity: TinyWebIdentity,
+        now: UInt64 = UInt64(Date().timeIntervalSince1970)
+    ) throws -> Data {
+        let blobId = Digests.sha256(data)
+        let blobKey = try SodiumKit.randomBytes(count: 32)
+        let wrap = try SodiumKit.wrapKey(blobKey, recipientEd25519PublicKey: identity.device.publicKey)
+        var record = BlobAnnouncementRecord(
+            blobId: blobId,
+            size: UInt64(data.count),
+            kind: kind,
+            filename: filename,
+            senderMemberPubkey: identity.member.publicKey,
+            senderDevicePubkey: identity.device.publicKey,
+            createdAt: now,
+            updatedAt: now,
+            keyWraps: [BlobKeyWrapRecord(
+                recipientMemberPubkey: identity.member.publicKey,
+                recipientDevicePubkey: identity.device.publicKey,
+                ephemeralPubkey: wrap.ephemeralPubkey,
+                keyNonce: wrap.keyNonce,
+                wrappedKey: wrap.wrappedKey)],
+            actorMemberPubkey: identity.member.publicKey,
+            actorDevicePubkey: identity.device.publicKey
+        )
+        record.signature = try SodiumKit.signDetached(
+            message: Digests.blobDigest(record: record),
+            secretKey: identity.device.secretKey
+        )
+        let payload = record.encoded()
+        let header = EnvelopeHeader(
+            version: 1,
+            contentType: TinyWebContentType.blobAnnouncement,
+            schemaVersion: 1,
+            timestamp: record.updatedAt,
+            senderPubkey: identity.device.publicKey,
+            recipientsPubkey: [],
+            groupId: nil
+        )
+        let envelopeDigest = try Digests.envelopeDigest(header: header, ciphertext: payload)
+        let envelopeSignature = try SodiumKit.signDetached(
+            message: envelopeDigest, secretKey: identity.device.secretKey
+        )
+        return Envelope(
+            header: header,
+            payloadNonce: Data(repeating: 0, count: 24),
+            ephemeralPubkey: identity.device.publicKey,
+            payloadCiphertext: payload,
+            keywraps: [],
+            signature: envelopeSignature
+        ).encoded()
+    }
+
+    /// Verifies a record's device signature over TWBLOB.
+    public static func verify(_ record: BlobAnnouncementRecord) -> Bool {
+        guard record.actorDevicePubkey.count == 32, record.signature.count == 64,
+              let digest = try? Digests.blobDigest(record: record) else { return false }
+        return SodiumKit.verifyDetached(
+            signature: record.signature, message: digest,
+            publicKey: record.actorDevicePubkey)
+    }
 }
 
 /// Photo-comment record construction (content type 176), mirroring
