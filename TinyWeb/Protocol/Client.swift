@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// An enrolled identity: the member keypair (request signing,
 /// 1:1 payloads, group message signing) and the device keypair
@@ -650,18 +651,32 @@ public final class TinyWebClient {
     private let sessionBox: PinnedURLSessionBox?
     private let transportOverride: Transport?
     private let nowProvider: () -> Date
+    private let nonceProvider: () -> Data
+
+    /// A fresh 16-byte nonce from the system CSPRNG, sent as the
+    /// `X-Nonce` header (lowercase hex) and covered by the
+    /// TWREQUEST signature. Generated per signed request, never
+    /// reused, so a retry must call `signedHeaders` again.
+    public static func generateRequestNonce() -> Data {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        precondition(status == errSecSuccess, "SecRandomCopyBytes failed with status \(status)")
+        return Data(bytes)
+    }
 
     public init(
         configuration: TinyWebClientConfiguration,
         identity: TinyWebIdentity? = nil,
         session: URLSession = .shared,
         transport: Transport? = nil,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        nonceProvider: @escaping () -> Data = TinyWebClient.generateRequestNonce
     ) {
         self.configuration = configuration
         self.identity = identity
         self.transportOverride = transport
         self.nowProvider = now
+        self.nonceProvider = nonceProvider
         if transport != nil {
             self.session = session
             self.sessionBox = nil
@@ -706,7 +721,8 @@ public final class TinyWebClient {
             configuration: configuration,
             identity: identity,
             transport: transportOverride,
-            now: nowProvider
+            now: nowProvider,
+            nonceProvider: nonceProvider
         )
     }
 
@@ -718,7 +734,8 @@ public final class TinyWebClient {
             configuration: configuration,
             identity: identity,
             transport: transportOverride,
-            now: nowProvider
+            now: nowProvider,
+            nonceProvider: nonceProvider
         )
     }
 
@@ -732,6 +749,11 @@ public final class TinyWebClient {
 
     /// TWREQUEST headers for one request (member key). Exposed for
     /// tests and diagnostics; the signature itself is never logged.
+    /// Every call generates a fresh 16-byte nonce (see
+    /// `generateRequestNonce`), sends it as `X-Nonce` (lowercase
+    /// hex) and covers its raw bytes in the digest, so any retry —
+    /// a new call here or via `makeRequest` — re-signs with a new
+    /// nonce and therefore a new signature.
     public func signedHeaders(
         method: String,
         nodePath: String,
@@ -740,19 +762,22 @@ public final class TinyWebClient {
     ) throws -> [String: String] {
         guard let identity else { throw TinyWebClientError.missingIdentity }
         let timestamp = String(UInt64(nowProvider().timeIntervalSince1970))
+        let nonce = nonceProvider()
         let digest = Digests.requestDigest(
             method: method,
             path: nodePath,
             query: query,
             timestamp: timestamp,
             memberPubkey: identity.member.publicKey,
-            body: body
+            body: body,
+            nonce: nonce
         )
         let signature = try SodiumKit.signDetached(message: digest, secretKey: identity.member.secretKey)
         return [
             "X-User-Pubkey": identity.member.publicKey.twHex,
             "X-Signature": signature.twHex,
             "X-Timestamp": timestamp,
+            "X-Nonce": nonce.twHex,
         ]
     }
 

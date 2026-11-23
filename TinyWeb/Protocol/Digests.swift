@@ -44,18 +44,22 @@ public enum Digests {
     // MARK: - TWREQUEST (requestAuth.ts)
 
     /// SHA256("TWREQUEST\0" || method || path || query? || timestamp ||
-    /// pubkey || SHA256(body))
+    /// pubkey || nonce? || SHA256(body))
     /// Query is included ONLY if non-empty; timestamp is the decimal
     /// unix-seconds string; pubkey is the 32 raw member-key bytes;
     /// body is the exact request bytes (empty when there is no body).
-    /// Path is the node path (no `/api` prefix).
+    /// Path is the node path (no `/api` prefix). When `nonce` is
+    /// non-nil (the client's 16 raw nonce bytes, sent hex-encoded as
+    /// `X-Nonce`), it is inserted after the pubkey and before the
+    /// body hash; when nil the digest is exactly the legacy one.
     public static func requestDigest(
         method: String,
         path: String,
         query: String,
         timestamp: String,
         memberPubkey: Data,
-        body: Data = Data()
+        body: Data = Data(),
+        nonce: Data? = nil
     ) -> Data {
         var parts: [Data] = [Data("TWREQUEST\0".utf8)]
         parts.append(Data(method.utf8))
@@ -65,6 +69,9 @@ public enum Digests {
         }
         parts.append(Data(timestamp.utf8))
         parts.append(memberPubkey)
+        if let nonce = nonce {
+            parts.append(nonce)
+        }
         parts.append(sha256(body))
         return sha256(concat(parts))
     }

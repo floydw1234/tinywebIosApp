@@ -132,9 +132,13 @@ final class JoinRequestApprovalTests: XCTestCase {
         let timestamp = try XCTUnwrap(request.value(forHTTPHeaderField: "X-Timestamp"))
         let signature = try TinyWebHex.decode(
             XCTUnwrap(request.value(forHTTPHeaderField: "X-Signature")))
+        let nonce = try TinyWebHex.decode(
+            XCTUnwrap(request.value(forHTTPHeaderField: "X-Nonce")))
+        XCTAssertEqual(nonce.count, 16)
         let digest = Digests.requestDigest(
             method: "GET", path: "/enroll/pending", query: "code=abc123",
-            timestamp: timestamp, memberPubkey: parent.member.publicKey)
+            timestamp: timestamp, memberPubkey: parent.member.publicKey,
+            nonce: nonce)
         XCTAssertTrue(SodiumKit.verifyDetached(
             signature: signature, message: digest, publicKey: parent.member.publicKey))
     }

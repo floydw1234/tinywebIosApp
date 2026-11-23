@@ -351,6 +351,77 @@ final class RoundTripTests: XCTestCase {
         XCTAssertNotEqual(digestA, empty)
     }
 
+    func testRequestDigestWithNonceHandComputedExpectation() throws {
+        let pubkey = twFill(0x44, 32)
+        let nonce = twFill(0x99, 16)
+        let body = Data(#"{"a":1}"#.utf8)
+
+        // Hand-computed: the 16 raw nonce bytes sit after the
+        // pubkey and before the body hash — built here with
+        // CryptoKit directly, no Digests helpers in the expectation.
+        var expectedInput = Data([84, 87, 82, 69, 81, 85, 69, 83, 84, 0]) // "TWREQUEST\0"
+        expectedInput.append(Data("POST".utf8))
+        expectedInput.append(Data("/messages".utf8))
+        expectedInput.append(Data("1700000000".utf8))
+        expectedInput.append(pubkey)
+        expectedInput.append(nonce)
+        expectedInput.append(Data(SHA256.hash(data: body)))
+        let expected = Data(SHA256.hash(data: expectedInput))
+
+        let digest = Digests.requestDigest(
+            method: "POST",
+            path: "/messages",
+            query: "",
+            timestamp: "1700000000",
+            memberPubkey: pubkey,
+            body: body,
+            nonce: nonce
+        )
+        XCTAssertEqual(digest, expected)
+        XCTAssertEqual(
+            twHex(digest),
+            "83bedcd2567200a70a954b87ff6a7651ba13c1cd1258841737db182b6dfaf246"
+        )
+
+        // Without a nonce the digest is exactly the legacy one,
+        // and it differs from the nonce-bearing digest.
+        let legacy = Digests.requestDigest(
+            method: "POST",
+            path: "/messages",
+            query: "",
+            timestamp: "1700000000",
+            memberPubkey: pubkey,
+            body: body
+        )
+        XCTAssertNotEqual(digest, legacy)
+
+        // Two signatures of the same request differ when only the
+        // nonce differs (Ed25519 is deterministic, so the nonce is
+        // the sole source of difference).
+        let keyPair = try SodiumKit.signKeyPair(seed: twFill(0x71, 32))
+        let otherNonce = twFill(0x98, 16)
+        let digestA = Digests.requestDigest(
+            method: "POST", path: "/messages", query: "",
+            timestamp: "1700000000", memberPubkey: pubkey,
+            body: body, nonce: nonce
+        )
+        let digestB = Digests.requestDigest(
+            method: "POST", path: "/messages", query: "",
+            timestamp: "1700000000", memberPubkey: pubkey,
+            body: body, nonce: otherNonce
+        )
+        XCTAssertNotEqual(digestA, digestB)
+        let signatureA = try SodiumKit.signDetached(message: digestA, secretKey: keyPair.secretKey)
+        let signatureB = try SodiumKit.signDetached(message: digestB, secretKey: keyPair.secretKey)
+        XCTAssertNotEqual(signatureA, signatureB)
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: signatureA, message: digestA, publicKey: keyPair.publicKey))
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: signatureB, message: digestB, publicKey: keyPair.publicKey))
+        XCTAssertFalse(SodiumKit.verifyDetached(
+            signature: signatureA, message: digestB, publicKey: keyPair.publicKey))
+    }
+
     // MARK: - Sign/verify + conversion sanity
 
     func testSignVerifyAndConversionSanity() throws {

@@ -437,12 +437,26 @@ final class SWP2Tests: XCTestCase {
         let timestamp = try XCTUnwrap(request.value(forHTTPHeaderField: "X-Timestamp"))
         XCTAssertEqual(timestamp, "1700000000")
         let signature = try TinyWebHex.decode(XCTUnwrap(request.value(forHTTPHeaderField: "X-Signature")))
+        let nonceHex = try XCTUnwrap(request.value(forHTTPHeaderField: "X-Nonce"))
+        XCTAssertEqual(nonceHex.count, 32)
+        XCTAssertEqual(nonceHex, nonceHex.lowercased())
+        let nonce = try TinyWebHex.decode(nonceHex)
+        XCTAssertEqual(nonce.count, 16)
         let digest = Digests.requestDigest(
             method: "GET", path: "/users", query: "", timestamp: timestamp,
-            memberPubkey: alice.member.publicKey
+            memberPubkey: alice.member.publicKey, nonce: nonce
         )
         XCTAssertTrue(SodiumKit.verifyDetached(
             signature: signature, message: digest, publicKey: alice.member.publicKey
+        ))
+        // The nonce is covered by the signature: the legacy
+        // (nonce-less) digest must NOT verify.
+        let legacyDigest = Digests.requestDigest(
+            method: "GET", path: "/users", query: "", timestamp: timestamp,
+            memberPubkey: alice.member.publicKey
+        )
+        XCTAssertFalse(SodiumKit.verifyDetached(
+            signature: signature, message: legacyDigest, publicKey: alice.member.publicKey
         ))
 
         // The signed query is the exact query string sent.
@@ -452,10 +466,15 @@ final class SWP2Tests: XCTestCase {
         let recentSignature = try TinyWebHex.decode(
             XCTUnwrap(recentRequest.value(forHTTPHeaderField: "X-Signature"))
         )
+        let recentNonce = try TinyWebHex.decode(
+            XCTUnwrap(recentRequest.value(forHTTPHeaderField: "X-Nonce"))
+        )
+        XCTAssertEqual(recentNonce.count, 16)
         let recentDigest = Digests.requestDigest(
             method: "GET", path: "/messages/recent",
             query: "user=\(alice.member.publicKey.twHex)&limit=50",
-            timestamp: timestamp, memberPubkey: alice.member.publicKey
+            timestamp: timestamp, memberPubkey: alice.member.publicKey,
+            nonce: recentNonce
         )
         XCTAssertTrue(SodiumKit.verifyDetached(
             signature: recentSignature, message: recentDigest, publicKey: alice.member.publicKey
@@ -471,6 +490,59 @@ final class SWP2Tests: XCTestCase {
                 message: "Session retired by a membership change; rotate the session"
             ))
         }
+    }
+
+    /// Every signed request carries a fresh 16-byte nonce, so two
+    /// signatures of the SAME request (same method/path/query/body
+    /// and, via the stubbed clock, the same timestamp) differ, and
+    /// each verifies only against the digest covering its own
+    /// nonce. A retry is a new signed request, so it re-signs.
+    func testSignedRequestsGetFreshNonceAndDifferingSignatures() async throws {
+        let alice = try identity(memberSeed: 0xA1, deviceSeed: 0xA2)
+        var captured: [URLRequest] = []
+        let client = stubClient(identity: alice) { request in
+            captured.append(request)
+            return (200, Data(#"{"users":[]}"#.utf8))
+        }
+
+        // The same call twice — the second is exactly what a retry
+        // issues — must not reuse the first request's nonce.
+        _ = try await client.getUsers()
+        _ = try await client.getUsers()
+        XCTAssertEqual(captured.count, 2)
+        guard captured.count == 2 else { return }
+        let first = captured[0]
+        let second = captured[1]
+        let firstNonceHex = try XCTUnwrap(first.value(forHTTPHeaderField: "X-Nonce"))
+        let secondNonceHex = try XCTUnwrap(second.value(forHTTPHeaderField: "X-Nonce"))
+        XCTAssertNotEqual(firstNonceHex, secondNonceHex)
+        XCTAssertNotEqual(
+            first.value(forHTTPHeaderField: "X-Signature"),
+            second.value(forHTTPHeaderField: "X-Signature"))
+
+        for request in captured {
+            let nonceHex = try XCTUnwrap(request.value(forHTTPHeaderField: "X-Nonce"))
+            XCTAssertEqual(nonceHex.count, 32)
+            XCTAssertEqual(nonceHex, nonceHex.lowercased())
+            let nonce = try TinyWebHex.decode(nonceHex)
+            XCTAssertEqual(nonce.count, 16)
+            let timestamp = try XCTUnwrap(request.value(forHTTPHeaderField: "X-Timestamp"))
+            let signature = try TinyWebHex.decode(
+                XCTUnwrap(request.value(forHTTPHeaderField: "X-Signature")))
+            let digest = Digests.requestDigest(
+                method: "GET", path: "/users", query: "", timestamp: timestamp,
+                memberPubkey: alice.member.publicKey, nonce: nonce)
+            XCTAssertTrue(SodiumKit.verifyDetached(
+                signature: signature, message: digest, publicKey: alice.member.publicKey))
+        }
+
+        // signedHeaders itself: identical inputs, fresh nonce and
+        // signature on every call.
+        let headersA = try client.signedHeaders(method: "GET", nodePath: "/users", query: "")
+        let headersB = try client.signedHeaders(method: "GET", nodePath: "/users", query: "")
+        XCTAssertEqual(headersA["X-Timestamp"], headersB["X-Timestamp"])
+        XCTAssertNotEqual(headersA["X-Nonce"], headersB["X-Nonce"])
+        XCTAssertNotEqual(headersA["X-Signature"], headersB["X-Signature"])
     }
 
     func testClientConfigurationFromInfoPlist() throws {
