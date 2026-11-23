@@ -12,11 +12,21 @@ public enum PushWake {
     /// Payload `platform` for every push registration.
     public static let apnsPlatform = "apns"
 
-    /// APNs environment these dev builds register with. It must
-    /// match the `aps-environment` entitlement (`development`),
-    /// whose tokens are sandbox tokens. When the entitlement
-    /// moves to `production`, this constant moves with it.
-    public static let apnsEnvironment = "sandbox"
+    /// APNs environment registrations use, derived from the
+    /// build rather than a free-standing constant: debug builds
+    /// carry the `development` aps-environment entitlement
+    /// (sandbox tokens); release builds carry `production`.
+    /// Deriving it here keeps the registered environment from
+    /// silently disagreeing with the entitlement the day the
+    /// release entitlement flips — that mismatch makes every
+    /// wake fail while registration still reports success.
+    public static var apnsEnvironment: String {
+        #if DEBUG
+        return "sandbox"
+        #else
+        return "production"
+        #endif
+    }
 
     /// How old an invite may be and still count as a live ring
     /// on wake. The one ring window, shared with the polled-
