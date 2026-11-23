@@ -1,23 +1,55 @@
 import Foundation
 
 /// One house announcement as `GET /announcements` returns it
-/// (newest first; the node caps the list).
+/// (newest first; the node caps the list). The box's
+/// `handle_announcements` sends only `text`, `created_at`,
+/// `member_pubkey` and `device_pubkey` per entry — it never
+/// sends `announcement_id` — so decoding tolerates its absence
+/// and `Identifiable` identity is synthesized from
+/// member + created_at + text when no id was sent.
 public struct NodeAnnouncement: Codable, Equatable, Identifiable {
-    public var announcement_id: String // hex, 16 bytes
+    public var announcement_id: String // hex, 16 bytes; "" when the box sent none
     public var text: String
     public var member_pubkey: String
+    public var device_pubkey: String
     public var created_at: UInt64
 
-    public var id: String { announcement_id }
+    public var id: String {
+        if !announcement_id.isEmpty { return announcement_id }
+        return "\(member_pubkey)|\(created_at)|\(text)"
+    }
 
     public init(
-        announcement_id: String, text: String,
-        member_pubkey: String, created_at: UInt64
+        announcement_id: String = "", text: String,
+        member_pubkey: String, device_pubkey: String = "", created_at: UInt64
     ) {
         self.announcement_id = announcement_id
         self.text = text
         self.member_pubkey = member_pubkey
+        self.device_pubkey = device_pubkey
         self.created_at = created_at
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case announcement_id, text, member_pubkey, device_pubkey, created_at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        announcement_id = try c.decodeIfPresent(String.self, forKey: .announcement_id) ?? ""
+        text = try c.decode(String.self, forKey: .text)
+        member_pubkey = try c.decode(String.self, forKey: .member_pubkey)
+        device_pubkey = try c.decodeIfPresent(String.self, forKey: .device_pubkey) ?? ""
+        created_at = try c.decode(UInt64.self, forKey: .created_at)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(announcement_id, forKey: .announcement_id)
+        try c.encode(text, forKey: .text)
+        try c.encode(member_pubkey, forKey: .member_pubkey)
+        try c.encode(device_pubkey, forKey: .device_pubkey)
+        try c.encode(created_at, forKey: .created_at)
     }
 }
 
@@ -157,7 +189,7 @@ public enum Announcements {
         var seen = Set<String>()
         var out: [NodeAnnouncement] = []
         for item in (primary + extras).sorted(by: { $0.created_at > $1.created_at }) {
-            guard seen.insert(item.announcement_id).inserted else { continue }
+            guard seen.insert(item.id).inserted else { continue }
             out.append(item)
         }
         return out

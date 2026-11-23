@@ -122,20 +122,34 @@ final class AnnouncementTests: XCTestCase {
         )
     }
 
-    func testGetAnnouncementsClientShape() async throws {
+    /// Box contract: `handle_announcements` sends
+    /// `{"announcements":[{"text","created_at","member_pubkey","device_pubkey"}],"count":n}`
+    /// — no `announcement_id` anywhere.
+    func testGetAnnouncementsDecodesBoxShapeWithoutAnnouncementId() async throws {
         let identity = try identity()
         var path = ""
         let client = stubClient { req in
             path = req.url?.path ?? ""
             if path.hasSuffix("/announcements") {
                 return (200, Data(
-                    #"{"announcements":[{"announcement_id":"0102030405060708090a0b0c0d0e0f10","text":"hi","member_pubkey":"aa","created_at":99}],"count":1}"#.utf8))
+                    #"{"announcements":[{"text":"hi","created_at":99,"member_pubkey":"aa11","device_pubkey":"bb22"}],"count":1}"#.utf8))
             }
             return (404, Data(#"{"error":"no"}"#.utf8))
         }.withIdentity(identity)
         let list = try await client.getAnnouncements()
         XCTAssertEqual(list.count, 1)
         XCTAssertEqual(list[0].text, "hi")
+        XCTAssertEqual(list[0].member_pubkey, "aa11")
+        XCTAssertEqual(list[0].device_pubkey, "bb22")
+        XCTAssertEqual(list[0].created_at, 99)
+        XCTAssertEqual(list[0].announcement_id, "")
+        XCTAssertEqual(list[0].id, "aa11|99|hi")
         XCTAssertTrue(path.hasSuffix("/announcements"))
+    }
+
+    func testNodeAnnouncementDecodesBoxEntryDirectly() throws {
+        let data = Data(#"{"text":"dinner","created_at":1700000000,"member_pubkey":"aa","device_pubkey":"bb"}"#.utf8)
+        let decoded = try JSONDecoder().decode(NodeAnnouncement.self, from: data)
+        XCTAssertEqual(decoded.id, "aa|1700000000|dinner")
     }
 }
