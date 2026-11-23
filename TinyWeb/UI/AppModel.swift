@@ -299,8 +299,12 @@ public final class AppModel: ObservableObject {
     /// Local candidates gathered before the call was addressed
     /// (peer/call id not set yet); flushed as soon as it is.
     private var queuedLocalCandidates: [String] = []
-    /// Remote candidates that arrived before their invite.
-    private var earlyRemoteCandidates: [String: [String]] = [:]
+    /// Remote candidates that arrived before their invite,
+    /// with sender device + arrival second so stale entries can
+    /// expire (ring window) and per-call entries can be capped
+    /// instead of growing for the life of the process.
+    private var earlyRemoteCandidates: [String: [(payload: String, fromDevice: String, createdAt: UInt64)]] = [:]
+    private static let maxEarlyCandidatesPerCall = 32
     private var localCandidatesSent = 0
     private var remoteCandidatesReceived = 0
     private var callConnected = false
@@ -3314,7 +3318,9 @@ public final class AppModel: ObservableObject {
             callConnected = false
             localCandidatesSent = 0
             remoteCandidatesReceived = 0
-            queuedCandidates = earlyRemoteCandidates.removeValue(forKey: signal.call_id) ?? []
+            queuedCandidates = (earlyRemoteCandidates.removeValue(forKey: signal.call_id) ?? [])
+                .filter { $0.fromDevice.lowercased() == signal.from_device_pubkey.lowercased() }
+                .map(\.payload)
             if !queuedCandidates.isEmpty {
                 Self.callsLog.info("Invite for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with \(self.queuedCandidates.count, privacy: .public) remote candidate(s) already waiting; they will be applied after answering")
             }
@@ -3461,7 +3467,23 @@ public final class AppModel: ObservableObject {
             let receivedCount = remoteCandidatesReceived
             let candidateType = Calls.candidateType(fromJSON: signal.payload)
             guard let active = activeCallIdHex, active == signal.call_id else {
-                earlyRemoteCandidates[signal.call_id, default: []].append(signal.payload)
+                // Bound this queue: expire anything older than
+                // the ring window, and cap per call — candidates
+                // for calls that never materialize must not
+                // accumulate for the life of the process.
+                let cutoff = now > Calls.ringWindow ? now - Calls.ringWindow : 0
+                earlyRemoteCandidates = earlyRemoteCandidates.mapValues { entries in
+                    entries.filter { $0.createdAt >= cutoff }
+                }.filter { !$0.value.isEmpty }
+                var entries = earlyRemoteCandidates[signal.call_id, default: []]
+                entries.append((
+                    payload: signal.payload,
+                    fromDevice: signal.from_device_pubkey,
+                    createdAt: signal.created_at))
+                if entries.count > Self.maxEarlyCandidatesPerCall {
+                    entries.removeFirst(entries.count - Self.maxEarlyCandidatesPerCall)
+                }
+                earlyRemoteCandidates[signal.call_id] = entries
                 Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived before its invite; queued")
                 return
             }
