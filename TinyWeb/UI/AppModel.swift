@@ -1692,36 +1692,42 @@ public final class AppModel: ObservableObject {
     /// part that did load still shows the box's state.
     public func loadFamilyPermissions() async {
         guard let client = signedClient else { return }
+        // Coalesce concurrent callers (Settings view + embedded
+        // card): one fetch trio in flight at a time.
+        guard !isLoadingFamilyPermissions else { return }
         let generation = familyGeneration
         isLoadingFamilyPermissions = true
         defer { isLoadingFamilyPermissions = false }
+        // Atomic: fetch all three into locals and publish them
+        // together only when every fetch succeeded, so the pickers
+        // never pair roles from one time with visibility from
+        // another. On any failure the previous trio stays, flagged
+        // stale by `familyPermissionsError` (views disable actions
+        // while it is set).
         var firstError: String?
-        do {
-            let fetched = try await client.getFamilyRoles()
-            guard isCurrentFamily(generation: generation, client: client) else { return }
-            familyRoles = fetched
-        } catch {
-            guard isCurrentFamily(generation: generation, client: client) else { return }
+        var fetchedRoles: [FamilyMemberRole]?
+        var fetchedVisibility: [FamilyVisibilitySetting]?
+        var fetchedMonitoring: FamilyMonitoring?
+        do { fetchedRoles = try await client.getFamilyRoles() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
-        do {
-            let fetched = try await client.getFamilyVisibility()
-            guard isCurrentFamily(generation: generation, client: client) else { return }
-            familyVisibility = fetched
-        } catch {
-            guard isCurrentFamily(generation: generation, client: client) else { return }
+        do { fetchedVisibility = try await client.getFamilyVisibility() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
-        do {
-            let fetched = try await client.getFamilyMonitoring()
-            guard isCurrentFamily(generation: generation, client: client) else { return }
-            familyMonitoring = fetched
-        } catch {
-            guard isCurrentFamily(generation: generation, client: client) else { return }
+        do { fetchedMonitoring = try await client.getFamilyMonitoring() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
         }
         guard isCurrentFamily(generation: generation, client: client) else { return }
-        familyPermissionsError = firstError
+        if let firstError {
+            familyPermissionsError = firstError
+            return
+        }
+        if let fetchedRoles, let fetchedVisibility, let fetchedMonitoring {
+            familyRoles = fetchedRoles
+            familyVisibility = fetchedVisibility
+            familyMonitoring = fetchedMonitoring
+        }
+        familyPermissionsError = nil
     }
 
     /// Sets a member's role, then re-fetches so the screen shows
