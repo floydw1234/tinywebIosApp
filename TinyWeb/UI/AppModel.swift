@@ -2857,6 +2857,12 @@ public final class AppModel: ObservableObject {
     /// Knock to call: from a person's room or your chat with them.
     public func startCall(partnerHex: String, media: CallMedia) async {
         guard callPhase == .idle else { return }
+        // The lobby owns the shared audio session while joined
+        // (H19); a call must not stomp that claim.
+        guard !isInGameRoomLobby else {
+            errorMessage = "Leave the game-room lobby before making a call."
+            return
+        }
         guard let client = signedClient else { return }
         _ = client
         if media == .video {
@@ -4218,6 +4224,10 @@ public final class AppModel: ObservableObject {
     /// for others to join. Never rings anyone.
     public func startGroupCall(group: NodeGroup, media: CallMedia) async {
         guard callPhase == .idle, groupCallMesh == nil else { return }
+        guard !isInGameRoomLobby else {
+            errorMessage = "Leave the game-room lobby before making a call."
+            return
+        }
         guard liveGroupCall(for: group.group_id) == nil else {
             errorMessage = "A group call is already going on here — join it instead."
             return
@@ -4256,6 +4266,10 @@ public final class AppModel: ObservableObject {
     /// then connects a pair to everyone currently in the call.
     public func joinGroupCall(group: NodeGroup) async {
         guard callPhase == .idle, groupCallMesh == nil else { return }
+        guard !isInGameRoomLobby else {
+            errorMessage = "Leave the game-room lobby before making a call."
+            return
+        }
         guard let me = myPubkeyHex, let roster = liveGroupCall(for: group.group_id) else { return }
         guard roster.canJoin(memberHex: me) else {
             errorMessage = roster.isFull

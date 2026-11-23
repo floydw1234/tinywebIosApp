@@ -263,6 +263,11 @@ public final class CallEngine: NSObject {
         init(_ engine: CallEngine) { self.engine = engine }
     }
 
+    /// True while any call engine (1:1 or group pair) is live.
+    /// The voice lobby checks this before claiming the shared
+    /// audio session, so lobby and call can never own it at once.
+    public static var hasLiveAudioEngines: Bool { !audioOwnership.isEmpty }
+
     /// The call's current audio-owning engine, if any.
     private static var audioOwnerEngine: CallEngine? {
         guard let ownerId = audioOwnership.ownerId else { return nil }
@@ -380,6 +385,9 @@ public final class CallEngine: NSObject {
     /// CallKit, so didActivate always arrives; the app itself
     /// never activates the session.
     private func configureAudioSession(video: Bool) {
+        if LobbyAudioEngine.sessionClaimed {
+            Self.log.error("Audio session is claimed by the voice lobby; a call must not configure it until the lobby leaves")
+        }
         let config = CallAudioSessionConfig.forCall(video: video)
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.useManualAudio = true

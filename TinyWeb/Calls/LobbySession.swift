@@ -43,8 +43,19 @@ public final class LobbySession {
         }
         myDeviceHex = identity.devicePubkeyHex
         myMemberHex = identity.memberPubkeyHex
-        let envelope = try LobbyRecords.buildPresenceEnvelope(action: "join", identity: identity)
-        try await client.submitContent(envelope)
+        // Claim the shared audio session once for this join,
+        // before any peer engine exists; refused while a call
+        // owns it, so lobby and call never fight over it.
+        guard LobbyAudioEngine.claimSession() else {
+            throw LobbySessionError.audioBusy
+        }
+        do {
+            let envelope = try LobbyRecords.buildPresenceEnvelope(action: "join", identity: identity)
+            try await client.submitContent(envelope)
+        } catch {
+            LobbyAudioEngine.releaseSession()
+            throw error
+        }
         isJoined = true
         isMuted = false
         startHeartbeatLoop()
@@ -57,6 +68,8 @@ public final class LobbySession {
         heartbeatTask?.cancel()
         heartbeatTask = nil
         tearDownEngines()
+        // The one audio teardown for the whole lobby (H19).
+        LobbyAudioEngine.releaseSession()
         if let client = clientProvider(),
            let identity = identityProvider(),
            let envelope = try? LobbyRecords.buildPresenceEnvelope(action: "leave", identity: identity) {
@@ -230,4 +243,6 @@ public final class LobbySession {
 public enum LobbySessionError: Error {
     case notReady
     case lobbyFull
+    /// A call owns the shared audio session; the lobby cannot join.
+    case audioBusy
 }
