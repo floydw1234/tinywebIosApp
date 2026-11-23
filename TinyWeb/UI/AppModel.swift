@@ -2761,7 +2761,15 @@ public final class AppModel: ObservableObject {
             try await client.submitCallSignal(bytes)
         } catch {
             Self.callsLog.error("Call signal \(kind, privacy: .public) failed to send: \(error.localizedDescription, privacy: .public)")
-            surface(error)
+            // Only terminal signaling failures reach the user:
+            // a failed invite/accept means the call does not
+            // happen, while candidate/restart trickle failures
+            // (dozens per call) must not banner over a healthy
+            // call, and end/decline failures tear down locally
+            // anyway — the call is already ending.
+            if kind == "invite" || kind == "accept" {
+                surface(error)
+            }
         }
     }
 
