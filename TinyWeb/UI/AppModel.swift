@@ -1533,7 +1533,11 @@ public final class AppModel: ObservableObject {
     /// One presence approval attempt: fetch a fresh challenge
     /// from the box, run the GATT exchange with the joining
     /// phone, and approve with the proof attached.
-    private func presenceApproveAttempt(_ nearby: NearbyJoiner) async throws {
+    private func presenceApproveAttempt(
+        _ nearby: NearbyJoiner,
+        role: FamilyRole,
+        fledglingSponsorMemberPubkey: String?
+    ) async throws {
         Self.presenceLog.info("Presence exchange step: fetching challenge")
         let challenge = try await enrollmentManager.presenceChallenge(for: nearby.pending)
         Self.presenceLog.info("Presence exchange step: got challenge, running GATT exchange")
@@ -1556,7 +1560,9 @@ public final class AppModel: ObservableObject {
         _ = try await enrollmentManager.approvePendingJoin(
             nearby.pending,
             presenceNonceHex: challenge.nonce,
-            presenceSignatureHex: exchange.signature.twHex
+            presenceSignatureHex: exchange.signature.twHex,
+            role: role == .user ? nil : role,
+            fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
         )
         Self.presenceLog.info("Presence exchange step: approved")
     }
@@ -1590,9 +1596,24 @@ public final class AppModel: ObservableObject {
     /// gets one fresh retry; after that the failure is said in
     /// plain words on that joiner's row, their entry stays, and
     /// the button is available to retry.
-    public func approveNearbyJoin(_ nearby: NearbyJoiner) async {
+    public func approveNearbyJoin(
+        _ nearby: NearbyJoiner,
+        role: FamilyRole = .user,
+        fledglingSponsorMemberPubkey: String? = nil
+    ) async {
         guard !isPresenceApproving else {
             Self.presenceLog.info("Presence approve blocked: another approval is running")
+            return
+        }
+        if role == .fledgling,
+           fledglingSponsorMemberPubkey == nil || fledglingSponsorMemberPubkey?.isEmpty == true {
+            joinApprovalErrors[nearby.pending.approvalKey] =
+                "A fledgling needs a sponsor: pick a sponsor first."
+            return
+        }
+        if role == .superUser, !isFamilyFounder {
+            joinApprovalErrors[nearby.pending.approvalKey] =
+                "Only the founder can add a super user."
             return
         }
         Self.presenceLog.info(
@@ -1605,7 +1626,8 @@ public final class AppModel: ObservableObject {
             approvingJoinerCode = nil
         }
         do {
-            try await presenceApproveAttempt(nearby)
+            try await presenceApproveAttempt(
+                nearby, role: role, fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey)
         } catch {
             guard isStaleChallengeError(error) else {
                 Self.presenceLog.error(
@@ -1615,7 +1637,8 @@ public final class AppModel: ObservableObject {
             }
             Self.presenceLog.info("Presence approve retrying with a fresh challenge")
             do {
-                try await presenceApproveAttempt(nearby)
+                try await presenceApproveAttempt(
+                    nearby, role: role, fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey)
             } catch {
                 Self.presenceLog.error(
                     "Presence approve failed after retry name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
