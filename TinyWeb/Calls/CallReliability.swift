@@ -69,6 +69,11 @@ public struct TurnCredentialsResponse: Codable, Equatable {
 /// call proceeds with local-network ICE only and is never blocked.
 public final class TurnCredentialsResolver: @unchecked Sendable {
     public static let cacheTTL: TimeInterval = 3600
+    /// How long an empty result is cached. Empty usually means
+    /// "no relay configured yet"; caching that for the full hour
+    /// would run host-only ICE long after the relay appears, so
+    /// empty results get only this brief negative cache.
+    public static let emptyCacheTTL: TimeInterval = 60
 
     private var cachedServers: [IceServerConfig]?
     private var cachedAt: Date?
@@ -79,16 +84,20 @@ public final class TurnCredentialsResolver: @unchecked Sendable {
         self.nowProvider = now
     }
 
+    private func ttl(for servers: [IceServerConfig]) -> TimeInterval {
+        servers.isEmpty ? Self.emptyCacheTTL : Self.cacheTTL
+    }
+
     public var hasFreshCache: Bool {
         lock.lock(); defer { lock.unlock() }
-        guard let cachedAt else { return false }
-        return nowProvider().timeIntervalSince(cachedAt) < Self.cacheTTL
+        guard let cachedServers, let cachedAt else { return false }
+        return nowProvider().timeIntervalSince(cachedAt) < ttl(for: cachedServers)
     }
 
     public func cachedServersIfFresh() -> [IceServerConfig]? {
         lock.lock(); defer { lock.unlock() }
         guard let cachedServers, let cachedAt,
-              nowProvider().timeIntervalSince(cachedAt) < Self.cacheTTL else { return nil }
+              nowProvider().timeIntervalSince(cachedAt) < ttl(for: cachedServers) else { return nil }
         return cachedServers
     }
 

@@ -1015,6 +1015,19 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(fetchCount, 2, "an expired cache must refetch")
     }
 
+    func testRelayResolverCachesEmptyOnlyBriefly() async {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let resolver = TurnCredentialsResolver(now: { now })
+        var fetchCount = 0
+        let first = await resolver.resolve { fetchCount += 1; return [] }
+        XCTAssertEqual(first, [])
+        now = now.addingTimeInterval(TurnCredentialsResolver.emptyCacheTTL + 1)
+        let relay = [IceServerConfig(urls: ["turn:relay.test:3478"], username: "u", credential: "c")]
+        let second = await resolver.resolve { fetchCount += 1; return relay }
+        XCTAssertEqual(second, relay, "an empty result must not be cached for the full hour")
+        XCTAssertEqual(fetchCount, 2)
+    }
+
     func testRelayResolverEmptyIceListOnFailureAnd503() async throws {
         struct FetchFailed: Error {}
         let resolver = TurnCredentialsResolver(now: { Date(timeIntervalSince1970: 1_700_000_000) })
