@@ -2616,8 +2616,10 @@ public final class AppModel: ObservableObject {
     /// Refreshes parent detection and the device cache used for TV remote pass.
     public func loadHouseholdMembers() async {
         guard let client = signedClient else { return }
+        let generation = familyGeneration
         do {
             let members = try await client.getHouseholdDevices()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
             householdMembers = members
             householdDeviceCache = [:]
             for member in members {
@@ -2625,9 +2627,11 @@ public final class AppModel: ObservableObject {
                     .filter { $0.status == "active" }.map(\.device_pubkey)
             }
         } catch {
-            // Parent gating falls back to "not a parent" until the next refresh.
-            householdMembers = []
-            householdDeviceCache = [:]
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            // Keep the last good members and device cache: clearing
+            // them on a transient failure flips parent gating and
+            // breaks call diagnosis. Surface the failure instead.
+            warningMessage = "Could not load household members. \(FriendlyError.message(for: error))"
         }
     }
 
