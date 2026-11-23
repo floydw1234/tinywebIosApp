@@ -1440,11 +1440,8 @@ public final class AppModel: ObservableObject {
     /// from the box, run the GATT exchange with the joining
     /// phone, and approve with the proof attached.
     private func presenceApproveAttempt(_ nearby: NearbyJoiner) async throws {
-        Self.presenceLog.info(
-            "Presence exchange step: fetching challenge for name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
+        Self.presenceLog.info("Presence exchange step: fetching challenge")
         let challenge = try await enrollmentManager.presenceChallenge(for: nearby.pending)
-        Self.presenceLog.info(
-            "Presence DEBUG challenge fetched name=\(nearby.pending.displayName, privacy: .public) code_hash=\(nearby.pending.codeHash ?? "none", privacy: .public) nonce=\(challenge.nonce, privacy: .public)")
         Self.presenceLog.info("Presence exchange step: got challenge, running GATT exchange")
         let nonce = try TinyWebHex.decode(challenge.nonce)
         guard nonce.count == Presence.nonceSize else {
@@ -1457,24 +1454,17 @@ public final class AppModel: ObservableObject {
             throw TinyWebClientError.decoding(
                 "This phone could not start the in-person check. Try again.")
         }
-        Self.presenceLog.info(
-            "Presence DEBUG challenge write value=\(challengeValue.twHex, privacy: .public)")
         let exchange = try await presenceScanner.runPresenceExchange(
             peripheralId: nearby.peripheralId, challengeValue: challengeValue,
             expectedToken: Presence.expectedToken(for: nearby.pending))
         Self.presenceLog.info(
-            "Presence DEBUG signature received=\(exchange.signature.twHex, privacy: .public)")
-        Self.presenceLog.info(
-            "Presence exchange step: GATT exchange done name=\(exchange.joinerName ?? nearby.pending.displayName, privacy: .public), approving with proof")
-        Self.presenceLog.info(
-            "Presence DEBUG approving presence_nonce=\(challenge.nonce, privacy: .public) presence_signature=\(exchange.signature.twHex, privacy: .public)")
+            "Presence exchange step: GATT exchange done, approving with proof")
         _ = try await enrollmentManager.approvePendingJoin(
             nearby.pending,
             presenceNonceHex: challenge.nonce,
             presenceSignatureHex: exchange.signature.twHex
         )
-        Self.presenceLog.info(
-            "Presence exchange step: approved name=\(nearby.pending.displayName, privacy: .public)")
+        Self.presenceLog.info("Presence exchange step: approved")
     }
 
     private func isStaleChallengeError(_ error: Error) -> Bool {
