@@ -222,7 +222,7 @@ public enum Locations {
             sharingOff: sharingOff
         )
         record.signature = try SodiumKit.signDetached(
-            message: Digests.locationDigest(location: record),
+            message: try Digests.locationDigest(location: record),
             secretKey: identity.device.secretKey
         )
         let payload = record.encoded()

@@ -16,7 +16,7 @@ final class GamesTests: XCTestCase {
 
     // MARK: - Digest KATs
 
-    func testGameRecordDigestKATSetout() {
+    func testGameRecordDigestKATSetout() throws {
         let record = GameRecord(
             gameId: Data((0..<16).map { UInt8($0) }),
             seq: 0, kind: "setout", gameKind: "checkers",
@@ -26,12 +26,12 @@ final class GamesTests: XCTestCase {
             payload: Data(), createdAt: 1_700_000_000
         )
         XCTAssertEqual(
-            Digests.gameRecordDigest(record: record).twHex,
+            try Digests.gameRecordDigest(record: record).twHex,
             "9c0548391fa367875aea68959d26718de431224abfb85823297ffa81d2260e1e"
         )
     }
 
-    func testGameRecordDigestKATMove() {
+    func testGameRecordDigestKATMove() throws {
         let record = GameRecord(
             gameId: Data((0..<16).map { UInt8($0) }),
             seq: 3, kind: "move", gameKind: "",
@@ -40,12 +40,12 @@ final class GamesTests: XCTestCase {
             players: [], payload: Data([11, 15]), createdAt: 1_700_000_060
         )
         XCTAssertEqual(
-            Digests.gameRecordDigest(record: record).twHex,
+            try Digests.gameRecordDigest(record: record).twHex,
             "cdafa3cb46b158fc3b841ff0ca89030612cee8fedf777cc009116160410943ac"
         )
     }
 
-    func testGameChatDigestKAT() {
+    func testGameChatDigestKAT() throws {
         let chat = GameChat(
             gameId: Data((0..<16).map { UInt8($0) }),
             chatId: Data((16..<32).map { UInt8($0) }),
@@ -54,7 +54,7 @@ final class GamesTests: XCTestCase {
             createdAt: 1_700_000_000, text: "good game"
         )
         XCTAssertEqual(
-            Digests.gameChatDigest(chat: chat).twHex,
+            try Digests.gameChatDigest(chat: chat).twHex,
             "f8e5806040de11f45b533cfa1b43822ff7242ba83a9c1d3ec25ab4c4f9a71625"
         )
     }

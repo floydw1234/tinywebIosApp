@@ -53,7 +53,7 @@ public enum FamilyRole: String, Codable, Equatable, CaseIterable {
 /// (`GET`/`PUT /family/visibility`).
 public enum FamilyVisibilityLevel: String, Codable, Equatable, CaseIterable {
     case none
-    case recipientsTimes = "recipients_times"
+    case recipientsTimes = "recipients_and_times"
     case full
 
     /// Plain words for the visibility picker and read-only card.
@@ -119,11 +119,17 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        member = try container.decodeIfPresent(String.self, forKey: .member_pubkey)
+        guard let resolved = try container.decodeIfPresent(String.self, forKey: .member_pubkey)
             ?? container.decodeIfPresent(String.self, forKey: .member)
             ?? container.decodeIfPresent(String.self, forKey: .pubkey)
-            ?? container.decodeIfPresent(String.self, forKey: .memberPubkey)
-            ?? ""
+            ?? container.decodeIfPresent(String.self, forKey: .memberPubkey) else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.member_pubkey,
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Family member row has no member pubkey"))
+        }
+        member = resolved
         name = try container.decodeIfPresent(String.self, forKey: .username)
             ?? container.decodeIfPresent(String.self, forKey: .display_name)
             ?? container.decodeIfPresent(String.self, forKey: .name)
@@ -139,29 +145,40 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
 }
 
 /// One member's visibility setting, from `GET /family/visibility`.
+/// `level` is the stored level; `effectiveLevel` is what the box
+/// actually applies (`none` whenever household monitoring is off),
+/// from the box's `effective_level` field.
 public struct FamilyVisibilitySetting: Codable, Equatable, Identifiable {
     public var member: String
     public var level: FamilyVisibilityLevel
+    public var effectiveLevel: FamilyVisibilityLevel
 
     public var id: String { member }
 
-    public init(member: String, level: FamilyVisibilityLevel) {
+    public init(member: String, level: FamilyVisibilityLevel, effectiveLevel: FamilyVisibilityLevel? = nil) {
         self.member = member
         self.level = level
+        self.effectiveLevel = effectiveLevel ?? level
     }
 
     private enum CodingKeys: String, CodingKey {
         case member, member_pubkey, pubkey, memberPubkey
-        case level, visibility
+        case level, visibility, effective_level
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        member = try container.decodeIfPresent(String.self, forKey: .member_pubkey)
+        guard let resolved = try container.decodeIfPresent(String.self, forKey: .member_pubkey)
             ?? container.decodeIfPresent(String.self, forKey: .member)
             ?? container.decodeIfPresent(String.self, forKey: .pubkey)
-            ?? container.decodeIfPresent(String.self, forKey: .memberPubkey)
-            ?? ""
+            ?? container.decodeIfPresent(String.self, forKey: .memberPubkey) else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.member_pubkey,
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Visibility setting has no member pubkey"))
+        }
+        member = resolved
         if let decoded = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .level) {
             level = decoded
         } else if let decoded = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .visibility) {
@@ -173,12 +190,14 @@ public struct FamilyVisibilitySetting: Codable, Equatable, Identifiable {
                     codingPath: decoder.codingPath,
                     debugDescription: "Visibility setting has no level"))
         }
+        effectiveLevel = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .effective_level) ?? level
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(member, forKey: .member_pubkey)
         try container.encode(level, forKey: .level)
+        try container.encode(effectiveLevel, forKey: .effective_level)
     }
 }
 
@@ -243,7 +262,10 @@ public struct FamilyRolesResponse: Decodable, Equatable {
         } else if let listed = try container.decodeIfPresent([FamilyMemberRole].self, forKey: .people) {
             members = listed
         } else {
-            members = []
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Family roles reply has no recognised list wrapper"))
         }
     }
 }
@@ -253,35 +275,65 @@ public struct FamilyRolesResponse: Decodable, Equatable {
 /// send as a one-entry list or a single object.
 public struct FamilyVisibilityResponse: Decodable, Equatable {
     public var settings: [FamilyVisibilitySetting]
+    /// The box's top-level `monitoring_enabled`, when sent.
+    public var monitoringEnabled: Bool?
 
-    public init(settings: [FamilyVisibilitySetting]) {
+    public init(settings: [FamilyVisibilitySetting], monitoringEnabled: Bool? = nil) {
         self.settings = settings
+        self.monitoringEnabled = monitoringEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
-        case settings, visibility, members, entries
+        case settings, visibility, members, entries, monitoring_enabled
+        case member, member_pubkey, pubkey, memberPubkey
+        case level, effective_level
     }
 
     public init(from decoder: Decoder) throws {
         if let bare = try? [FamilyVisibilitySetting](from: decoder) {
             settings = bare
-            return
-        }
-        if let single = try? FamilyVisibilitySetting(from: decoder) {
-            settings = [single]
+            monitoringEnabled = nil
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .settings) {
+        monitoringEnabled = try container.decodeIfPresent(Bool.self, forKey: .monitoring_enabled)
+        if let listed = try? container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .settings) ?? nil {
             settings = listed
-        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .visibility) {
+        } else if let listed = try? container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .visibility) ?? nil {
             settings = listed
-        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .members) {
+        } else if let listed = try? container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .members) ?? nil {
             settings = listed
-        } else if let listed = try container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .entries) {
+        } else if let listed = try? container.decodeIfPresent([FamilyVisibilitySetting].self, forKey: .entries) ?? nil {
             settings = listed
+        } else if container.contains(.member_pubkey) || container.contains(.member)
+            || container.contains(.pubkey) || container.contains(.memberPubkey) {
+            // Single-object form (the box's `?member=` reply):
+            // build the one setting from this same container.
+            guard let resolved = try container.decodeIfPresent(String.self, forKey: .member_pubkey)
+                ?? container.decodeIfPresent(String.self, forKey: .member)
+                ?? container.decodeIfPresent(String.self, forKey: .pubkey)
+                ?? container.decodeIfPresent(String.self, forKey: .memberPubkey) else {
+                throw DecodingError.keyNotFound(
+                    CodingKeys.member_pubkey,
+                    DecodingError.Context(
+                        codingPath: decoder.codingPath,
+                        debugDescription: "Visibility setting has no member pubkey"))
+            }
+            guard let stored = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .level)
+                ?? container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .visibility) else {
+                throw DecodingError.keyNotFound(
+                    CodingKeys.level,
+                    DecodingError.Context(
+                        codingPath: decoder.codingPath,
+                        debugDescription: "Visibility setting has no level"))
+            }
+            let effective = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .effective_level) ?? stored
+            settings = [FamilyVisibilitySetting(member: resolved, level: stored, effectiveLevel: effective)]
         } else {
-            settings = []
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Family visibility reply has no recognised list wrapper"))
         }
     }
 }
@@ -300,7 +352,16 @@ public enum FamilyPermissions {
         roles.first { $0.member.caseInsensitiveCompare(member) == .orderedSame }
     }
 
+    /// The level the box actually applies (its `effective_level`:
+    /// `none` while monitoring is off) — for read-only display.
     public static func visibilityLevel(
+        for member: String, in settings: [FamilyVisibilitySetting]
+    ) -> FamilyVisibilityLevel? {
+        settings.first { $0.member.caseInsensitiveCompare(member) == .orderedSame }?.effectiveLevel
+    }
+
+    /// The stored level (what a picker should show and change).
+    public static func storedVisibilityLevel(
         for member: String, in settings: [FamilyVisibilitySetting]
     ) -> FamilyVisibilityLevel? {
         settings.first { $0.member.caseInsensitiveCompare(member) == .orderedSame }?.level

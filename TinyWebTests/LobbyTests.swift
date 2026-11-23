@@ -52,8 +52,10 @@ final class LobbyTests: XCTestCase {
             identity: identity,
             transport: { request in
                 captured = request.url?.path
+                // Box shape: handle_lobby_presence returns
+                // {"room":…,"members":[{member_pubkey,device_pubkey,action,ts}],"count":…}.
                 let body = Data(
-                    #"{"occupants":[{"member_pubkey":"mm","device_pubkey":"dd","joined_at":1,"last_seen":2}],"count":1}"#.utf8
+                    #"{"room":"game-room","members":[{"member_pubkey":"mm","device_pubkey":"dd","action":"join","ts":1700000002}],"count":1}"#.utf8
                 )
                 let response = HTTPURLResponse(
                     url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
@@ -67,5 +69,13 @@ final class LobbyTests: XCTestCase {
         XCTAssertTrue(captured?.hasSuffix("/lobby/presence") == true)
         XCTAssertEqual(occupants.count, 1)
         XCTAssertEqual(occupants[0].member_pubkey, "mm")
+        XCTAssertEqual(occupants[0].action, "join")
+        XCTAssertEqual(occupants[0].last_seen, 1_700_000_002)
+    }
+
+    func testLobbyOccupantMapsBoxTsToLastSeen() throws {
+        let occupant = try JSONDecoder().decode(NodeLobbyOccupant.self, from: Data(#"{"member_pubkey":"mm","device_pubkey":"dd","action":"heartbeat","ts":42}"#.utf8))
+        XCTAssertEqual(occupant.last_seen, 42)
+        XCTAssertEqual(occupant.action, "heartbeat")
     }
 }

@@ -177,4 +177,33 @@ final class EnrollmentApprovalTests: XCTestCase {
         }
     }
 
+    // MARK: Role/sponsor on begin + approve (box parse paths)
+
+    func testEnrollBeginAndApproveCarryFledglingSponsor() async throws {
+        var beginFields: [String: Any] = [:]
+        var approveFields: [String: Any] = [:]
+        let client = stubClient { request in
+            let fields = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()))
+                as? [String: Any] ?? [:]
+            if request.url?.path.hasSuffix("/enroll/begin") == true {
+                beginFields = fields
+                return (200, Data(#"{"status":"pending","code":"c1","expires_at":1,"member_pubkey":"aa","device_pubkey":"bb"}"#.utf8))
+            }
+            approveFields = fields
+            return (200, Data(#"{"status":"approved","member_pubkey":"aa","device_pubkey":"bb","approver":"parent"}"#.utf8))
+        }
+        _ = try await client.enrollBegin(
+            memberPubkeyHex: "aa", devicePubkeyHex: "bb", displayName: "Kid",
+            deviceCertHex: "00", role: .fledgling, fledglingSponsorMemberPubkey: "cc")
+        XCTAssertEqual(beginFields["is_fledgling"] as? Bool, true)
+        XCTAssertEqual(beginFields["fledgling_sponsor_member_pubkey"] as? String, "cc")
+        _ = try await client.enrollApprove(
+            code: "c1", timestamp: 1, signatureHex: "00",
+            approverMemberPubkeyHex: "dd", approverDevicePubkeyHex: "ee",
+            presenceNonceHex: "00", presenceSignatureHex: "00",
+            role: .fledgling, fledglingSponsorMemberPubkey: "cc")
+        XCTAssertEqual(approveFields["role"] as? String, "fledgling")
+        XCTAssertEqual(approveFields["fledgling_sponsor_member_pubkey"] as? String, "cc")
+    }
+
 }

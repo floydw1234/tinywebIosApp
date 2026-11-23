@@ -12,6 +12,9 @@ public enum DigestError: Error, Equatable {
     case invalidCertHashLength
     case invalidNonceLength
     case invalidEnrollmentIdLength
+    case invalidBlobIdLength
+    case invalidGroupIdLength
+    case invalidIdLength(String)
 }
 
 public enum Digests {
@@ -32,6 +35,18 @@ public enum Digests {
     static func i64le(_ value: Int64) -> Data {
         var v = value.littleEndian
         return Data(bytes: &v, count: 8)
+    }
+
+    static func require32(_ data: Data, _ error: DigestError) throws {
+        guard data.count == 32 else { throw error }
+    }
+
+    static func require16(_ data: Data, _ field: String) throws {
+        guard data.count == 16 else { throw DigestError.invalidIdLength(field) }
+    }
+
+    static func requireEmptyOr16(_ data: Data, _ field: String) throws {
+        guard data.isEmpty || data.count == 16 else { throw DigestError.invalidIdLength(field) }
     }
 
     static func concat(_ parts: [Data]) -> Data {
@@ -93,6 +108,9 @@ public enum Digests {
             parts.append(recipient)
         }
         let groupId = header.groupId ?? Data()
+        // The box caps group_id at MAX_GROUP_ID_BYTES = 64
+        // (validation.rs) for message/client-request digests.
+        guard groupId.count <= 64 else { throw DigestError.invalidGroupIdLength }
         parts.append(u32le(UInt32(groupId.count)))
         if !groupId.isEmpty { parts.append(groupId) }
         parts.append(sha256(ciphertext))
@@ -232,7 +250,11 @@ public enum Digests {
     /// strings length-prefixed with u32le, i64le start/end, 1 byte
     /// all_day, created_by/actor_member/actor_device raw, u64le
     /// created_at/updated_at, 1 byte deleted. Signature excluded.
-    public static func calendarEventDigest(event: CalendarEvent) -> Data {
+    public static func calendarEventDigest(event: CalendarEvent) throws -> Data {
+        try require16(event.eventId, "event_id")
+        try require32(event.createdBy, .invalidMemberPubkeyLength)
+        try require32(event.actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(event.actorDevicePubkey, .invalidDevicePubkeyLength)
         var parts: [Data] = [Data("TWEVENT\0".utf8)]
         func lp(_ bytes: Data) {
             parts.append(u32le(UInt32(bytes.count)))
@@ -263,8 +285,8 @@ public enum Digests {
     /// actor_member_pubkey || actor_device_pubkey), where lp is a
     /// u32le length prefix + UTF-8 bytes. Signature excluded;
     /// signed with the actor DEVICE key.
-    public static func reactionDigest(reaction: MessageReaction) -> Data {
-        reactionDigest(
+    public static func reactionDigest(reaction: MessageReaction) throws -> Data {
+        try reactionDigest(
             targetId: reaction.targetId, context: reaction.context,
             emoji: reaction.emoji, removed: reaction.removed,
             updatedAt: reaction.updatedAt,
@@ -281,7 +303,9 @@ public enum Digests {
         updatedAt: UInt64,
         actorMemberPubkey: Data,
         actorDevicePubkey: Data
-    ) -> Data {
+    ) throws -> Data {
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
         var parts: [Data] = [Data("TWREACT\0".utf8)]
         func lp(_ string: String) {
             let bytes = Data(string.utf8)
@@ -307,7 +331,11 @@ public enum Digests {
     /// lp(voice_format utf8)), where lp is a u32le length
     /// prefix + bytes. Signature excluded; signed with the
     /// caller DEVICE key.
-    public static func missedNoteDigest(note: MissedCallNote) -> Data {
+    public static func missedNoteDigest(note: MissedCallNote) throws -> Data {
+        try require16(note.callId, "call_id")
+        try require32(note.callerMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(note.callerDevicePubkey, .invalidDevicePubkeyLength)
+        try require32(note.calleeMemberPubkey, .invalidMemberPubkeyLength)
         var parts: [Data] = [Data("TWMISS\0".utf8)]
         func lp(_ bytes: Data) {
             parts.append(u32le(UInt32(bytes.count)))
@@ -331,8 +359,8 @@ public enum Digests {
     /// actor_member_pubkey || actor_device_pubkey),
     /// where lp is a u32le length prefix + bytes. Signature
     /// excluded; signed with the actor DEVICE key.
-    public static func announcementDigest(record: HouseAnnouncementRecord) -> Data {
-        announcementDigest(
+    public static func announcementDigest(record: HouseAnnouncementRecord) throws -> Data {
+        try announcementDigest(
             announcementId: record.announcementId,
             text: record.text,
             createdAt: record.createdAt,
@@ -347,7 +375,10 @@ public enum Digests {
         createdAt: UInt64,
         actorMemberPubkey: Data,
         actorDevicePubkey: Data
-    ) -> Data {
+    ) throws -> Data {
+        try require16(announcementId, "announcement_id")
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
         var parts: [Data] = [Data("TWANN\0".utf8)]
         func lp(_ bytes: Data) {
             parts.append(u32le(UInt32(bytes.count)))
@@ -361,6 +392,60 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWBLOB (blob announcements, content type 165)
+
+    /// SHA256("TWBLOB\0" || blob_id raw || u64le(size) ||
+    /// lp(kind) || lp(filename) || sender_member || sender_device ||
+    /// u64le(created_at) || u64le(updated_at) || deleted(1 byte) ||
+    /// lp(group_id) || lp(session_id) || u32le(wrap count) ||
+    /// per wrap (recipient_member || recipient_device ||
+    /// ephemeral || key_nonce || lp(wrapped_key)) ||
+    /// actor_member || actor_device || library(1 byte)),
+    /// where lp is a u32le length prefix + bytes. Signature
+    /// excluded; signed with the actor DEVICE key. Byte-identical
+    /// to `blob_digest` in blobs.rs.
+    public static func blobDigest(record: BlobAnnouncementRecord) throws -> Data {
+        guard record.blobId.count == 32 else { throw DigestError.invalidBlobIdLength }
+        guard record.senderMemberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard record.senderDevicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        guard record.actorMemberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard record.actorDevicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        guard record.groupId.isEmpty || record.groupId.count == 16 else { throw DigestError.invalidIdLength("group_id") }
+        guard record.sessionId.isEmpty || record.sessionId.count == 16 else { throw DigestError.invalidIdLength("session_id") }
+        var parts: [Data] = [Data("TWBLOB\0".utf8)]
+        func lp(_ bytes: Data) {
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        parts.append(record.blobId)
+        parts.append(u64le(record.size))
+        lp(Data(record.kind.utf8))
+        lp(Data(record.filename.utf8))
+        parts.append(record.senderMemberPubkey)
+        parts.append(record.senderDevicePubkey)
+        parts.append(u64le(record.createdAt))
+        parts.append(u64le(record.updatedAt))
+        parts.append(Data([record.deleted ? 1 : 0]))
+        lp(record.groupId)
+        lp(record.sessionId)
+        parts.append(u32le(UInt32(record.keyWraps.count)))
+        for wrap in record.keyWraps {
+            guard wrap.recipientMemberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+            guard wrap.recipientDevicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+            guard wrap.ephemeralPubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+            guard wrap.keyNonce.count == 24 else { throw DigestError.invalidNonceLength }
+            parts.append(wrap.recipientMemberPubkey)
+            parts.append(wrap.recipientDevicePubkey)
+            parts.append(wrap.ephemeralPubkey)
+            parts.append(wrap.keyNonce)
+            lp(wrap.wrappedKey)
+        }
+        parts.append(record.actorMemberPubkey)
+        parts.append(record.actorDevicePubkey)
+        parts.append(Data([record.library ? 1 : 0]))
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWGCALL (group-call notes, content type 173)
 
     /// SHA256("TWGCALL\0" || group_id || group_call_id ||
@@ -370,7 +455,11 @@ public enum Digests {
     /// where lp is a u32le length prefix + bytes. The count
     /// is a u32 in the digest (it is a u64 in the record).
     /// Signature excluded; signed with the actor DEVICE key.
-    public static func groupCallDigest(note: GroupCallNoteRecord) -> Data {
+    public static func groupCallDigest(note: GroupCallNoteRecord) throws -> Data {
+        try require16(note.groupId, "group_id")
+        try require16(note.groupCallId, "group_call_id")
+        try require32(note.actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(note.actorDevicePubkey, .invalidDevicePubkeyLength)
         var parts: [Data] = [Data("TWGCALL\0".utf8)]
         func lp(_ bytes: Data) {
             parts.append(u32le(UInt32(bytes.count)))
@@ -396,7 +485,11 @@ public enum Digests {
     /// lp(payload) || u64le(created_at)), where lp is a u32le
     /// length prefix + bytes. Signature excluded; signed with
     /// the actor DEVICE key.
-    public static func gameRecordDigest(record: GameRecord) -> Data {
+    public static func gameRecordDigest(record: GameRecord) throws -> Data {
+        try require16(record.gameId, "game_id")
+        try require32(record.actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(record.actorDevicePubkey, .invalidDevicePubkeyLength)
+        for player in record.players { try require32(player, .invalidMemberPubkeyLength) }
         var parts: [Data] = [Data("TWGAME\0".utf8)]
         func lp(_ bytes: Data) {
             parts.append(u32le(UInt32(bytes.count)))
@@ -422,7 +515,11 @@ public enum Digests {
     /// actor_device_pubkey || u64le(created_at) || lp(text
     /// utf8)). Signature excluded; signed with the actor
     /// DEVICE key.
-    public static func gameChatDigest(chat: GameChat) -> Data {
+    public static func gameChatDigest(chat: GameChat) throws -> Data {
+        try require16(chat.gameId, "game_id")
+        try require16(chat.chatId, "chat_id")
+        try require32(chat.actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(chat.actorDevicePubkey, .invalidDevicePubkeyLength)
         var parts: [Data] = [Data("TWGCHAT\0".utf8)]
         parts.append(chat.gameId)
         parts.append(chat.chatId)
@@ -447,8 +544,8 @@ public enum Digests {
     /// || actor_device_pubkey || sharing_off(1 byte)). No length
     /// prefixes anywhere. Signature excluded; signed with the
     /// actor DEVICE key.
-    public static func locationDigest(location: MemberLocation) -> Data {
-        locationDigest(
+    public static func locationDigest(location: MemberLocation) throws -> Data {
+        try locationDigest(
             latitude: location.latitude, longitude: location.longitude,
             accuracy: location.accuracy, updatedAt: location.updatedAt,
             actorMemberPubkey: location.actorMemberPubkey,
@@ -465,8 +562,10 @@ public enum Digests {
         actorMemberPubkey: Data,
         actorDevicePubkey: Data,
         sharingOff: Bool
-    ) -> Data {
-        sha256(concat([
+    ) throws -> Data {
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
+        return sha256(concat([
             Data("TWLOC\0".utf8),
             f64le(latitude),
             f64le(longitude),
@@ -485,8 +584,8 @@ public enum Digests {
     /// actor_member_pubkey || actor_device_pubkey). No length
     /// prefixes anywhere. Signature excluded; signed with the
     /// actor DEVICE key.
-    public static func watchProgressDigest(progress: WatchProgress) -> Data {
-        watchProgressDigest(
+    public static func watchProgressDigest(progress: WatchProgress) throws -> Data {
+        try watchProgressDigest(
             itemId: progress.itemId,
             positionSeconds: progress.positionSeconds,
             watched: progress.watched,
@@ -503,8 +602,11 @@ public enum Digests {
         updatedAt: UInt64,
         actorMemberPubkey: Data,
         actorDevicePubkey: Data
-    ) -> Data {
-        sha256(concat([
+    ) throws -> Data {
+        try require16(itemId, "item_id")
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
+        return sha256(concat([
             Data("TWPROG\0".utf8),
             itemId,
             u64le(positionSeconds),
@@ -522,8 +624,8 @@ public enum Digests {
     /// to_device raw || media_fingerprint lp || payload lp ||
     /// created_at u64LE), lp = u32LE length + bytes. Signature
     /// excluded; signed with the FROM device key.
-    public static func callSignalDigest(signal: CallSignal) -> Data {
-        callSignalDigest(
+    public static func callSignalDigest(signal: CallSignal) throws -> Data {
+        try callSignalDigest(
             callId: signal.callId, kind: signal.kind,
             fromMemberPubkey: signal.fromMemberPubkey,
             fromDevicePubkey: signal.fromDevicePubkey,
@@ -544,7 +646,12 @@ public enum Digests {
         mediaFingerprint: String,
         payload: String,
         createdAt: UInt64
-    ) -> Data {
+    ) throws -> Data {
+        try require16(callId, "call_id")
+        try require32(fromMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(fromDevicePubkey, .invalidDevicePubkeyLength)
+        try require32(toMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(toDevicePubkey, .invalidDevicePubkeyLength)
         var parts: [Data] = [Data("TWCALL\0".utf8)]
         func lp(_ bytes: Data) {
             parts.append(u32le(UInt32(bytes.count)))
@@ -568,8 +675,8 @@ public enum Digests {
     /// position_seconds u64LE || stamped_at u64LE ||
     /// remote_member raw || remote_device raw || session_id raw ||
     /// updated_at u64LE || actor_member raw || actor_device raw).
-    public static func tvStateDigest(state: TvState) -> Data {
-        tvStateDigest(
+    public static func tvStateDigest(state: TvState) throws -> Data {
+        try tvStateDigest(
             itemId: state.itemId, status: state.status,
             positionSeconds: state.positionSeconds, stampedAt: state.stampedAt,
             remoteMemberPubkey: state.remoteMemberPubkey, remoteDevicePubkey: state.remoteDevicePubkey,
@@ -582,7 +689,11 @@ public enum Digests {
         itemId: Data, status: String, positionSeconds: UInt64, stampedAt: UInt64,
         remoteMemberPubkey: Data, remoteDevicePubkey: Data, sessionId: Data,
         updatedAt: UInt64, actorMemberPubkey: Data, actorDevicePubkey: Data
-    ) -> Data {
+    ) throws -> Data {
+        try requireEmptyOr16(itemId, "item_id")
+        try requireEmptyOr16(sessionId, "session_id")
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
         var parts: [Data] = [Data("TWTV\0".utf8)]
         func lp(_ bytes: Data) {
             parts.append(u32le(UInt32(bytes.count)))
@@ -603,8 +714,8 @@ public enum Digests {
 
     /// SHA256("TWSEAT\0" || session raw || seated 1 byte ||
     /// updated_at u64LE || member raw || device raw).
-    public static func couchSeatDigest(seat: CouchSeat) -> Data {
-        couchSeatDigest(
+    public static func couchSeatDigest(seat: CouchSeat) throws -> Data {
+        try couchSeatDigest(
             sessionId: seat.sessionId, seated: seat.seated, updatedAt: seat.updatedAt,
             actorMemberPubkey: seat.actorMemberPubkey, actorDevicePubkey: seat.actorDevicePubkey
         )
@@ -613,8 +724,11 @@ public enum Digests {
     public static func couchSeatDigest(
         sessionId: Data, seated: Bool, updatedAt: UInt64,
         actorMemberPubkey: Data, actorDevicePubkey: Data
-    ) -> Data {
-        sha256(concat([
+    ) throws -> Data {
+        try require16(sessionId, "session_id")
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
+        return sha256(concat([
             Data("TWSEAT\0".utf8),
             sessionId,
             Data([seated ? 1 : 0]),
@@ -626,8 +740,8 @@ public enum Digests {
 
     /// SHA256("TWCHAT\0" || session raw || message_id raw ||
     /// kind lp || text lp || created_at u64LE || member raw || device raw).
-    public static func couchChatDigest(chat: CouchChat) -> Data {
-        couchChatDigest(
+    public static func couchChatDigest(chat: CouchChat) throws -> Data {
+        try couchChatDigest(
             sessionId: chat.sessionId, messageId: chat.messageId, kind: chat.kind,
             text: chat.text, createdAt: chat.createdAt,
             actorMemberPubkey: chat.actorMemberPubkey, actorDevicePubkey: chat.actorDevicePubkey
@@ -637,7 +751,11 @@ public enum Digests {
     public static func couchChatDigest(
         sessionId: Data, messageId: Data, kind: String, text: String, createdAt: UInt64,
         actorMemberPubkey: Data, actorDevicePubkey: Data
-    ) -> Data {
+    ) throws -> Data {
+        try require16(sessionId, "session_id")
+        try require16(messageId, "message_id")
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
         var parts: [Data] = [Data("TWCHAT\0".utf8)]
         func lp(_ bytes: Data) {
             parts.append(u32le(UInt32(bytes.count)))
@@ -668,8 +786,15 @@ public enum Digests {
         recipientDevicePubkey: Data,
         createdAt: UInt64,
         wrappedKeyHash: Data
-    ) -> Data {
-        sha256(concat([
+    ) throws -> Data {
+        try require16(groupId, "group_id")
+        try require16(sessionId, "session_id")
+        try require32(senderMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(senderDevicePubkey, .invalidDevicePubkeyLength)
+        try require32(recipientMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(recipientDevicePubkey, .invalidDevicePubkeyLength)
+        try require32(wrappedKeyHash, .invalidCertHashLength)
+        return sha256(concat([
             Data("TWGROUPSHARE\0".utf8),
             groupId,
             sessionId,
@@ -683,8 +808,8 @@ public enum Digests {
     }
 
     /// Convenience over a GroupKeyShare value (signature excluded).
-    public static func groupShareDigest(share: GroupKeyShare) -> Data {
-        groupShareDigest(
+    public static func groupShareDigest(share: GroupKeyShare) throws -> Data {
+        try groupShareDigest(
             groupId: share.groupId,
             sessionId: share.sessionId,
             senderMemberPubkey: share.senderMemberPubkey,

@@ -22,16 +22,16 @@ final class MissedNoteTests: XCTestCase {
         )
     }
 
-    func testMissedNoteDigestKATWithVoice() {
+    func testMissedNoteDigestKATWithVoice() throws {
         XCTAssertEqual(
-            Digests.missedNoteDigest(note: katNote(hasVoice: true)).twHex,
+            try Digests.missedNoteDigest(note: katNote(hasVoice: true)).twHex,
             "8b87805289fd50531c822833da36563f31d2c2623cc6473081b9dc9e63719c2a"
         )
     }
 
-    func testMissedNoteDigestKATPlain() {
+    func testMissedNoteDigestKATPlain() throws {
         XCTAssertEqual(
-            Digests.missedNoteDigest(note: katNote(hasVoice: false)).twHex,
+            try Digests.missedNoteDigest(note: katNote(hasVoice: false)).twHex,
             "4d878590a713a058960056752fc6cf87a227170bfdfa108ca89ac9c9dc844f07"
         )
     }

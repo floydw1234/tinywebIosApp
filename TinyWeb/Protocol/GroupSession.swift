@@ -183,7 +183,7 @@ public final class GroupSessionManager {
             signature: Data()
         )
         share.signature = try SodiumKit.signDetached(
-            message: Digests.groupShareDigest(share: share),
+            message: try Digests.groupShareDigest(share: share),
             secretKey: identity.device.secretKey
         )
         let shareBytes = share.encoded()
@@ -249,7 +249,9 @@ public final class GroupSessionManager {
         ), SodiumKit.verifyDetached(
             signature: envelope.signature, message: envelopeDigest, publicKey: share.senderDevicePubkey
         ) else { return "envelope signature does not verify" }
-        let digest = Digests.groupShareDigest(share: share)
+        guard let digest = try? Digests.groupShareDigest(share: share) else {
+            return "share digest cannot be computed"
+        }
         if !SodiumKit.verifyDetached(
             signature: share.signature, message: digest, publicKey: share.senderDevicePubkey
         ) {

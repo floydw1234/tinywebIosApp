@@ -99,7 +99,7 @@ final class ChatIMessageTests: XCTestCase {
         XCTAssertEqual(try MessageReaction(decoding: removed.encoded()), removed)
     }
 
-    func testReactionDigestHandComputed() {
+    func testReactionDigestHandComputed() throws {
         let member = twFill(0x31, 32)
         let device = twFill(0x32, 32)
         var input = Data("TWREACT\0".utf8)
@@ -115,7 +115,7 @@ final class ChatIMessageTests: XCTestCase {
         input.append(member); input.append(device)
         let expected = Data(SHA256.hash(data: input))
         XCTAssertEqual(
-            Digests.reactionDigest(targetId: "target-1", context: "ctx-1", emoji: "👍", removed: false, updatedAt: 1_700_000_000, actorMemberPubkey: member, actorDevicePubkey: device),
+            try Digests.reactionDigest(targetId: "target-1", context: "ctx-1", emoji: "👍", removed: false, updatedAt: 1_700_000_000, actorMemberPubkey: member, actorDevicePubkey: device),
             expected
         )
     }
@@ -149,7 +149,7 @@ final class ChatIMessageTests: XCTestCase {
         XCTAssertEqual(record.actorMemberPubkey, member.publicKey)
         XCTAssertEqual(record.actorDevicePubkey, device.publicKey)
         XCTAssertTrue(SodiumKit.verifyDetached(
-            signature: record.signature, message: Digests.reactionDigest(reaction: record), publicKey: device.publicKey
+            signature: record.signature, message: try Digests.reactionDigest(reaction: record), publicKey: device.publicKey
         ))
         // Removal carries empty emoji + removed=true.
         let removal = try Reactions.buildReactionEnvelope(

@@ -360,7 +360,7 @@ final class SWP2Tests: XCTestCase {
         XCTAssertEqual(record.createdBy, alice.member.publicKey)
 
         // TWEVENT digest verifies under the DEVICE key only.
-        let digest = Digests.calendarEventDigest(event: record)
+        let digest = try Digests.calendarEventDigest(event: record)
         XCTAssertTrue(SodiumKit.verifyDetached(
             signature: record.signature, message: digest, publicKey: alice.device.publicKey
         ))
@@ -574,7 +574,7 @@ final class SWP2Tests: XCTestCase {
         let events = try await client.getEvents(from: 0, to: 1000)
         XCTAssertEqual(events.count, 1)
         XCTAssertEqual(events[0].title, "T")
-        XCTAssertEqual(events[0].existingRecord.eventId, twFill(0x11, 16))
+        XCTAssertEqual(try events[0].existingRecord.eventId, twFill(0x11, 16))
         XCTAssertEqual(events[0].eventFields.timezone, "America/Denver")
     }
 

@@ -159,7 +159,7 @@ public enum HouseAnnouncements {
         dismissedId: String?
     ) -> NodeAnnouncement? {
         guard let newest = announcements.first else { return nil }
-        if dismissedId == newest.announcement_id { return nil }
+        if dismissedId == newest.id { return nil }
         return newest
     }
 }

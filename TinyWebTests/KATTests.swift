@@ -97,9 +97,9 @@ final class KATTests: XCTestCase {
 
     // MARK: Group share digest
 
-    func testGroupShareDigestKnownAnswerVector() {
+    func testGroupShareDigestKnownAnswerVector() throws {
         let wrappedHash = Digests.sha256(Data("kat wrapped key".utf8))
-        let digest = Digests.groupShareDigest(
+        let digest = try Digests.groupShareDigest(
             groupId: twFill(0x22, 16),
             sessionId: twFill(0x33, 16),
             senderMemberPubkey: twFill(0x44, 32),
@@ -138,8 +138,8 @@ final class KATTests: XCTestCase {
         )
     }
 
-    func testCalendarEventDigestKnownAnswerVector() {
-        let digest = Digests.calendarEventDigest(event: katEvent())
+    func testCalendarEventDigestKnownAnswerVector() throws {
+        let digest = try Digests.calendarEventDigest(event: katEvent())
         XCTAssertEqual(
             twHex(digest),
             "932677988c074eee5803d8769949ab7e687c219732e5f93f9a6614b57786966d"

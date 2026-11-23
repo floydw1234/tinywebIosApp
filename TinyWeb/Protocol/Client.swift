@@ -24,6 +24,8 @@ public enum TinyWebContentType {
     public static let calendarEvent: UInt32 = 162
     public static let messageReaction: UInt32 = 163
     public static let memberLocation: UInt32 = 164
+    public static let blobAnnouncement: UInt32 = 165
+    public static let watchLibraryItem: UInt32 = 166
     public static let watchProgress: UInt32 = 167
     public static let callSignal: UInt32 = 168
     public static let tvState: UInt32 = 169
@@ -350,6 +352,12 @@ public struct SyncStatus: Codable, Equatable {
     public var peers: [SyncPeerStatus]
 }
 
+/// One user as `GET /users` returns them. The box omits
+/// `pubkey`/`username`/`age` when the DB value is null
+/// (`handle_get_users`), so decoding is tolerant per field: a
+/// missing username falls back to the shortened pubkey, and a
+/// missing pubkey throws here so the list decoder can skip
+/// just that row instead of failing the whole list.
 public struct NodeUser: Codable, Equatable {
     public var pubkey: String
     public var username: String
@@ -359,6 +367,22 @@ public struct NodeUser: Codable, Equatable {
         self.pubkey = pubkey
         self.username = username
         self.age = age
+    }
+
+    private enum CodingKeys: String, CodingKey { case pubkey, username, age }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pubkey = try c.decode(String.self, forKey: .pubkey)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? TinyWebHex.short(pubkey)
+        age = try c.decodeIfPresent(Int.self, forKey: .age)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pubkey, forKey: .pubkey)
+        try c.encode(username, forKey: .username)
+        try c.encodeIfPresent(age, forKey: .age)
     }
 }
 
@@ -420,6 +444,8 @@ public struct EnrollPendingResult: Codable, Equatable {
     public var device_pubkey: String?
     public var cert_hash: String?
     public var expires_at: UInt64?
+    public var is_fledgling: Bool?
+    public var fledgling_sponsor_member_pubkey: String?
 
     public init(
         status: String,
@@ -431,7 +457,9 @@ public struct EnrollPendingResult: Codable, Equatable {
         member_pubkey: String? = nil,
         device_pubkey: String? = nil,
         cert_hash: String? = nil,
-        expires_at: UInt64? = nil
+        expires_at: UInt64? = nil,
+        is_fledgling: Bool? = nil,
+        fledgling_sponsor_member_pubkey: String? = nil
     ) {
         self.status = status
         self.code = code
@@ -443,6 +471,8 @@ public struct EnrollPendingResult: Codable, Equatable {
         self.device_pubkey = device_pubkey
         self.cert_hash = cert_hash
         self.expires_at = expires_at
+        self.is_fledgling = is_fledgling
+        self.fledgling_sponsor_member_pubkey = fledgling_sponsor_member_pubkey
     }
 }
 
@@ -475,7 +505,10 @@ public struct EnrollPendingListResult: Decodable, Equatable {
                   single.status == "pending" {
             entries = [single]
         } else {
-            entries = []
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Enroll pending reply has no recognised list wrapper"))
         }
     }
 }
@@ -648,6 +681,7 @@ public final class TinyWebClient {
     public var identity: TinyWebIdentity?
 
     private let session: URLSession
+    private let callerSession: URLSession
     private let sessionBox: PinnedURLSessionBox?
     private let transportOverride: Transport?
     private let nowProvider: () -> Date
@@ -674,6 +708,7 @@ public final class TinyWebClient {
     ) {
         self.configuration = configuration
         self.identity = identity
+        self.callerSession = session
         self.transportOverride = transport
         self.nowProvider = now
         self.nonceProvider = nonceProvider
@@ -720,6 +755,7 @@ public final class TinyWebClient {
         TinyWebClient(
             configuration: configuration,
             identity: identity,
+            session: callerSession,
             transport: transportOverride,
             now: nowProvider,
             nonceProvider: nonceProvider
@@ -733,6 +769,7 @@ public final class TinyWebClient {
         TinyWebClient(
             configuration: configuration,
             identity: identity,
+            session: callerSession,
             transport: transportOverride,
             now: nowProvider,
             nonceProvider: nonceProvider
@@ -921,7 +958,9 @@ public extension TinyWebClient {
         devicePubkeyHex: String,
         displayName: String,
         deviceCertHex: String,
-        inviteId: String? = nil
+        inviteId: String? = nil,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollBeginResult {
         var fields: [String: Any] = [
             "member_pubkey": memberPubkeyHex,
@@ -931,6 +970,18 @@ public extension TinyWebClient {
         ]
         if let inviteId, !inviteId.isEmpty {
             fields["invite_id"] = inviteId
+        }
+        // The box's begin handler reads only the fledgling
+        // marker (`parse_fledgling_marker`): `is_fledgling` plus
+        // the sponsor. A `role` string is an approve-time field.
+        if role == .fledgling {
+            guard let fledglingSponsorMemberPubkey, !fledglingSponsorMemberPubkey.isEmpty else {
+                throw TinyWebClientError.decoding("A fledgling needs a sponsor: pick a sponsor first.")
+            }
+            fields["is_fledgling"] = true
+            fields["fledgling_sponsor_member_pubkey"] = fledglingSponsorMemberPubkey
+        } else if role != nil {
+            fields["is_fledgling"] = false
         }
         let body = try jsonBody(fields)
         return try await performJSON(makeRequest(
@@ -1011,7 +1062,9 @@ public extension TinyWebClient {
         approverMemberPubkeyHex: String,
         approverDevicePubkeyHex: String,
         presenceNonceHex: String,
-        presenceSignatureHex: String
+        presenceSignatureHex: String,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollApproveResult {
         try await enrollApprove(
             identification: ["code": code],
@@ -1020,7 +1073,9 @@ public extension TinyWebClient {
             approverMemberPubkeyHex: approverMemberPubkeyHex,
             approverDevicePubkeyHex: approverDevicePubkeyHex,
             presenceNonceHex: presenceNonceHex,
-            presenceSignatureHex: presenceSignatureHex
+            presenceSignatureHex: presenceSignatureHex,
+            role: role,
+            fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
         )
     }
 
@@ -1034,7 +1089,9 @@ public extension TinyWebClient {
         approverMemberPubkeyHex: String,
         approverDevicePubkeyHex: String,
         presenceNonceHex: String,
-        presenceSignatureHex: String
+        presenceSignatureHex: String,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollApproveResult {
         try await enrollApprove(
             identification: ["code_hash": codeHash],
@@ -1043,7 +1100,9 @@ public extension TinyWebClient {
             approverMemberPubkeyHex: approverMemberPubkeyHex,
             approverDevicePubkeyHex: approverDevicePubkeyHex,
             presenceNonceHex: presenceNonceHex,
-            presenceSignatureHex: presenceSignatureHex
+            presenceSignatureHex: presenceSignatureHex,
+            role: role,
+            fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
         )
     }
 
@@ -1054,7 +1113,9 @@ public extension TinyWebClient {
         approverMemberPubkeyHex: String,
         approverDevicePubkeyHex: String,
         presenceNonceHex: String,
-        presenceSignatureHex: String
+        presenceSignatureHex: String,
+        role: FamilyRole? = nil,
+        fledglingSponsorMemberPubkey: String? = nil
     ) async throws -> EnrollApproveResult {
         var fields: [String: Any] = [
             "timestamp": NSNumber(value: timestamp),
@@ -1065,6 +1126,15 @@ public extension TinyWebClient {
             "presence_signature": presenceSignatureHex,
         ]
         for (key, value) in identification { fields[key] = value }
+        if let role {
+            fields["role"] = role.rawValue
+        }
+        if role == .fledgling {
+            guard let fledglingSponsorMemberPubkey, !fledglingSponsorMemberPubkey.isEmpty else {
+                throw TinyWebClientError.decoding("A fledgling needs a sponsor: pick a sponsor first.")
+            }
+            fields["fledgling_sponsor_member_pubkey"] = fledglingSponsorMemberPubkey
+        }
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/enroll/approve",
             body: jsonBody(fields),
@@ -1113,9 +1183,21 @@ public extension TinyWebClient {
 
     // Users
 
-    /// GET /users (signed).
+    /// GET /users (signed). Rows that cannot decode (e.g. no
+    /// pubkey) are skipped, never failing the whole list.
     func getUsers() async throws -> [NodeUser] {
-        struct Reply: Decodable { var users: [NodeUser] }
+        struct LossyUser: Decodable {
+            var value: NodeUser?
+            init(from decoder: Decoder) throws { value = try? NodeUser(from: decoder) }
+        }
+        struct Reply: Decodable {
+            var users: [NodeUser]
+            private enum CodingKeys: String, CodingKey { case users }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                users = try c.decode([LossyUser].self, forKey: .users).compactMap(\.value)
+            }
+        }
         let reply: Reply = try await performJSON(makeRequest(method: "GET", nodePath: "/users", signed: true))
         return reply.users
     }
@@ -1315,9 +1397,31 @@ public extension TinyWebClient {
 
     // Game-room voice lobby (content types 177/178)
 
-    /// GET /lobby/presence?room= (signed, device auth).
+    /// GET /lobby/presence?room= (signed, device auth). The box
+    /// wraps the list as `members`; `occupants` is kept as a
+    /// legacy alias only.
     func getLobbyPresence(room: String = GameRoomLobby.roomName) async throws -> [NodeLobbyOccupant] {
-        struct Reply: Decodable { var room: String?; var occupants: [NodeLobbyOccupant]; var count: Int? }
+        struct Reply: Decodable {
+            var room: String?
+            var occupants: [NodeLobbyOccupant]
+            var count: Int?
+            private enum CodingKeys: String, CodingKey { case room, members, occupants, count }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                room = try c.decodeIfPresent(String.self, forKey: .room)
+                count = try c.decodeIfPresent(Int.self, forKey: .count)
+                if let members = try c.decodeIfPresent([NodeLobbyOccupant].self, forKey: .members) {
+                    occupants = members
+                } else if let legacy = try c.decodeIfPresent([NodeLobbyOccupant].self, forKey: .occupants) {
+                    occupants = legacy
+                } else {
+                    throw DecodingError.keyNotFound(
+                        CodingKeys.members,
+                        DecodingError.Context(codingPath: decoder.codingPath,
+                                              debugDescription: "Lobby presence reply has no members list"))
+                }
+            }
+        }
         func encode(_ value: String) -> String {
             value.addingPercentEncoding(
                 withAllowedCharacters: CharacterSet(
@@ -1344,14 +1448,34 @@ public extension TinyWebClient {
 
     // Photo wall (blobs + comments, content type 176)
 
-    /// GET /photo-wall (signed). Photos on the family wall,
-    /// newest first (the UI may reorder for display).
+    /// The family photo wall, from the real listing source:
+    /// blob announcements via `GET /content/recent?content_type=165`
+    /// (box `handle_content_recent`; type 165 is a broadcast type,
+    /// so every enrolled member sees the household's records).
+    /// Each envelope's payload is a `BlobAnnouncement`; live
+    /// `kind == "photo"` records become wall entries, newest
+    /// version per blob id wins. There is no `/photo-wall` route
+    /// on the box. Fetch/decode failures throw — never an
+    /// invented empty wall.
     func getPhotoWall() async throws -> [NodeWallPhoto] {
-        struct Reply: Decodable { var photos: [NodeWallPhoto]; var count: Int }
-        let reply: Reply = try await performJSON(makeRequest(
-            method: "GET", nodePath: "/photo-wall", signed: true
-        ))
-        return reply.photos
+        guard let identity else { throw TinyWebClientError.missingIdentity }
+        let fetched = try await getContentRecent(
+            forHex: identity.memberPubkeyHex,
+            contentType: TinyWebContentType.blobAnnouncement,
+            limit: 100
+        )
+        var newestByBlobId: [String: BlobAnnouncementRecord] = [:]
+        for entry in fetched where entry.content_type == TinyWebContentType.blobAnnouncement {
+            let bytes = try TinyWebHex.decode(entry.envelope)
+            let record = try BlobAnnouncements.record(inEnvelopeBytes: bytes)
+            guard record.blobId.count == 32 else { continue }
+            let key = record.blobId.twHex
+            if let existing = newestByBlobId[key], existing.updatedAt >= record.updatedAt { continue }
+            newestByBlobId[key] = record
+        }
+        return newestByBlobId.values
+            .compactMap(\.wallPhoto)
+            .sorted { $0.created_at > $1.created_at }
     }
 
     /// GET /photo-comments?photo= (signed). One photo's comments,
@@ -1374,10 +1498,20 @@ public extension TinyWebClient {
         try await submitContent(envelopeBytes)
     }
 
-    /// PUT /blobs/<id> (signed): stores bytes under their own
-    /// SHA-256 (the blob id); returns the blob id as hex.
+    /// Announces `data` as a blob, then PUT /blobs/<id> (signed).
+    /// The box refuses a PUT with no live type-165 announcement
+    /// (404 `Blob not announced`) or a size mismatch (400), so the
+    /// signed announcement — committing to the exact ciphertext
+    /// size — is submitted BEFORE the upload. Returns the blob id
+    /// (SHA-256 of the bytes) as hex.
     @discardableResult
-    func uploadBlob(_ data: Data) async throws -> String {
+    func uploadBlob(
+        _ data: Data, kind: String = "file", filename: String = ""
+    ) async throws -> String {
+        guard let identity else { throw TinyWebClientError.missingIdentity }
+        let announcement = try BlobAnnouncements.buildEnvelope(
+            data: data, kind: kind, filename: filename, identity: identity)
+        try await submitContent(announcement)
         let blobId = Digests.sha256(data).twHex
         _ = try await perform(makeRequest(
             method: "PUT", nodePath: "/blobs/\(blobId)",
@@ -1515,9 +1649,11 @@ public extension TinyWebClient {
     /// POST /push/register (signed): this device's APNs VoIP
     /// token, so the box can wake the phone for a call invite.
     func registerPushToken(tokenHex: String) async throws {
+        guard let identity else { throw TinyWebClientError.missingIdentity }
         _ = try await perform(makeRequest(
             method: "POST", nodePath: "/push/register",
-            body: jsonBody(PushWake.registerBody(tokenHex: tokenHex)),
+            body: jsonBody(PushWake.registerBody(
+                tokenHex: tokenHex, devicePubkeyHex: identity.devicePubkeyHex)),
             contentType: "application/json", signed: true
         ))
     }
@@ -1525,9 +1661,10 @@ public extension TinyWebClient {
     /// POST /push/unregister (signed): drops this device's push
     /// registration (token invalidated).
     func unregisterPushToken() async throws {
+        guard let identity else { throw TinyWebClientError.missingIdentity }
         _ = try await perform(makeRequest(
             method: "POST", nodePath: "/push/unregister",
-            body: jsonBody(PushWake.unregisterBody()),
+            body: jsonBody(PushWake.unregisterBody(devicePubkeyHex: identity.devicePubkeyHex)),
             contentType: "application/json", signed: true
         ))
     }
@@ -1680,19 +1817,32 @@ public extension TinyWebClient {
         return reply.members
     }
 
-    /// POST /family/roles (signed) `{member_pubkey, role}`. The box
+    /// POST /family/roles (signed) `{member_pubkey, role}` plus
+    /// `fledgling_sponsor_member_pubkey` when the role is
+    /// fledgling (box `handle_family_roles_set` requires it then,
+    /// and rejects a sponsor for any other role). The box
     /// enforces who may set what and answers 403 with a plain
     /// message when refused; that surfaces as a node error.
-    func setFamilyRole(member: String, role: FamilyRole) async throws {
+    func setFamilyRole(
+        member: String, role: FamilyRole,
+        fledglingSponsorMemberPubkey: String? = nil
+    ) async throws {
+        var fields: [String: Any] = ["member_pubkey": member, "role": role.rawValue]
+        if role == .fledgling {
+            guard let fledglingSponsorMemberPubkey, !fledglingSponsorMemberPubkey.isEmpty else {
+                throw TinyWebClientError.decoding("A fledgling needs a sponsor: pick a sponsor first.")
+            }
+            fields["fledgling_sponsor_member_pubkey"] = fledglingSponsorMemberPubkey
+        }
         _ = try await perform(makeRequest(
             method: "POST", nodePath: "/family/roles",
-            body: jsonBody(["member_pubkey": member, "role": role.rawValue]),
+            body: jsonBody(fields),
             contentType: "application/json", signed: true
         ))
     }
 
-    /// GET /family/visibility (signed). Admins get all settings;
-    /// a member gets their own.
+    /// GET /family/visibility (signed, list form). Admins only on
+    /// the box: a bare list from a non-admin is 403.
     func getFamilyVisibility() async throws -> [FamilyVisibilitySetting] {
         let reply: FamilyVisibilityResponse = try await performJSON(makeRequest(
             method: "GET", nodePath: "/family/visibility", signed: true
@@ -1700,8 +1850,25 @@ public extension TinyWebClient {
         return reply.settings
     }
 
+    /// GET /family/visibility?member=<own hex> (signed): the
+    /// "my setting" form the box serves to any member for
+    /// themselves (`handle_family_visibility_get`). Returns the
+    /// full response so callers can also read
+    /// `monitoring_enabled` and the effective level.
+    func getMyFamilyVisibility(member: String) async throws -> FamilyVisibilityResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/family/visibility",
+            query: "member=\(member)", signed: true
+        ))
+    }
+
+    /// Convenience: just my setting rows via the `?member=` form.
+    func getMyFamilyVisibilitySettings(member: String) async throws -> [FamilyVisibilitySetting] {
+        try await getMyFamilyVisibility(member: member).settings
+    }
+
     /// PUT /family/visibility (signed) `{member_pubkey, level}` with
-    /// level `none` | `recipients_times` | `full`; admins only,
+    /// level `none` | `recipients_and_times` | `full`; admins only,
     /// Member/Fledgling targets only on the box.
     func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async throws {
         _ = try await perform(makeRequest(

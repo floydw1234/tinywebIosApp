@@ -38,10 +38,14 @@ public struct LobbySignalPayload: Codable, Equatable {
     }
 }
 
-/// One occupant as `GET /lobby/presence` returns them.
+/// One occupant as `GET /lobby/presence` returns them. The box's
+/// `handle_lobby_presence` sends `{"member_pubkey","device_pubkey",
+/// "action","ts"}` per member; `ts` is the last-seen clock (the
+/// same fallback `NodeLobbySignal` already uses).
 public struct NodeLobbyOccupant: Codable, Equatable, Identifiable {
     public var member_pubkey: String
     public var device_pubkey: String
+    public var action: String
     public var joined_at: UInt64
     public var last_seen: UInt64
 
@@ -49,25 +53,28 @@ public struct NodeLobbyOccupant: Codable, Equatable, Identifiable {
 
     public init(
         member_pubkey: String, device_pubkey: String,
-        joined_at: UInt64 = 0, last_seen: UInt64 = 0
+        action: String = "", joined_at: UInt64 = 0, last_seen: UInt64 = 0
     ) {
         self.member_pubkey = member_pubkey
         self.device_pubkey = device_pubkey
+        self.action = action
         self.joined_at = joined_at
         self.last_seen = last_seen
     }
 
     private enum CodingKeys: String, CodingKey {
-        case member_pubkey, device_pubkey, joined_at, last_seen
-        case last_heartbeat_at, updated_at
+        case member_pubkey, device_pubkey, action, joined_at, last_seen
+        case last_heartbeat_at, updated_at, ts
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         member_pubkey = try c.decode(String.self, forKey: .member_pubkey)
         device_pubkey = try c.decode(String.self, forKey: .device_pubkey)
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? ""
         joined_at = try c.decodeIfPresent(UInt64.self, forKey: .joined_at) ?? 0
         let seen = try c.decodeIfPresent(UInt64.self, forKey: .last_seen)
+            ?? c.decodeIfPresent(UInt64.self, forKey: .ts)
             ?? c.decodeIfPresent(UInt64.self, forKey: .last_heartbeat_at)
             ?? c.decodeIfPresent(UInt64.self, forKey: .updated_at)
         last_seen = seen ?? 0
@@ -77,6 +84,7 @@ public struct NodeLobbyOccupant: Codable, Equatable, Identifiable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(member_pubkey, forKey: .member_pubkey)
         try c.encode(device_pubkey, forKey: .device_pubkey)
+        try c.encode(action, forKey: .action)
         try c.encode(joined_at, forKey: .joined_at)
         try c.encode(last_seen, forKey: .last_seen)
     }
