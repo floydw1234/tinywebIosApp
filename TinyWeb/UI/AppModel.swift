@@ -2913,7 +2913,7 @@ public final class AppModel: ObservableObject {
     public func dismissHouseAnnouncement(_ announcement: NodeAnnouncement) {
         guard let familyId = houseFamilyId else { return }
         announcementDismissStore.dismiss(
-            familyId: familyId, announcementId: announcement.announcement_id)
+            familyId: familyId, announcementId: announcement.id)
     }
 
     private func devices(forMemberHex memberHex: String) async -> [String] {
