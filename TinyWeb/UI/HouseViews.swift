@@ -621,6 +621,10 @@ struct ChoreChartCard: View {
                 Text("No chores yet — the chart is clear.")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
+                if let error = model.choresError {
+                    Text("Couldn't refresh the chart: \(error)")
+                        .font(.footnote).foregroundStyle(.red)
+                }
                 ForEach(model.chores) { chore in
                     ChoreRow(model: model, chore: chore)
                     if chore.id != model.chores.last?.id {
