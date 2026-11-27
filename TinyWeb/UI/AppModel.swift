@@ -375,6 +375,18 @@ public final class AppModel: ObservableObject {
     @Published public var intercomNotice: String?
     public let announcementDismissStore: AnnouncementDismissStore
 
+    // Chore chart (Kitchen fridge; definitions 181, updates 182)
+    /// The folded chart from `GET /chores`, in the box's order.
+    @Published public private(set) var chores: [NodeChore] = []
+    /// Last chore-chart fetch failure, shown on the chart itself;
+    /// known-good chores are kept on failure so a transient outage
+    /// never renders as an empty chart.
+    @Published public private(set) var choresError: String?
+    /// Plain failure for the last chore action (add, mark done,
+    /// confirm, send back, delete), shown on the chart; nil when
+    /// the last action the person took went through.
+    @Published public var choreNotice: String?
+
     // Group calls (mesh v1): rosters folded from group-session
     // notes, plus my per-pair engines while I am in a call.
     /// Folded rosters by group id hex, in start order.
@@ -1702,6 +1714,7 @@ public final class AppModel: ObservableObject {
         await refreshStep("Household members") { await self.loadHouseholdMembers() }
         await refreshStep("People & permissions") { await self.loadFamilyPermissions() }
         await refreshStep("Announcements") { await self.loadAnnouncements() }
+        await refreshStep("Chores") { await self.loadChores() }
         await refreshStep("Games") { await self.refreshGames() }
         await refreshStep("Photo wall") { await self.refreshPhotoWall() }
         refreshHouseBadges()
@@ -2914,6 +2927,122 @@ public final class AppModel: ObservableObject {
         guard let familyId = houseFamilyId else { return }
         announcementDismissStore.dismiss(
             familyId: familyId, announcementId: announcement.announcement_id)
+    }
+
+    // MARK: Chore chart
+
+    /// True when this phone belongs to the kid a chore is
+    /// assigned to (the only member the box lets mark it done).
+    public func isMyChore(_ chore: NodeChore) -> Bool {
+        guard let me = myPubkeyHex else { return false }
+        return me.lowercased() == chore.kid_pubkey.lowercased()
+    }
+
+    /// Fetches `GET /chores`. A failure keeps the last-good chart
+    /// and records `choresError` — the chart must show itself
+    /// unavailable in plain words, never as "no chores".
+    public func loadChores() async {
+        guard let client = signedClient else { return }
+        let generation = familyGeneration
+        do {
+            let fetched = try await client.getChores()
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            chores = fetched
+            choresError = nil
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            choresError = FriendlyError.message(for: error)
+        }
+    }
+
+    /// Adds a chore for one kid (parents only — the box enforces
+    /// it too, and a refusal lands in `choreNotice` in plain words).
+    public func createChore(title: String, kidPubkeyHex: String, repeatKind: ChoreRepeat) async {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            choreNotice = "Give the chore a name first."
+            return
+        }
+        guard trimmed.utf8.count <= 512 else {
+            choreNotice = "That chore name is too long."
+            return
+        }
+        guard !kidPubkeyHex.isEmpty else {
+            choreNotice = "Choose who the chore is for."
+            return
+        }
+        guard iAmHouseholdParent else {
+            choreNotice = "Only parents can add chores."
+            return
+        }
+        guard let client = signedClient else {
+            choreNotice = "Not connected to the family box."
+            return
+        }
+        choreNotice = nil
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try Chores.buildDefinitionEnvelope(
+                title: trimmed, kidPubkeyHex: kidPubkeyHex,
+                repeatKind: repeatKind, identity: identity)
+            try await client.submitChoreDefinition(bytes)
+            await loadChores()
+        } catch {
+            choreNotice = FriendlyError.message(for: error)
+        }
+    }
+
+    /// The assigned kid says the chore is done; a parent checks it.
+    public func markChoreDone(_ chore: NodeChore) async {
+        await postChoreUpdate(chore, action: .markDone)
+    }
+
+    /// A parent confirms a chore that is waiting to be checked.
+    public func confirmChore(_ chore: NodeChore) async {
+        await postChoreUpdate(chore, action: .confirm)
+    }
+
+    /// A parent sends a chore back to "to do".
+    public func reopenChore(_ chore: NodeChore) async {
+        await postChoreUpdate(chore, action: .reopen)
+    }
+
+    /// A parent takes a chore off the chart.
+    public func deleteChore(_ chore: NodeChore) async {
+        await postChoreUpdate(chore, action: .delete)
+    }
+
+    /// Posts one type-182 update and refreshes the chart. The UI
+    /// only offers each action to the member the box allows, but
+    /// the box is the real gate: any refusal surfaces here in
+    /// plain words instead of failing silently.
+    private func postChoreUpdate(_ chore: NodeChore, action: ChoreUpdateAction) async {
+        switch action {
+        case .markDone:
+            guard isMyChore(chore) else {
+                choreNotice = "Only \(userName(forPubkeyHex: chore.kid_pubkey)) can mark this chore done."
+                return
+            }
+        case .confirm, .reopen, .delete:
+            guard iAmHouseholdParent else {
+                choreNotice = "Only parents can check chores."
+                return
+            }
+        }
+        guard let client = signedClient else {
+            choreNotice = "Not connected to the family box."
+            return
+        }
+        choreNotice = nil
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try Chores.buildUpdateEnvelope(
+                choreId: chore.chore_id, action: action, identity: identity)
+            try await client.submitChoreUpdate(bytes)
+            await loadChores()
+        } catch {
+            choreNotice = FriendlyError.message(for: error)
+        }
     }
 
     private func devices(forMemberHex memberHex: String) async -> [String] {

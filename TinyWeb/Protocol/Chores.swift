@@ -42,12 +42,19 @@ public enum ChoreUpdateAction: String, Codable, Equatable {
 public struct ChoreDefinitionPayload: Codable, Equatable {
     public var title: String
     public var kid: String
-    public var repeat: String
+    /// Wire key is "repeat" (a Swift keyword, so the property
+    /// is named `repeatValue` and mapped in `CodingKeys`).
+    public var repeatValue: String
 
-    public init(title: String, kid: String, repeat: String) {
+    public init(title: String, kid: String, repeatValue: String) {
         self.title = title
         self.kid = kid
-        self.repeat = repeat
+        self.repeatValue = repeatValue
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, kid
+        case repeatValue = "repeat"
     }
 }
 
@@ -72,7 +79,9 @@ public struct NodeChore: Codable, Equatable, Identifiable {
     public var chore_id: String
     public var title: String
     public var kid_pubkey: String
-    public var repeat: String
+    /// Wire key is "repeat" (a Swift keyword, so the property
+    /// is named `repeatValue` and mapped in `CodingKeys`).
+    public var repeatValue: String
     public var state: String
     public var created_at: UInt64
     public var creator_pubkey: String
@@ -81,13 +90,13 @@ public struct NodeChore: Codable, Equatable, Identifiable {
 
     public init(
         chore_id: String, title: String, kid_pubkey: String,
-        repeat: String, state: String, created_at: UInt64 = 0,
+        repeatValue: String, state: String, created_at: UInt64 = 0,
         creator_pubkey: String = ""
     ) {
         self.chore_id = chore_id
         self.title = title
         self.kid_pubkey = kid_pubkey
-        self.repeat = repeat
+        self.repeatValue = repeatValue
         self.state = state
         self.created_at = created_at
         self.creator_pubkey = creator_pubkey
@@ -95,7 +104,12 @@ public struct NodeChore: Codable, Equatable, Identifiable {
 
     /// The repeat the box sent, typed; an unrecognized value
     /// reads as "none" so the chart never invents a schedule.
-    public var repeatKind: ChoreRepeat { ChoreRepeat(rawValue: repeat) ?? .none }
+    public var repeatKind: ChoreRepeat { ChoreRepeat(rawValue: repeatValue) ?? .none }
+
+    private enum CodingKeys: String, CodingKey {
+        case chore_id, title, kid_pubkey, state, created_at, creator_pubkey
+        case repeatValue = "repeat"
+    }
 
     /// State in plain words for the chart.
     public var stateLabel: String {
@@ -115,12 +129,12 @@ public struct NodeChore: Codable, Equatable, Identifiable {
 public enum Chores {
     /// Canonical JSON bytes for a definition payload (sorted keys).
     public static func encodeDefinitionPayload(
-        title: String, kidPubkeyHex: String, repeat: ChoreRepeat
+        title: String, kidPubkeyHex: String, repeatKind: ChoreRepeat
     ) throws -> Data {
         let normalizedKid = kidPubkeyHex
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let payload = ChoreDefinitionPayload(
-            title: title, kid: normalizedKid, repeat: repeat.rawValue)
+            title: title, kid: normalizedKid, repeatValue: repeatKind.rawValue)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(payload)
@@ -149,12 +163,12 @@ public enum Chores {
     public static func buildDefinitionEnvelope(
         title: String,
         kidPubkeyHex: String,
-        repeat: ChoreRepeat,
+        repeatKind: ChoreRepeat,
         identity: TinyWebIdentity,
         now: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) throws -> Data {
         let payload = try encodeDefinitionPayload(
-            title: title, kidPubkeyHex: kidPubkeyHex, repeat: repeat)
+            title: title, kidPubkeyHex: kidPubkeyHex, repeatKind: repeatKind)
         return try signedEnvelope(
             payload: payload, contentType: TinyWebContentType.choreDefinition,
             identity: identity, now: now)
