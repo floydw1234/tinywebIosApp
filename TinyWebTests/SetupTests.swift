@@ -140,26 +140,28 @@ final class SetupTests: XCTestCase {
         )
 
         // The request goes to the contract endpoint with exactly
-        // the six contract fields.
+        // the five required contract fields. `recovery_pubkey`
+        // is optional and is omitted entirely (not null, not an
+        // empty string): the exact key set proves its absence.
         let request = try XCTUnwrap(captured)
         XCTAssertTrue(request.url?.path.hasSuffix("/setup/founder") == true)
         XCTAssertEqual(request.httpMethod, "POST")
         let fields = try jsonBody(of: request)
         XCTAssertEqual(
             Set(fields.keys),
-            ["display_name", "device_label", "member_pubkey", "device_pubkey", "device_cert", "recovery_pubkey"]
+            ["display_name", "device_label", "member_pubkey", "device_pubkey", "device_cert"]
         )
+        XCTAssertNil(fields["recovery_pubkey"])
         XCTAssertEqual(fields["display_name"] as? String, "Founder Parent")
         XCTAssertEqual(fields["device_label"] as? String, "Parent iPhone")
 
-        // All three pubkeys are well-formed and distinct.
+        // Both pubkeys are well-formed and distinct.
         let memberHex = try XCTUnwrap(fields["member_pubkey"] as? String)
         let deviceHex = try XCTUnwrap(fields["device_pubkey"] as? String)
-        let recoveryHex = try XCTUnwrap(fields["recovery_pubkey"] as? String)
-        for hex in [memberHex, deviceHex, recoveryHex] {
+        for hex in [memberHex, deviceHex] {
             XCTAssertEqual(try TinyWebHex.decode(hex).count, 32)
         }
-        XCTAssertEqual(Set([memberHex, deviceHex, recoveryHex]).count, 3)
+        XCTAssertEqual(Set([memberHex, deviceHex]).count, 2)
 
         // The device cert is the enrollment cert: serialized
         // DeviceCertificate over the posted keys, member-signed.
@@ -176,11 +178,10 @@ final class SetupTests: XCTestCase {
             publicKey: TinyWebHex.decode(memberHex)
         ))
 
-        // The request still carries a recovery_pubkey (the
-        // server's current contract — one of the six fields
-        // checked above), but the outcome holds no recovery
-        // secret: there is no recovery card, and nothing about
-        // recovery is returned, shown or stored.
+        // No recovery_pubkey was sent (checked above), and the
+        // outcome holds no recovery secret: there is no recovery
+        // card, and nothing about recovery is returned, shown
+        // or stored.
 
         // Success persists exactly like a completed enrollment:
         // seeds + enrolled meta in the same store, readable back
@@ -198,6 +199,52 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(identity.device.publicKey.twHex, deviceHex)
         XCTAssertNotNil(try store.loadMemberSeed())
         XCTAssertNotNil(try store.loadDeviceSeed())
+    }
+
+    // MARK: Client contract: recovery_pubkey optional
+
+    func testClientSetupFounderOmitsRecoveryPubkeyWhenNotPassed() async throws {
+        var captured: URLRequest?
+        let client = stubClient { request in
+            captured = request
+            return (200, Data(#"{"member_pubkey":"m","device_pubkey":"d"}"#.utf8))
+        }
+        _ = try await client.setupFounder(
+            displayName: "Founder Parent",
+            deviceLabel: "Parent iPhone",
+            memberPubkeyHex: String(repeating: "01", count: 32),
+            devicePubkeyHex: String(repeating: "02", count: 32),
+            deviceCertHex: String(repeating: "03", count: 32)
+        )
+        let fields = try jsonBody(of: XCTUnwrap(captured))
+        XCTAssertEqual(
+            Set(fields.keys),
+            ["display_name", "device_label", "member_pubkey", "device_pubkey", "device_cert"]
+        )
+        XCTAssertNil(fields["recovery_pubkey"])
+    }
+
+    func testClientSetupFounderSendsRecoveryPubkeyUnchangedWhenPassed() async throws {
+        var captured: URLRequest?
+        let client = stubClient { request in
+            captured = request
+            return (200, Data(#"{"member_pubkey":"m","device_pubkey":"d"}"#.utf8))
+        }
+        let recoveryHex = String(repeating: "ab", count: 32)
+        _ = try await client.setupFounder(
+            displayName: "Founder Parent",
+            deviceLabel: "Parent iPhone",
+            memberPubkeyHex: String(repeating: "01", count: 32),
+            devicePubkeyHex: String(repeating: "02", count: 32),
+            deviceCertHex: String(repeating: "03", count: 32),
+            recoveryPubkeyHex: recoveryHex
+        )
+        let fields = try jsonBody(of: XCTUnwrap(captured))
+        XCTAssertEqual(
+            Set(fields.keys),
+            ["display_name", "device_label", "member_pubkey", "device_pubkey", "device_cert", "recovery_pubkey"]
+        )
+        XCTAssertEqual(fields["recovery_pubkey"] as? String, recoveryHex)
     }
 
     func testFounderConflictSurfacesErrorAndStoresNothing() async throws {
@@ -220,10 +267,10 @@ final class SetupTests: XCTestCase {
         }
     }
 
-    // MARK: Backup-card step (AppModel)
+    // MARK: Founder success completes setup (AppModel)
 
     @MainActor
-    func testFounderSuccessAdvancesToBackupCardAndContinueNeedsConfirmation() async throws {
+    func testFounderSuccessCompletesSetupAndOpensHouse() async throws {
         let store = InMemoryEnrollmentStore()
         let model = makeModel(store: store, client: stubNode(fresh: true))
         model.displayNameDraft = "Founder Parent"
