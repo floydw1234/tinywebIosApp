@@ -1002,22 +1002,30 @@ public extension TinyWebClient {
     /// POST /setup/founder (unsigned). Creates the household with
     /// this device as founder/parent. A household that is already
     /// set up answers 409, surfaced as `TinyWebClientError.node`.
+    /// `recoveryPubkeyHex` is optional: when nil the
+    /// `recovery_pubkey` field is omitted from the body entirely
+    /// (not sent as null or an empty string, which the box rejects
+    /// as malformed); when a caller passes a value it is sent
+    /// exactly as before.
     func setupFounder(
         displayName: String,
         deviceLabel: String,
         memberPubkeyHex: String,
         devicePubkeyHex: String,
         deviceCertHex: String,
-        recoveryPubkeyHex: String
+        recoveryPubkeyHex: String? = nil
     ) async throws -> FounderSetupResult {
-        let body = try jsonBody([
+        var fields: [String: Any] = [
             "display_name": displayName,
             "device_label": deviceLabel,
             "member_pubkey": memberPubkeyHex,
             "device_pubkey": devicePubkeyHex,
             "device_cert": deviceCertHex,
-            "recovery_pubkey": recoveryPubkeyHex,
-        ])
+        ]
+        if let recoveryPubkeyHex {
+            fields["recovery_pubkey"] = recoveryPubkeyHex
+        }
+        let body = try jsonBody(fields)
         return try await performJSON(makeRequest(
             method: "POST", nodePath: "/setup/founder",
             body: body, contentType: "application/json", signed: false
