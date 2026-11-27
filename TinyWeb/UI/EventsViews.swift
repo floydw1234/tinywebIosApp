@@ -72,6 +72,7 @@ struct EventsView: View {
                                         if !event.notes.isEmpty {
                                             Text(event.notes).font(.subheadline)
                                         }
+                                        EventRsvpSection(model: model, event: event)
                                     }
                                 }
                             }
@@ -92,6 +93,67 @@ struct EventsView: View {
         .sheet(isPresented: $showNewEvent) { NewEventSheet(model: model) }
         .refreshable { await model.loadEvents() }
         .task { if model.events.isEmpty { await model.loadEvents() } }
+    }
+}
+
+/// One event's answers, shown in its row: your own Going /
+/// Not going buttons, then the names under each answer.
+/// Members with no response are not listed anywhere.
+private struct EventRsvpSection: View {
+    @ObservedObject var model: AppModel
+    var event: NodeEvent
+
+    private var rsvps: [NodeEventRsvp] { model.rsvps(forEventId: event.event_id) }
+    private var going: [NodeEventRsvp] { EventRsvps.going(in: rsvps) }
+    private var notGoing: [NodeEventRsvp] { EventRsvps.notGoing(in: rsvps) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            if let error = model.rsvpError(forEventId: event.event_id) {
+                Text("Answers aren't available right now. \(error)")
+                    .font(.footnote).foregroundStyle(.red)
+            }
+            HStack(spacing: 8) {
+                answerButton(title: "Going", status: EventRsvps.goingStatus)
+                answerButton(title: "Not going", status: EventRsvps.notGoingStatus)
+            }
+            .disabled(model.isPostingRsvp(forEventId: event.event_id))
+            if rsvps.isEmpty && model.rsvpError(forEventId: event.event_id) == nil {
+                Text("No answers yet.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            nameGroup(title: "Going", rsvps: going)
+            nameGroup(title: "Not going", rsvps: notGoing)
+        }
+    }
+
+    @ViewBuilder
+    private func answerButton(title: String, status: String) -> some View {
+        if model.myRsvpStatus(forEventId: event.event_id) == status {
+            Button(title) {
+                Task { await model.postRsvp(eventIdHex: event.event_id, status: status) }
+            }
+            .buttonStyle(.borderedProminent)
+        } else {
+            Button(title) {
+                Task { await model.postRsvp(eventIdHex: event.event_id, status: status) }
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    private func nameGroup(title: String, rsvps group: [NodeEventRsvp]) -> some View {
+        if !group.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline).fontWeight(.semibold)
+                ForEach(group) { rsvp in
+                    Text(model.userName(forPubkeyHex: rsvp.member_pubkey))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
 

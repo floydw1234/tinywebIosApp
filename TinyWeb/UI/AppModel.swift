@@ -196,6 +196,13 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var conversations: [ConversationSummary] = []
     @Published public private(set) var groups: [NodeGroup] = []
     @Published public private(set) var events: [NodeEvent] = []
+    /// Latest RSVP per member for each event, by event id hex.
+    @Published public private(set) var rsvpsByEvent: [String: [NodeEventRsvp]] = [:]
+    /// Plain-words failure loading or posting RSVPs for one
+    /// event, by event id hex; nil when that event last loaded fine.
+    @Published public private(set) var rsvpErrorsByEvent: [String: String] = [:]
+    /// Event ids whose own RSVP answer is currently being posted.
+    @Published public private(set) var rsvpPostingEventIds: Set<String> = []
     @Published public private(set) var directThread: [DecodedDirectMessage] = []
     @Published public private(set) var groupThread: [GroupThreadItem] = []
     /// Resolved reactions for the open thread, by target id.
@@ -986,6 +993,7 @@ public final class AppModel: ObservableObject {
     /// from one family may appear in another.
     private func clearPerFamilyUIState() {
         users = []; conversations = []; groups = []; events = []
+        rsvpsByEvent = [:]; rsvpErrorsByEvent = [:]; rsvpPostingEventIds = []
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
         chatPath = []
@@ -1949,6 +1957,57 @@ public final class AppModel: ObservableObject {
         } catch {
             guard isCurrentFamily(generation: generation, client: client) else { return }
             surface(error)
+            return
+        }
+        await loadRsvpsForLoadedEvents()
+    }
+
+    private static func rsvpKey(forEventId eventIdHex: String) -> String {
+        eventIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Resolved RSVPs (latest per member) already loaded for one event.
+    public func rsvps(forEventId eventIdHex: String) -> [NodeEventRsvp] {
+        rsvpsByEvent[Self.rsvpKey(forEventId: eventIdHex)] ?? []
+    }
+
+    /// Plain-words RSVP failure for one event, if the last load
+    /// or post for it failed.
+    public func rsvpError(forEventId eventIdHex: String) -> String? {
+        rsvpErrorsByEvent[Self.rsvpKey(forEventId: eventIdHex)]
+    }
+
+    /// This phone's current answer for one event: "yes", "no",
+    /// or nil when there is no response yet.
+    public func myRsvpStatus(forEventId eventIdHex: String) -> String? {
+        EventRsvps.myStatus(in: rsvps(forEventId: eventIdHex), myMemberHex: myPubkeyHex)
+    }
+
+    public func isPostingRsvp(forEventId eventIdHex: String) -> Bool {
+        rsvpPostingEventIds.contains(Self.rsvpKey(forEventId: eventIdHex))
+    }
+
+    /// Fetches RSVPs for one event and folds them latest-per-member.
+    /// A failure is recorded per event, never shown as an empty list.
+    public func loadRsvps(forEventId eventIdHex: String) async {
+        guard let client = signedClient else { return }
+        let generation = familyGeneration
+        let key = Self.rsvpKey(forEventId: eventIdHex)
+        do {
+            let fetched = try await client.getEventRsvps(eventIdHex: key)
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            rsvpsByEvent[key] = EventRsvps.resolve(fetched)
+            rsvpErrorsByEvent[key] = nil
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            rsvpErrorsByEvent[key] = FriendlyError.message(for: error)
+        }
+    }
+
+    /// Refreshes RSVPs for every loaded event, one event at a time.
+    public func loadRsvpsForLoadedEvents() async {
+        for event in events {
+            await loadRsvps(forEventId: event.event_id)
         }
     }
 
@@ -5068,6 +5127,34 @@ public final class AppModel: ObservableObject {
             try await client.submitEvent(bytes)
             await loadEvents()
         } catch { surface(error) }
+    }
+
+    /// Posts this phone's answer for one event ("yes" or "no")
+    /// as a newer type-180 RSVP, then reloads that event's RSVPs
+    /// so the screen shows the box's answer, not just the tap.
+    /// A failure is recorded on that event's RSVP section.
+    public func postRsvp(eventIdHex: String, status: String) async {
+        let key = Self.rsvpKey(forEventId: eventIdHex)
+        guard status == EventRsvps.goingStatus || status == EventRsvps.notGoingStatus else {
+            rsvpErrorsByEvent[key] = "That answer could not be sent. Please try again."
+            return
+        }
+        guard let client = signedClient else { return }
+        guard !rsvpPostingEventIds.contains(key) else { return }
+        // Tapping your current answer again posts nothing new.
+        guard myRsvpStatus(forEventId: key) != status else { return }
+        rsvpPostingEventIds.insert(key)
+        defer { rsvpPostingEventIds.remove(key) }
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try EventRsvps.buildEnvelope(
+                eventIdHex: key, status: status, identity: identity)
+            try await client.submitEventRsvp(bytes)
+        } catch {
+            rsvpErrorsByEvent[key] = FriendlyError.message(for: error)
+            return
+        }
+        await loadRsvps(forEventId: key)
     }
 
     // MARK: Formatting helpers
