@@ -23,9 +23,25 @@ struct HouseView: View {
                                 onDismiss: { model.dismissHouseAnnouncement(banner) }
                             )
                         }
-                        bedroomsSection
-                        livingRoomCard
-                        kitchenCard
+                        // Room visibility comes from the family
+                        // config via FeatureRegistry, the same rules
+                        // as the feature shell. The Game Room and the
+                        // bottom row always show: the box has no app
+                        // ids for games, joining or settings, so
+                        // there is nothing to gate them on (see
+                        // FeatureRegistry.isHouseRoomVisible).
+                        if FeatureRegistry.isBedroomsVisible(
+                            config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                            bedroomsSection
+                        }
+                        if FeatureRegistry.isLivingRoomVisible(
+                            config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                            livingRoomCard
+                        }
+                        if FeatureRegistry.isKitchenVisible(
+                            config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                            kitchenCard
+                        }
                         gameRoomCard
                         bottomRow
                     }
@@ -292,8 +308,13 @@ struct LivingRoomView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // The Watch (TV) entry stays ungated: the box has no
+            // app id for it (see FeatureRegistry.isHouseRoomVisible).
             tvCard
-            photoWallStrip
+            if FeatureRegistry.isPhotoWallVisible(
+                config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                photoWallStrip
+            }
             if !model.houseLayout.otherGroups.isEmpty {
                 otherGroupsBar
             }
@@ -558,7 +579,10 @@ struct KitchenView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            KitchenFamilyMapCard(model: model)
+            if FeatureRegistry.isFamilyMapVisible(
+                config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                KitchenFamilyMapCard(model: model)
+            }
             listsCard
             EventsView(model: model, embedded: true)
         }
