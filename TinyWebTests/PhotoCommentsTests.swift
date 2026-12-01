@@ -12,16 +12,52 @@ final class PhotoCommentsTests: XCTestCase {
     }
 
     func testPayloadEncodingRoundTrip() throws {
+        let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x41, count: 32))
+        let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x42, count: 32))
+        let identity = TinyWebIdentity(member: member, device: device)
         let photo = String(repeating: "ab", count: 32)
         let text = "Lovely shot."
-        let data = try PhotoComments.encodePayload(photoBlobIdHex: photo, text: text)
-        XCTAssertEqual(
-            String(data: data, encoding: .utf8),
-            #"{"photo":"\#(photo.lowercased())","text":"Lovely shot."}"#
-        )
+        let commentId = Data(repeating: 0x0D, count: 16)
+        let data = try PhotoComments.encodePayload(
+            photoBlobIdHex: photo, text: text, commentId: commentId,
+            identity: identity, createdAt: 1_700_000_000)
         let decoded = try PhotoComments.decodePayload(data)
         XCTAssertEqual(decoded.photo, photo.lowercased())
         XCTAssertEqual(decoded.text, text)
+        XCTAssertEqual(decoded.comment_id, commentId.twHex)
+        XCTAssertEqual(decoded.actor_member_pubkey, identity.memberPubkeyHex)
+        XCTAssertEqual(decoded.actor_device_pubkey, identity.devicePubkeyHex)
+        XCTAssertEqual(decoded.created_at, 1_700_000_000)
+        XCTAssertEqual(decoded.signature.count, 128)
+        let digest = try Digests.photoCommentDigest(
+            photoBlobId: try TinyWebHex.decode(decoded.photo),
+            commentId: try TinyWebHex.decode(decoded.comment_id),
+            actorMemberPubkey: try TinyWebHex.decode(decoded.actor_member_pubkey),
+            actorDevicePubkey: try TinyWebHex.decode(decoded.actor_device_pubkey),
+            createdAt: decoded.created_at, text: decoded.text)
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: try TinyWebHex.decode(decoded.signature),
+            message: digest, publicKey: device.publicKey))
+    }
+
+    // MARK: Digest known-answer vector
+    //
+    // Computed strictly from the photocomments.rs digest spec:
+    // SHA256("TWPHOTO\0" || photo raw 32 || comment_id raw 16 ||
+    // actor_member raw 32 || actor_device raw 32 ||
+    // u64le(created_at) || lp(text)), lp = u32le length + UTF-8.
+
+    func testPhotoCommentDigestKnownAnswer() throws {
+        let digest = try Digests.photoCommentDigest(
+            photoBlobId: Data(repeating: 0xAA, count: 32),
+            commentId: Data(repeating: 0xBB, count: 16),
+            actorMemberPubkey: Data(repeating: 0x11, count: 32),
+            actorDevicePubkey: Data(repeating: 0x22, count: 32),
+            createdAt: 1_700_000_000,
+            text: "Lovely shot.")
+        XCTAssertEqual(
+            digest.twHex,
+            "2a7b5ae62ae9924907bf96a41d66375632f2c541ef3249b3eda20505b92f2c61")
     }
 
     func testEnvelopeCarriesJsonPayloadAndType176() throws {
@@ -38,6 +74,46 @@ final class PhotoCommentsTests: XCTestCase {
         let payload = try PhotoComments.payload(inEnvelopeBytes: bytes)
         XCTAssertEqual(payload.photo, photo)
         XCTAssertEqual(payload.text, "Nice.")
+    }
+
+    func testBuiltEnvelopePayloadHasExactlySevenFieldsAndValidSignature() throws {
+        let member = try SodiumKit.signKeyPair(seed: Data(repeating: 0x41, count: 32))
+        let device = try SodiumKit.signKeyPair(seed: Data(repeating: 0x42, count: 32))
+        let identity = TinyWebIdentity(member: member, device: device)
+        let photo = String(repeating: "cd", count: 32)
+        let now: UInt64 = 1_700_000_000
+        let bytes = try PhotoComments.buildEnvelope(
+            photoBlobIdHex: photo, text: "Nice.", identity: identity, now: now)
+        let envelope = try Envelope(decoding: bytes)
+        XCTAssertEqual(envelope.header.contentType, TinyWebContentType.photoComment)
+        XCTAssertEqual(envelope.header.timestamp, now)
+        XCTAssertEqual(envelope.header.senderPubkey, device.publicKey)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: envelope.payloadCiphertext) as? [String: Any])
+        XCTAssertEqual(
+            Set(object.keys),
+            ["photo", "text", "comment_id", "actor_member_pubkey",
+             "actor_device_pubkey", "created_at", "signature"])
+        let payload = try PhotoComments.payload(inEnvelopeBytes: bytes)
+        XCTAssertEqual(payload.photo, photo)
+        XCTAssertEqual(payload.text, "Nice.")
+        XCTAssertEqual(payload.comment_id.count, 32)
+        XCTAssertEqual(payload.actor_member_pubkey, identity.memberPubkeyHex)
+        XCTAssertEqual(payload.actor_member_pubkey.count, 64)
+        XCTAssertEqual(payload.actor_device_pubkey, identity.devicePubkeyHex)
+        XCTAssertEqual(payload.actor_device_pubkey.count, 64)
+        XCTAssertEqual(payload.created_at, now)
+        XCTAssertEqual(payload.created_at, envelope.header.timestamp)
+        XCTAssertEqual(payload.signature.count, 128)
+        let digest = try Digests.photoCommentDigest(
+            photoBlobId: try TinyWebHex.decode(payload.photo),
+            commentId: try TinyWebHex.decode(payload.comment_id),
+            actorMemberPubkey: try TinyWebHex.decode(payload.actor_member_pubkey),
+            actorDevicePubkey: try TinyWebHex.decode(payload.actor_device_pubkey),
+            createdAt: payload.created_at, text: payload.text)
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: try TinyWebHex.decode(payload.signature),
+            message: digest, publicKey: device.publicKey))
     }
 
     func testBlobAnnouncementRecordRoundTrip() throws {
