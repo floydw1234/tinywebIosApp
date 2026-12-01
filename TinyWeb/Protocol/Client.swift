@@ -39,6 +39,7 @@ public enum TinyWebContentType {
     public static let lobbyPresence: UInt32 = 177
     public static let lobbySignal: UInt32 = 178
     public static let announcement: UInt32 = 179
+    public static let eventRsvp: UInt32 = 180
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1728,6 +1729,27 @@ public extension TinyWebClient {
             method: "GET", nodePath: "/events", query: query, signed: true
         ))
         return reply.events
+    }
+
+    /// GET /events/rsvps?event= (signed). Latest RSVP per member
+    /// for one event; members with no RSVP are omitted.
+    func getEventRsvps(eventIdHex: String) async throws -> [NodeEventRsvp] {
+        struct Reply: Decodable { var rsvps: [NodeEventRsvp]; var count: Int? }
+        func encode(_ value: String) -> String {
+            value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? value
+        }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/events/rsvps",
+            query: "event=\(encode(eventIdHex))", signed: true
+        ))
+        return reply.rsvps
+    }
+
+    /// POST /content/submit — the event-RSVP envelope path, same
+    /// as photo comments and reactions (content type 180).
+    @discardableResult
+    func submitEventRsvp(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
     }
 
     /// POST /events (signed, protobuf event-envelope body).
