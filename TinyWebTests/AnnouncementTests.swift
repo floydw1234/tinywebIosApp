@@ -1,9 +1,9 @@
-import CryptoKit
 import XCTest
 @testable import TinyWeb
 
-/// House intercom (type 179): TWANN digest, record round-trip,
-/// envelope contract, merge/dismiss helpers, and client fetch shape.
+/// House intercom (type 179): JSON payload contract, envelope
+/// round-trip, server-shaped decode, merge/dismiss helpers, and
+/// client fetch shape.
 final class AnnouncementTests: XCTestCase {
 
     override func setUp() {
@@ -17,53 +17,84 @@ final class AnnouncementTests: XCTestCase {
         return TinyWebIdentity(member: member, device: device)
     }
 
-    private func lp(_ bytes: Data) -> Data {
-        var out = Data()
-        var len = UInt32(bytes.count).littleEndian
-        out.append(Data(bytes: &len, count: 4))
-        out.append(bytes)
-        return out
+    func testPayloadBytesAreExactBoxJSON() throws {
+        let payload = try Announcements.encodePayload(text: "Dinner at 5:30")
+        XCTAssertEqual(String(decoding: payload, as: UTF8.self), #"{"text":"Dinner at 5:30"}"#)
+        XCTAssertEqual(payload, Data(#"{"text":"Dinner at 5:30"}"#.utf8))
     }
 
-    private func u64(_ v: UInt64) -> Data {
-        var x = v.littleEndian
-        return Data(bytes: &x, count: 8)
-    }
-
-    func testAnnouncementDigestHandComputed() throws {
-        let ann = twFill(0x11, 16)
-        let member = twFill(0x31, 32)
-        let device = twFill(0x32, 32)
-        var input = Data("TWANN".utf8); input.append(0)
-        input.append(ann)
-        input.append(lp(Data("dinner is ready".utf8)))
-        input.append(u64(1_700_000_000))
-        input.append(member); input.append(device)
-        let expected = Data(SHA256.hash(data: input))
-        XCTAssertEqual(
-            try Digests.announcementDigest(
-                announcementId: ann, text: "dinner is ready",
-                createdAt: 1_700_000_000,
-                actorMemberPubkey: member, actorDevicePubkey: device),
-            expected)
-    }
-
-    func testRecordRoundTripAndEnvelope() throws {
-        let id = try XCTUnwrap(try? SodiumKit.randomBytes(count: 16))
+    func testEnvelopeRoundTripsThroughDecode() throws {
         let identity = try identity()
         let bytes = try Announcements.buildEnvelope(
-            announcementId: id, text: "Homework at seven.",
+            text: "Homework at seven.",
             identity: identity, now: 1_700_000_100
         )
         let envelope = try Envelope(decoding: bytes)
         XCTAssertEqual(envelope.header.contentType, TinyWebContentType.announcement)
         XCTAssertEqual(envelope.header.timestamp, 1_700_000_100)
-        let record = try Announcements.record(inEnvelopeBytes: bytes)
-        XCTAssertEqual(record.announcementId, id)
-        XCTAssertEqual(record.text, "Homework at seven.")
-        XCTAssertTrue(Announcements.verify(record))
+        XCTAssertEqual(envelope.header.senderPubkey, identity.device.publicKey)
         XCTAssertEqual(
-            try HouseAnnouncementRecord(decoding: record.encoded()), record)
+            String(decoding: envelope.payloadCiphertext, as: UTF8.self),
+            #"{"text":"Homework at seven."}"#)
+        XCTAssertTrue(Announcements.verifyEnvelope(envelope))
+        let payload = try Announcements.payload(inEnvelopeBytes: bytes)
+        XCTAssertEqual(payload.text, "Homework at seven.")
+        let node = try XCTUnwrap(Announcements.nodeAnnouncement(inEnvelopeBytes: bytes))
+        XCTAssertEqual(node.text, "Homework at seven.")
+        XCTAssertEqual(node.created_at, 1_700_000_100)
+        XCTAssertEqual(node.device_pubkey, identity.device.publicKey.twHex)
+        // The envelope carries no member pubkey; AppModel resolves
+        // it from the household roster by device pubkey.
+        XCTAssertEqual(node.member_pubkey, "")
+        XCTAssertEqual(node.announcement_id, "")
+    }
+
+    /// Server-shaped fixture: JSON payload, envelope signature
+    /// only (no record-internal signature), exactly as the box's
+    /// `build_house_announcement_envelope_with_keys` emits it.
+    func testServerShapedEnvelopeDecodesToNodeAnnouncement() throws {
+        let identity = try identity()
+        let payload = try Announcements.encodePayload(text: "Dinner at 5:30")
+        let header = EnvelopeHeader(
+            version: 1,
+            contentType: TinyWebContentType.announcement,
+            schemaVersion: 1,
+            timestamp: 1_700_000_200,
+            senderPubkey: identity.device.publicKey,
+            recipientsPubkey: [],
+            groupId: nil
+        )
+        let digest = try Digests.envelopeDigest(header: header, ciphertext: payload)
+        let signature = try SodiumKit.signDetached(
+            message: digest, secretKey: identity.device.secretKey)
+        let fixture = Envelope(
+            header: header,
+            payloadNonce: Data(repeating: 0, count: 24),
+            ephemeralPubkey: identity.device.publicKey,
+            payloadCiphertext: payload,
+            keywraps: [],
+            signature: signature
+        ).encoded()
+        let node = try XCTUnwrap(Announcements.nodeAnnouncement(inEnvelopeBytes: fixture))
+        XCTAssertEqual(node.text, "Dinner at 5:30")
+        XCTAssertEqual(node.created_at, 1_700_000_200)
+        XCTAssertEqual(node.device_pubkey, identity.device.publicKey.twHex)
+    }
+
+    func testEndpointAndRecentPathsDedupeToOne() throws {
+        let identity = try identity()
+        let bytes = try Announcements.buildEnvelope(
+            text: "dinner", identity: identity, now: 100)
+        var recent = try XCTUnwrap(Announcements.nodeAnnouncement(inEnvelopeBytes: bytes))
+        // AppModel resolves the member from the roster by device.
+        recent.member_pubkey = identity.member.publicKey.twHex
+        let endpoint = NodeAnnouncement(
+            text: "dinner",
+            member_pubkey: identity.member.publicKey.twHex,
+            device_pubkey: identity.device.publicKey.twHex,
+            created_at: 100)
+        XCTAssertEqual(recent.id, endpoint.id)
+        XCTAssertEqual(Announcements.merge([endpoint], with: [recent]).count, 1)
     }
 
     func testParentDetectionFromFlatRoles() {
