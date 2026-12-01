@@ -550,9 +550,9 @@ struct GiveSheet: View {
     }
 }
 
-/// Kitchen: the fridge is the family calendar (the existing
-/// Events list + create flow); lists are not built yet, so an
-/// honest placeholder card and no fake data.
+/// Kitchen: the fridge holds the family calendar (the existing
+/// Events list + create flow) and the chore chart; lists are
+/// not built yet, so an honest placeholder card and no fake data.
 struct KitchenView: View {
     @ObservedObject var model: AppModel
 
@@ -560,11 +560,13 @@ struct KitchenView: View {
         VStack(spacing: 0) {
             KitchenFamilyMapCard(model: model)
             listsCard
+            ChoreChartCard(model: model)
             EventsView(model: model, embedded: true)
         }
         .background(AppBackground())
         .navigationTitle("Kitchen")
         .onAppear { model.enterHouseRoom(.kitchen) }
+        .task { await model.loadChores() }
     }
 
     private var listsCard: some View {
@@ -580,6 +582,202 @@ struct KitchenView: View {
         .padding(.horizontal)
         .padding(.top, 10)
         .padding(.bottom, 6)
+    }
+}
+
+/// The chore chart on the fridge: every chore with its kid,
+/// its repeat and its state in plain words, plus the one right
+/// action for whoever is looking — the assigned kid marks done,
+/// a parent confirms / sends back / deletes, everyone else just
+/// reads the chart. A failed fetch says so here instead of
+/// showing an empty chart.
+struct ChoreChartCard: View {
+    @ObservedObject var model: AppModel
+    @State private var showAddChore = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Chore chart", systemImage: "checklist")
+                    .font(.subheadline).bold()
+                Spacer()
+                if model.iAmHouseholdParent {
+                    Button {
+                        showAddChore = true
+                    } label: {
+                        Label("Add a chore", systemImage: "plus")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if let notice = model.choreNotice {
+                Text(notice).font(.footnote).foregroundStyle(.red)
+            }
+            if let error = model.choresError, model.chores.isEmpty {
+                Text("Chores couldn't load: \(error)")
+                    .font(.subheadline).foregroundStyle(.red)
+            } else if model.chores.isEmpty {
+                Text("No chores yet — the chart is clear.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                if let error = model.choresError {
+                    Text("Couldn't refresh the chart: \(error)")
+                        .font(.footnote).foregroundStyle(.red)
+                }
+                ForEach(model.chores) { chore in
+                    ChoreRow(model: model, chore: chore)
+                    if chore.id != model.chores.last?.id {
+                        Divider()
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+        .sheet(isPresented: $showAddChore) {
+            AddChoreSheet(model: model)
+        }
+    }
+}
+
+/// One chore on the chart, with the action the viewer may take.
+struct ChoreRow: View {
+    @ObservedObject var model: AppModel
+    let chore: NodeChore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(chore.title).font(.subheadline).bold()
+                Spacer()
+                if model.iAmHouseholdParent {
+                    Button {
+                        Task { await model.deleteChore(chore) }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete \(chore.title)")
+                }
+            }
+            Text(detailLine)
+                .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                if model.isMyChore(chore), chore.state == "open" {
+                    Button("Mark done") {
+                        Task { await model.markChoreDone(chore) }
+                    }
+                    .buttonStyle(.glass)
+                    .font(.subheadline)
+                }
+                if model.iAmHouseholdParent, chore.state == "awaiting_confirmation" {
+                    Button("Confirm") {
+                        Task { await model.confirmChore(chore) }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .font(.subheadline)
+                    Button("Send back") {
+                        Task { await model.reopenChore(chore) }
+                    }
+                    .buttonStyle(.glass)
+                    .font(.subheadline)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// "Sam · to do · every day" — the repeat shows only when
+    /// the chore actually repeats.
+    private var detailLine: String {
+        var parts = [
+            model.userName(forPubkeyHex: chore.kid_pubkey),
+            chore.stateLabel,
+        ]
+        if let repeatLabel = chore.repeatKind.chartLabel {
+            parts.append(repeatLabel)
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Parent-only composer for a new chore: a title, one kid, and
+/// how often it repeats. Mirrors the intercom composer — the
+/// sheet stays open and shows `choreNotice` when the box says no.
+struct AddChoreSheet: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var kidPubkeyHex = ""
+    @State private var repeatKind: ChoreRepeat = .none
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Chore") {
+                    TextField("Title", text: $title)
+                }
+                Section("Who is it for?") {
+                    if model.users.isEmpty {
+                        Text("No family members to choose from yet.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        Picker("Kid", selection: $kidPubkeyHex) {
+                            ForEach(model.users, id: \.pubkey) { user in
+                                Text(user.username).tag(user.pubkey)
+                            }
+                        }
+                    }
+                }
+                Section("How often?") {
+                    Picker("Repeat", selection: $repeatKind) {
+                        ForEach(ChoreRepeat.allCases, id: \.self) { kind in
+                            Text(kind.pickerLabel).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if let notice = model.choreNotice {
+                    Text(notice).font(.footnote).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Add a chore")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        let choreTitle = title
+                        let kid = kidPubkeyHex
+                        let kind = repeatKind
+                        Task {
+                            await model.createChore(
+                                title: choreTitle, kidPubkeyHex: kid,
+                                repeatKind: kind)
+                            if model.choreNotice == nil { dismiss() }
+                        }
+                    }
+                    .disabled(
+                        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || kidPubkeyHex.isEmpty
+                    )
+                }
+            }
+            .onAppear {
+                model.choreNotice = nil
+                if kidPubkeyHex.isEmpty {
+                    kidPubkeyHex = model.users.first?.pubkey ?? ""
+                }
+            }
+        }
     }
 }
 

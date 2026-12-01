@@ -40,6 +40,8 @@ public enum TinyWebContentType {
     public static let lobbySignal: UInt32 = 178
     public static let announcement: UInt32 = 179
     public static let eventRsvp: UInt32 = 180
+    public static let choreDefinition: UInt32 = 181
+    public static let choreUpdate: UInt32 = 182
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1505,6 +1507,30 @@ public extension TinyWebClient {
     /// POST /content/submit — photo-comment envelope, same as reactions.
     @discardableResult
     func submitPhotoComment(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    // Chore chart (definitions 181, updates 182)
+
+    /// GET /chores (signed). The box's folded view of the chart:
+    /// every chore with its current state, as `NodeChore` rows.
+    func getChores() async throws -> [NodeChore] {
+        struct Reply: Decodable { var chores: [NodeChore]; var count: Int? }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/chores", signed: true
+        ))
+        return reply.chores
+    }
+
+    /// POST /content/submit — the chore-definition envelope path.
+    @discardableResult
+    func submitChoreDefinition(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    /// POST /content/submit — the chore-update envelope path.
+    @discardableResult
+    func submitChoreUpdate(_ envelopeBytes: Data) async throws -> String {
         try await submitContent(envelopeBytes)
     }
 
