@@ -852,6 +852,33 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Game set-out failures name the game and the failure in
+    /// plain words (Game Room redesign, Nov 27, 2026), e.g.
+    /// "Chess didn't set out — the box didn't answer." All other
+    /// failures keep the existing `surface(_:)` wording.
+    private func surfaceSetOutError(_ error: Error, gameName: String) {
+        let friendly = FriendlyError.message(for: error)
+        let reason: String
+        switch friendly {
+        case FriendlyError.boxNotAnswering:
+            reason = "the box didn't answer"
+        case FriendlyError.cantReachBox:
+            reason = "the family box can't be reached"
+        case FriendlyError.notPartOfFamily:
+            reason = "this phone isn't part of the family yet"
+        case FriendlyError.somethingWentWrong:
+            reason = "something went wrong"
+        default:
+            var text = friendly
+            while text.hasSuffix(".") { text.removeLast() }
+            if let first = text.first {
+                text = first.lowercased() + text.dropFirst()
+            }
+            reason = text
+        }
+        errorMessage = "\(gameName) didn't set out — \(reason)."
+    }
+
     /// True while a loader's captured family is still the one on
     /// screen: same generation and same signed client object.
     private func isCurrentFamily(generation: Int, client: TinyWebClient) -> Bool {
@@ -4116,7 +4143,7 @@ public final class AppModel: ObservableObject {
             housePath = [.gameRoom, .gameMatch(gameId.twHex)]
             startGamePolling()
             await refreshGames()
-        } catch { surface(error) }
+        } catch { surfaceSetOutError(error, gameName: gameKindTitle(gameKind)) }
     }
 
     public func makeGameMove(game: FoldedGame, path: [Int]) async {
@@ -4320,7 +4347,7 @@ public final class AppModel: ObservableObject {
             housePath = [.gameRoom, .gameMatch(gameId.twHex)]
             startGamePolling()
             await refreshGames()
-        } catch { surface(error) }
+        } catch { surfaceSetOutError(error, gameName: "Drawing Telephone") }
     }
 
     public func postTelephonePhrase(game: FoldedGame, text: String) async {
@@ -4372,7 +4399,7 @@ public final class AppModel: ObservableObject {
             housePath = [.gameRoom, .gameMatch(gameId.twHex)]
             startGamePolling()
             await refreshGames()
-        } catch { surface(error) }
+        } catch { surfaceSetOutError(error, gameName: gameKindTitle(kind)) }
     }
 
     /// Upload the canvas to the blob store, then post the
@@ -4431,7 +4458,7 @@ public final class AppModel: ObservableObject {
             housePath = [.gameRoom, .gameMatch(gameId.twHex)]
             startGamePolling()
             await refreshGames()
-        } catch { surface(error) }
+        } catch { surfaceSetOutError(error, gameName: "Trivia night") }
     }
 
     public func postTriviaAnswer(game: FoldedGame, choice: Int) async {
@@ -4472,7 +4499,7 @@ public final class AppModel: ObservableObject {
             housePath = [.gameRoom, .gameMatch(gameId.twHex)]
             startGamePolling()
             await refreshGames()
-        } catch { surface(error) }
+        } catch { surfaceSetOutError(error, gameName: "Tournament") }
     }
 
     public func resignGame(game: FoldedGame) async {

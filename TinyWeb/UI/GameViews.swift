@@ -20,6 +20,9 @@ struct GameRoomView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ErrorBanner(model: model)
                 tableSection
+                shelfSection
+                groupEventsSection
+                pickerSection
                 trophySection
                 lobbySection
             }
@@ -34,9 +37,42 @@ struct GameRoomView: View {
         }
     }
 
+    /// SF Symbol (or the chess glyph) for a game kind, shared
+    /// by the table cards and the shelf tiles.
+    @ViewBuilder
+    private func gameIcon(_ gameKind: String) -> some View {
+        if gameKind == "chess" {
+            Text("♞").font(.title)
+        } else {
+            Image(systemName: gameSymbol(gameKind)).font(.title2)
+        }
+    }
+
+    private func gameSymbol(_ gameKind: String) -> String {
+        switch gameKind {
+        case "connectfour": return "square.grid.3x3.fill"
+        case "dominoes": return "rectangle.split.2x1"
+        case "backgammon": return "dice"
+        case "battleship": return "target"
+        case "crazyeights": return "rectangle.stack.fill"
+        case "telephone": return "scribble.variable"
+        case "tournament": return "trophy"
+        case "trivia": return "questionmark.circle"
+        case "pictionary": return "pencil.and.scribble"
+        case "charades": return "theatermasks"
+        default: return "checkerboard.rectangle"
+        }
+    }
+
+    private func iPlay(_ game: FoldedGame) -> Bool {
+        game.players.contains {
+            $0.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame
+        }
+    }
+
     private var tableSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("The table").font(.title3).bold()
+            Text("On the table").font(.title3).bold()
             // Finished games put themselves away (William,
             // Nov 20, 2026): the table holds only games still
             // being played; finished ones live on the shelf.
@@ -48,38 +84,20 @@ struct GameRoomView: View {
             ForEach(onTable, id: \.gameIdHex) { game in
                 NavigationLink(value: HouseDestination.gameMatch(game.gameIdHex)) {
                     HStack(spacing: 12) {
-                        if game.gameKind == "chess" {
-                            Text("♞").font(.title)
-                        } else if game.gameKind == "connectfour" {
-                            Image(systemName: "square.grid.3x3.fill").font(.title2)
-                        } else if game.gameKind == "dominoes" {
-                            Image(systemName: "rectangle.split.2x1").font(.title2)
-                        } else if game.gameKind == "backgammon" {
-                            Image(systemName: "dice").font(.title2)
-                        } else if game.gameKind == "battleship" {
-                            Image(systemName: "target").font(.title2)
-                        } else if game.gameKind == "crazyeights" {
-                            Image(systemName: "rectangle.stack.fill").font(.title2)
-                        } else if game.gameKind == "telephone" {
-                            Image(systemName: "scribble.variable").font(.title2)
-                        } else if game.gameKind == "tournament" {
-                            Image(systemName: "trophy").font(.title2)
-                        } else if game.gameKind == "trivia" {
-                            Image(systemName: "questionmark.circle").font(.title2)
-                        } else if game.gameKind == "pictionary" {
-                            Image(systemName: "pencil.and.scribble").font(.title2)
-                        } else if game.gameKind == "charades" {
-                            Image(systemName: "theatermasks").font(.title2)
-                        } else {
-                            Image(systemName: "checkerboard.rectangle").font(.title2)
-                        }
+                        gameIcon(game.gameKind)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(gameKindTitle(game.gameKind)) — \(playerNames(game))")
+                            Text(gameKindTitle(game.gameKind))
                                 .font(.headline).lineLimit(1)
+                            Text(playerNames(game))
+                                .font(.subheadline).lineLimit(1)
                             Text(gameStatusText(model: model, game: game))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
+                        Text(iPlay(game) ? "Play" : "Watch")
+                            .font(.caption).bold()
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.secondary.opacity(0.15), in: Capsule())
                         Image(systemName: "chevron.right")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -89,6 +107,95 @@ struct GameRoomView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    private var shelfTiles: [(kind: String, name: String, caption: String, symbol: String)] {
+        [
+            ("checkers", "Checkers", "2 players · 10 min", "checkerboard.rectangle"),
+            ("chess", "Chess", "2 players · 20 min", "crown.fill"),
+            ("connectfour", "Connect Four", "2 players · 5 min", "square.grid.3x3.fill"),
+            ("dominoes", "Dominoes", "2–4 players · 15 min", "rectangle.split.2x1"),
+            ("backgammon", "Backgammon", "2 players · 15 min", "dice"),
+            ("battleship", "Battleship", "2 players · 10 min", "target"),
+            ("crazyeights", "Crazy Eights", "2–5 players · 10 min", "rectangle.stack.fill"),
+            ("telephone", "Drawing Telephone", "4+ players · 15 min", "scribble.variable"),
+            ("pictionary", "Pictionary", "4+ players · 15 min", "pencil.and.scribble"),
+        ]
+    }
+
+    private var shelfSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Game shelf").font(.title3).bold()
+            Text("Tap one to set it out")
+                .font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                ForEach(shelfTiles, id: \.kind) { tile in
+                    Button {
+                        pickingFor = tile.kind
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: tile.symbol).font(.title2)
+                            Text(tile.name)
+                                .font(.subheadline).bold().lineLimit(1)
+                            Text(tile.caption)
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12).padding(.horizontal, 4)
+                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            // Charades stays off the shelf while the lobby is
+            // voice-only (William, Nov 20, 2026) — it needs
+            // a camera. The game itself stays in the code.
+        }
+    }
+
+    private var groupEventsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Group events").font(.title3).bold()
+            HStack(spacing: 10) {
+                Button {
+                    pickingTournamentKind = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "trophy").font(.title3)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Tournament").font(.subheadline).bold()
+                            Text("Family cup").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10).padding(.horizontal, 12)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+                Button {
+                    pickingFor = "trivia"
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "questionmark.circle").font(.title3)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Trivia night").font(.subheadline).bold()
+                            Text("Group quiz").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10).padding(.horizontal, 12)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var pickerSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if pickingTournamentKind {
                 Text("What is the cup played at?").font(.headline)
                 ForEach(["checkers", "chess", "connectfour", "dominoes", "backgammon", "battleship", "crazyeights"], id: \.self) { kind in
@@ -261,88 +368,6 @@ struct GameRoomView: View {
                     }
                     Button("Cancel") { pickingFor = nil }
                 }
-            } else {
-                Button {
-                    pickingFor = "checkers"
-                } label: {
-                    Label("Set out checkers", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                Button {
-                    pickingFor = "chess"
-                } label: {
-                    Label("Set out chess", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingFor = "connectfour"
-                } label: {
-                    Label("Set out Connect Four", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingFor = "dominoes"
-                } label: {
-                    Label("Set out dominoes", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingFor = "backgammon"
-                } label: {
-                    Label("Set out backgammon", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingFor = "battleship"
-                } label: {
-                    Label("Set out battleship", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingFor = "crazyeights"
-                } label: {
-                    Label("Set out crazy eights", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingFor = "telephone"
-                } label: {
-                    Label("Set out drawing telephone", systemImage: "plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingTournamentKind = true
-                } label: {
-                    Label("Set out a tournament", systemImage: "trophy")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingFor = "trivia"
-                } label: {
-                    Label("Set out trivia night", systemImage: "questionmark.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                Button {
-                    pickingFor = "pictionary"
-                } label: {
-                    Label("Set out pictionary", systemImage: "pencil.and.scribble")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                // Charades is off the list while the lobby
-                // is voice-only (William, Nov 20, 2026) —
-                // it needs a camera. The game itself stays
-                // in the code for if video returns.
             }
         }
     }
@@ -365,19 +390,19 @@ struct GameRoomView: View {
                         Label(leader, systemImage: "trophy.fill")
                             .font(.subheadline).fontWeight(.semibold)
                     }
-                    ForEach(trophyLines, id: \.kind) { line in
-                        HStack {
-                            Text(gameKindTitle(line.kind))
-                            Spacer()
-                            Text(line.text).foregroundStyle(.secondary)
-                        }
-                        .font(.subheadline)
-                    }
-                    ForEach(recentResults, id: \.self) { result in
-                        Text(result)
-                            .font(.caption).foregroundStyle(.secondary)
+                    NavigationLink {
+                        TrophyShelfDetailView(
+                            leader: cupLeader,
+                            trophyLines: trophyLines,
+                            recentResults: recentResults)
+                    } label: {
+                        Text("See all")
+                            .font(.subheadline)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
             }
         }
     }
@@ -430,15 +455,54 @@ struct GameRoomView: View {
     }
 }
 
+/// Full trophy shelf: standings and recent results, one tap
+/// down from the compact card in the Game Room. Content is the
+/// existing rendering, moved unchanged from the room.
+struct TrophyShelfDetailView: View {
+    let leader: String?
+    let trophyLines: [(kind: String, text: String)]
+    let recentResults: [String]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                if let leader {
+                    Label(leader, systemImage: "trophy.fill")
+                        .font(.subheadline).fontWeight(.semibold)
+                }
+                ForEach(trophyLines, id: \.kind) { line in
+                    HStack {
+                        Text(gameKindTitle(line.kind))
+                        Spacer()
+                        Text(line.text).foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline)
+                }
+                ForEach(recentResults, id: \.self) { result in
+                    Text(result)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+        .background(AppBackground())
+        .navigationTitle("Trophy shelf")
+    }
+}
+
 /// The game-room voice lobby on the room and match screens.
 struct GameRoomVoiceLobbySection: View {
     @ObservedObject var model: AppModel
+    @AppStorage("hasJoinedLobbyOnce") private var hasJoinedLobbyOnce = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Voice lobby").font(.title3).bold()
-            Text("Step in and talk while you play — a standing room, not a call. It never rings anyone.")
-                .font(.caption).foregroundStyle(.secondary)
+            if !hasJoinedLobbyOnce {
+                Text("Step in and talk while you play — a standing room, not a call. It never rings anyone.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !model.gameRoomLobbyOccupants.isEmpty {
                 Text(occupantLine)
                     .font(.subheadline)
@@ -451,7 +515,7 @@ struct GameRoomVoiceLobbySection: View {
                     Image(systemName: "person.3.fill")
                         .foregroundStyle(model.isGameRoomLobbyLive ? .green : .secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.isGameRoomLobbyLive ? "Someone is in the lobby" : "Lobby is quiet")
+                        Text(model.isGameRoomLobbyLive ? "Someone is in the lobby" : "Quiet right now")
                             .font(.subheadline).bold()
                         if full {
                             Text("Full — \(GameRoomLobby.maxOccupants) people max")
@@ -462,7 +526,12 @@ struct GameRoomVoiceLobbySection: View {
                     if full {
                         Text("Full").font(.subheadline).bold().foregroundStyle(.secondary)
                     } else {
-                        Button("Join") { Task { await model.joinGameRoomLobby() } }
+                        Button("Join") {
+                            Task {
+                                await model.joinGameRoomLobby()
+                                if model.isInGameRoomLobby { hasJoinedLobbyOnce = true }
+                            }
+                        }
                             .buttonStyle(.glassProminent)
                             .disabled(model.callPhase.isActive || model.isInGroupCall)
                             .accessibilityIdentifier("gamelobby.join")
