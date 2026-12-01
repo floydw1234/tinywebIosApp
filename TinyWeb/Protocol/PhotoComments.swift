@@ -1,14 +1,35 @@
 import Foundation
 
 /// JSON payload inside a photo-comment envelope (content type
-/// 176): `{"photo":"<blob id hex>","text":"<comment>"}`.
+/// 176), exactly the seven fields the box's
+/// `parse_photo_comment_payload` (photocomments.rs) requires:
+/// `{"photo":"<hex32>","text":"<text>","comment_id":"<hex16>",
+/// "actor_member_pubkey":"<hex32>","actor_device_pubkey":"<hex32>",
+/// "created_at":<u64>,"signature":"<hex64>"}`. Hex is lowercase;
+/// keys are 64 chars, `comment_id` 32, `signature` 128. The
+/// signature is Ed25519 by the DEVICE key over
+/// `Digests.photoCommentDigest`.
 public struct PhotoCommentPayload: Codable, Equatable {
     public var photo: String
     public var text: String
+    public var comment_id: String
+    public var actor_member_pubkey: String
+    public var actor_device_pubkey: String
+    public var created_at: UInt64
+    public var signature: String
 
-    public init(photo: String, text: String) {
-        self.photo = photo
+    public init(
+        photo: String, text: String, comment_id: String,
+        actor_member_pubkey: String, actor_device_pubkey: String,
+        created_at: UInt64, signature: String
+    ) {
+        self.photo = photo.lowercased()
         self.text = text
+        self.comment_id = comment_id.lowercased()
+        self.actor_member_pubkey = actor_member_pubkey.lowercased()
+        self.actor_device_pubkey = actor_device_pubkey.lowercased()
+        self.created_at = created_at
+        self.signature = signature.lowercased()
     }
 }
 
@@ -316,10 +337,37 @@ public enum BlobAnnouncements {
 /// the reaction envelope submit path: the JSON record is carried
 /// in the clear and the envelope is signed by the DEVICE key.
 public enum PhotoComments {
-    /// Canonical JSON bytes for a comment payload (sorted keys).
-    public static func encodePayload(photoBlobIdHex: String, text: String) throws -> Data {
+    /// Canonical JSON bytes for a comment payload (sorted keys):
+    /// the one construction path for a payload — it computes the
+    /// TWPHOTO digest and signs it with the identity's DEVICE key,
+    /// so every payload carries all seven box-required fields.
+    /// `createdAt` is the value `buildEnvelope` also uses for the
+    /// envelope header timestamp.
+    public static func encodePayload(
+        photoBlobIdHex: String,
+        text: String,
+        commentId: Data,
+        identity: TinyWebIdentity,
+        createdAt: UInt64
+    ) throws -> Data {
         let normalizedPhoto = photoBlobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let payload = PhotoCommentPayload(photo: normalizedPhoto, text: text)
+        let digest = try Digests.photoCommentDigest(
+            photoBlobId: try TinyWebHex.decode(normalizedPhoto),
+            commentId: commentId,
+            actorMemberPubkey: identity.member.publicKey,
+            actorDevicePubkey: identity.device.publicKey,
+            createdAt: createdAt,
+            text: text)
+        let signature = try SodiumKit.signDetached(
+            message: digest, secretKey: identity.device.secretKey)
+        let payload = PhotoCommentPayload(
+            photo: normalizedPhoto,
+            text: text,
+            comment_id: commentId.twHex,
+            actor_member_pubkey: identity.memberPubkeyHex,
+            actor_device_pubkey: identity.devicePubkeyHex,
+            created_at: createdAt,
+            signature: signature.twHex)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(payload)
@@ -335,7 +383,10 @@ public enum PhotoComments {
         identity: TinyWebIdentity,
         now: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) throws -> Data {
-        let payload = try encodePayload(photoBlobIdHex: photoBlobIdHex, text: text)
+        let commentId = try SodiumKit.randomBytes(count: 16)
+        let payload = try encodePayload(
+            photoBlobIdHex: photoBlobIdHex, text: text,
+            commentId: commentId, identity: identity, createdAt: now)
         let header = EnvelopeHeader(
             version: 1,
             contentType: TinyWebContentType.photoComment,
