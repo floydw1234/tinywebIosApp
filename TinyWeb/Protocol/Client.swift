@@ -1132,6 +1132,7 @@ public extension TinyWebClient {
             "approver_device_pubkey": approverDevicePubkeyHex,
             "presence_nonce": presenceNonceHex,
             "presence_signature": presenceSignatureHex,
+            "approval_version": NSNumber(value: 2),
         ]
         for (key, value) in identification { fields[key] = value }
         if let role {

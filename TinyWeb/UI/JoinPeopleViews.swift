@@ -242,35 +242,7 @@ struct ApproveJoinCard: View {
                     }
                 } else {
                     ForEach(model.nearbyJoiners) { nearby in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(nearby.displayName)
-                                        .foregroundStyle(nearby.band.isWeak ? .secondary : .primary)
-                                    Text(nearby.band.label)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                            }
-                            if let rowError = model.joinApprovalError(for: nearby) {
-                                Text(rowError)
-                                    .font(.subheadline).foregroundStyle(.red)
-                            }
-                            Button {
-                                Task { await model.approveNearbyJoin(nearby) }
-                            } label: {
-                                HStack {
-                                    if model.approvingJoinerCode == nearby.pending.approvalKey {
-                                        ProgressView()
-                                    }
-                                    Text("Allow \(nearby.displayName) to join")
-                                        .frame(maxWidth: .infinity)
-                                }
-                            }
-                            .buttonStyle(.glassProminent)
-                            .disabled(model.isPresenceApproving)
-                        }
+                        NearbyJoinerApprovalRow(model: model, nearby: nearby)
                     }
                 }
                 if let joiner = model.pendingJoiner {
@@ -292,10 +264,98 @@ struct ApproveJoinCard: View {
         .onAppear {
             model.startParentInvite()
             model.startNearbyPresenceScan()
+            Task { await model.loadFamilyPermissions() }
         }
         .onDisappear {
             model.stopParentInvite()
             model.stopNearbyPresenceScan()
+        }
+    }
+}
+
+/// One nearby joiner: role/sponsor pickers and the Allow action.
+private struct NearbyJoinerApprovalRow: View {
+    @ObservedObject var model: AppModel
+    let nearby: NearbyJoiner
+
+    @State private var selectedRole: FamilyRole = .user
+    @State private var sponsorMemberId: String?
+
+    private var selectableRoles: [FamilyRole] {
+        FamilyPermissions.joinApprovalSelectableRoles(
+            approverIsFounder: model.isFamilyFounder)
+    }
+
+    private var sponsorCandidates: [FamilyMemberRole] {
+        model.familyRoles.filter {
+            $0.member.caseInsensitiveCompare(nearby.pending.memberPubkey) != .orderedSame
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(nearby.displayName)
+                        .foregroundStyle(nearby.band.isWeak ? .secondary : .primary)
+                    Text(nearby.band.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Role").font(.subheadline).foregroundStyle(.secondary)
+                Picker("Role", selection: $selectedRole) {
+                    ForEach(FamilyPermissions.joinApprovalOfferedRoles, id: \.self) { role in
+                        Text(role.displayName).tag(role)
+                    }
+                }
+                .pickerStyle(.segmented)
+                if !model.isFamilyFounder {
+                    Text("Only the founder can add a super user.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: selectedRole) { _, newRole in
+                if newRole != .fledgling { sponsorMemberId = nil }
+            }
+            if selectedRole == .fledgling {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Sponsor").font(.subheadline).foregroundStyle(.secondary)
+                    Picker("Sponsor", selection: $sponsorMemberId) {
+                        Text("Pick a sponsor").tag(String?.none)
+                        ForEach(sponsorCandidates) { entry in
+                            Text(entry.name ?? entry.member).tag(String?.some(entry.member))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+            if let rowError = model.joinApprovalError(for: nearby) {
+                Text(rowError)
+                    .font(.subheadline).foregroundStyle(.red)
+            }
+            Button {
+                Task {
+                    await model.approveNearbyJoin(
+                        nearby, role: selectedRole,
+                        fledglingSponsorMemberPubkey: sponsorMemberId)
+                }
+            } label: {
+                HStack {
+                    if model.approvingJoinerCode == nearby.pending.approvalKey {
+                        ProgressView()
+                    }
+                    Text("Allow \(nearby.displayName) to join")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(
+                model.isPresenceApproving
+                || !selectableRoles.contains(selectedRole)
+                || (selectedRole == .fledgling && sponsorMemberId == nil))
         }
     }
 }

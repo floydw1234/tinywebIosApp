@@ -101,6 +101,31 @@ final class EnrollmentApprovalTests: XCTestCase {
         )) { XCTAssertEqual($0 as? DigestError, .invalidCertHashLength) }
     }
 
+    /// Cross-check against the Rust `enrollment_approval_v2_known_answer`
+    /// vector: fledgling role byte with a sponsor pubkey.
+    func testEnrollmentApprovalDigestV2KnownAnswer() throws {
+        let digest = try Digests.enrollmentApprovalDigestV2(
+            memberPubkey: Data(repeating: 0x11, count: 32),
+            devicePubkey: Data(repeating: 0x22, count: 32),
+            certHash: Data(repeating: 0x33, count: 32),
+            timestamp: 1_700_000_000,
+            roleByte: FamilyRole.fledgling.enrollmentApprovalRoleByte,
+            sponsorOrZero: Data(repeating: 0x44, count: 32)
+        )
+        XCTAssertEqual(
+            digest.twHex,
+            "bcced1d9d1347ea16d22384fca13e1dacc08ae7543b489650f0805960ffac4aa"
+        )
+        XCTAssertThrowsError(try Digests.enrollmentApprovalDigestV2(
+            memberPubkey: Data(repeating: 0x11, count: 32),
+            devicePubkey: Data(repeating: 0x22, count: 32),
+            certHash: Data(repeating: 0x33, count: 32),
+            timestamp: 1_700_000_000,
+            roleByte: 0,
+            sponsorOrZero: Data(repeating: 0, count: 31)
+        )) { XCTAssertEqual($0 as? DigestError, .invalidIdLength("sponsor_or_zero")) }
+    }
+
     /// Metas stored before `deviceCertHex` existed still decode.
     func testOldEnrollmentMetaWithoutCertStillDecodes() throws {
         let json = #"""
@@ -204,6 +229,77 @@ final class EnrollmentApprovalTests: XCTestCase {
             role: .fledgling, fledglingSponsorMemberPubkey: "cc")
         XCTAssertEqual(approveFields["role"] as? String, "fledgling")
         XCTAssertEqual(approveFields["fledgling_sponsor_member_pubkey"] as? String, "cc")
+        XCTAssertEqual(approveFields["approval_version"] as? Int, 2)
+    }
+
+    func testEnrollApproveAlwaysPostsApprovalVersion2() async throws {
+        var approveFields: [String: Any] = [:]
+        let client = stubClient { request in
+            approveFields = (try? JSONSerialization.jsonObject(
+                with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
+            return (200, Data(#"{"status":"approved","member_pubkey":"aa","device_pubkey":"bb","approver":"parent"}"#.utf8))
+        }
+        _ = try await client.enrollApprove(
+            code: "c1", timestamp: 1, signatureHex: "00",
+            approverMemberPubkeyHex: "dd", approverDevicePubkeyHex: "ee",
+            presenceNonceHex: "00", presenceSignatureHex: "00")
+        XCTAssertEqual(approveFields["approval_version"] as? Int, 2)
+    }
+
+    func testApprovePendingJoinFledglingWithoutSponsorBlocked() async throws {
+        let store = InMemoryEnrollmentStore()
+        let parentMember = try SodiumKit.generateSignKeyPair()
+        let parentDevice = try SodiumKit.generateSignKeyPair()
+        try store.saveMemberSeed(parentMember.seed)
+        try store.saveDeviceSeed(parentDevice.seed)
+        try store.saveMeta(EnrollmentMeta(
+            displayName: "Parent",
+            deviceLabel: "Parent iPhone",
+            memberPubkey: parentMember.publicKey.twHex,
+            devicePubkey: parentDevice.publicKey.twHex,
+            phase: .enrolled))
+        let client = stubClient { _ in
+            XCTFail("approve must not be sent without a fledgling sponsor")
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(store: store, client: client, now: { self.fixedNow })
+        let pending = PendingJoiner(
+            code: "abc",
+            displayName: "Kid",
+            deviceLabel: "Phone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            certHash: String(repeating: "c", count: 64),
+            expiresAt: 0)
+        do {
+            _ = try await manager.approvePendingJoin(
+                pending,
+                presenceNonceHex: String(repeating: "ab", count: 32),
+                presenceSignatureHex: String(repeating: "cd", count: 64),
+                role: .fledgling, fledglingSponsorMemberPubkey: nil)
+            XCTFail("expected fledgling without sponsor to be refused")
+        } catch let error as TinyWebClientError {
+            if case .decoding(let message) = error {
+                XCTAssertTrue(message.contains("sponsor"))
+            } else {
+                XCTFail("unexpected error \(error)")
+            }
+        }
+    }
+
+    func testJoinApprovalSuperUserNotSelectableForNonFounder() {
+        XCTAssertEqual(
+            FamilyPermissions.joinApprovalOfferedRoles,
+            [.user, .superUser, .fledgling])
+        XCTAssertEqual(
+            FamilyPermissions.joinApprovalSelectableRoles(approverIsFounder: true),
+            [.user, .superUser, .fledgling])
+        XCTAssertEqual(
+            FamilyPermissions.joinApprovalSelectableRoles(approverIsFounder: false),
+            [.user, .fledgling])
+        XCTAssertFalse(
+            FamilyPermissions.joinApprovalSelectableRoles(approverIsFounder: false)
+                .contains(.superUser))
     }
 
 }

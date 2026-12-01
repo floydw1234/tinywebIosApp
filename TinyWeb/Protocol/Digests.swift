@@ -217,6 +217,35 @@ public enum Digests {
         ]))
     }
 
+    /// SHA256("TWENROLLAPPROVE2\0" || member_pk || device_pk ||
+    /// cert_hash || u64le(timestamp) || role_byte || sponsor_or_zero)
+    /// where sponsor_or_zero is 32 zero bytes unless the role is
+    /// fledgling and a sponsor member pubkey is bound.
+    public static func enrollmentApprovalDigestV2(
+        memberPubkey: Data,
+        devicePubkey: Data,
+        certHash: Data,
+        timestamp: UInt64,
+        roleByte: UInt8,
+        sponsorOrZero: Data
+    ) throws -> Data {
+        guard memberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard devicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        guard certHash.count == 32 else { throw DigestError.invalidCertHashLength }
+        guard sponsorOrZero.count == 32 else {
+            throw DigestError.invalidIdLength("sponsor_or_zero")
+        }
+        return sha256(concat([
+            Data("TWENROLLAPPROVE2\0".utf8),
+            memberPubkey,
+            devicePubkey,
+            certHash,
+            u64le(timestamp),
+            Data([roleByte]),
+            sponsorOrZero,
+        ]))
+    }
+
     // MARK: - TWPRESENCE (Bluetooth presence proof, SETUP_API.md)
 
     /// SHA256("TWPRESENCE\0" || nonce_bytes || enrollment_id_bytes

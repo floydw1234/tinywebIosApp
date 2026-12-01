@@ -759,9 +759,23 @@ public final class EnrollmentManager {
         let joinerMember = try TinyWebHex.decode(pending.memberPubkey)
         let joinerDevice = try TinyWebHex.decode(pending.devicePubkey)
         let timestamp = nowProvider()
-        let digest = try Digests.enrollmentApprovalDigest(
+        let effectiveRole = role ?? .user
+        if effectiveRole == .fledgling,
+           fledglingSponsorMemberPubkey == nil
+            || fledglingSponsorMemberPubkey?.isEmpty == true {
+            throw TinyWebClientError.decoding(
+                "A fledgling needs a sponsor: pick a sponsor first.")
+        }
+        var sponsorOrZero = Data(repeating: 0, count: 32)
+        if effectiveRole == .fledgling,
+           let fledglingSponsorMemberPubkey {
+            sponsorOrZero = try TinyWebHex.decode(fledglingSponsorMemberPubkey)
+        }
+        let digest = try Digests.enrollmentApprovalDigestV2(
             memberPubkey: joinerMember, devicePubkey: joinerDevice,
-            certHash: certHash, timestamp: timestamp
+            certHash: certHash, timestamp: timestamp,
+            roleByte: effectiveRole.enrollmentApprovalRoleByte,
+            sponsorOrZero: sponsorOrZero
         )
         let signature = try SodiumKit.signDetached(
             message: digest, secretKey: approver.device.secretKey

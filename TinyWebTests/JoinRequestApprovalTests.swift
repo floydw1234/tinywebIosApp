@@ -236,11 +236,14 @@ final class JoinRequestApprovalTests: XCTestCase {
         XCTAssertEqual(fields["presence_nonce"] as? String, nonceHex)
         XCTAssertEqual(fields["presence_signature"] as? String, presenceSignatureHex)
         let signature = try TinyWebHex.decode(XCTUnwrap(fields["signature"] as? String))
-        let digest = try Digests.enrollmentApprovalDigest(
+        XCTAssertEqual(fields["approval_version"] as? Int, 2)
+        let digest = try Digests.enrollmentApprovalDigestV2(
             memberPubkey: joiner.member.publicKey,
             devicePubkey: joiner.device.publicKey,
             certHash: joiner.certHash,
-            timestamp: fixedNow)
+            timestamp: fixedNow,
+            roleByte: FamilyRole.user.enrollmentApprovalRoleByte,
+            sponsorOrZero: Data(repeating: 0, count: 32))
         XCTAssertTrue(SodiumKit.verifyDetached(
             signature: signature, message: digest, publicKey: parent.device.publicKey))
         XCTAssertFalse(SodiumKit.verifyDetached(
@@ -298,6 +301,62 @@ final class JoinRequestApprovalTests: XCTestCase {
         XCTAssertFalse(rowError.isEmpty)
         XCTAssertFalse(model.isPresenceApproving)
         XCTAssertEqual(model.knownPendingJoiners.map(\.code), [code])
+    }
+
+    @MainActor
+    func testApproveNearbyJoinFledglingWithoutSponsorBlockedClientSide() async throws {
+        let store = InMemoryEnrollmentStore()
+        _ = try makeParent(store: store)
+        var paths: [String] = []
+        let client = stubClient { request in
+            paths.append(request.url?.path ?? "")
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let model = makeModel(store: store, client: client)
+        let pending = PendingJoiner(
+            code: "abc123",
+            displayName: "Alex",
+            deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            certHash: String(repeating: "c", count: 64),
+            expiresAt: 4_102_444_800)
+        let nearby = NearbyJoiner(
+            pending: pending, peripheralId: UUID(), displayName: "Alex", rssi: -50)
+
+        await model.approveNearbyJoin(nearby, role: .fledgling, fledglingSponsorMemberPubkey: nil)
+
+        XCTAssertFalse(paths.contains { $0.hasSuffix("/enroll/approve") })
+        XCTAssertEqual(
+            model.joinApprovalError(for: nearby),
+            "A fledgling needs a sponsor: pick a sponsor first.")
+    }
+
+    @MainActor
+    func testApproveNearbyJoinSuperUserBlockedForNonFounder() async throws {
+        let store = InMemoryEnrollmentStore()
+        _ = try makeParent(store: store)
+        let client = stubClient { _ in
+            XCTFail("approve must not run for super user from a non-founder")
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let model = makeModel(store: store, client: client)
+        let pending = PendingJoiner(
+            code: "abc123",
+            displayName: "Alex",
+            deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            certHash: String(repeating: "c", count: 64),
+            expiresAt: 4_102_444_800)
+        let nearby = NearbyJoiner(
+            pending: pending, peripheralId: UUID(), displayName: "Alex", rssi: -50)
+
+        await model.approveNearbyJoin(nearby, role: .superUser)
+
+        XCTAssertEqual(
+            model.joinApprovalError(for: nearby),
+            "Only the founder can add a super user.")
     }
 
 }

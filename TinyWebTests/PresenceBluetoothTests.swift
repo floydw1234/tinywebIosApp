@@ -448,8 +448,9 @@ final class PresenceBluetoothTests: XCTestCase {
         XCTAssertEqual(Set(fields.keys), [
             "code", "timestamp", "signature",
             "approver_member_pubkey", "approver_device_pubkey",
-            "presence_nonce", "presence_signature",
+            "presence_nonce", "presence_signature", "approval_version",
         ])
+        XCTAssertEqual(fields["approval_version"] as? Int, 2)
         XCTAssertEqual(fields["presence_nonce"] as? String, nonceHex)
         XCTAssertEqual(fields["presence_signature"] as? String, presenceSignatureHex)
         XCTAssertEqual(fields["approver_device_pubkey"] as? String,
@@ -458,10 +459,12 @@ final class PresenceBluetoothTests: XCTestCase {
         // enrollment approval digest with the parent device key.
         let signatureHex = try XCTUnwrap(fields["signature"] as? String)
         let signature = try TinyWebHex.decode(signatureHex)
-        let digest = try Digests.enrollmentApprovalDigest(
+        let digest = try Digests.enrollmentApprovalDigestV2(
             memberPubkey: joinerMember.publicKey,
             devicePubkey: joinerDevice.publicKey,
-            certHash: certHash, timestamp: fixedNow)
+            certHash: certHash, timestamp: fixedNow,
+            roleByte: FamilyRole.user.enrollmentApprovalRoleByte,
+            sponsorOrZero: Data(repeating: 0, count: 32))
         XCTAssertTrue(SodiumKit.verifyDetached(
             signature: signature, message: digest, publicKey: parent.device.publicKey))
     }
@@ -506,7 +509,7 @@ final class PresenceBluetoothTests: XCTestCase {
         XCTAssertEqual(Set(fields.keys), [
             "code_hash", "timestamp", "signature",
             "approver_member_pubkey", "approver_device_pubkey",
-            "presence_nonce", "presence_signature",
+            "presence_nonce", "presence_signature", "approval_version",
         ])
         XCTAssertEqual(fields["code_hash"] as? String, codeHash)
         XCTAssertNil(fields["code"])
