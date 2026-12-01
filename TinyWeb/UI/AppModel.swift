@@ -377,6 +377,16 @@ public final class AppModel: ObservableObject {
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Calls")
     private var householdDeviceCache: [String: [String]] = [:]
     @Published public private(set) var householdMembers: [HouseholdMember] = []
+
+    // Your devices (Settings: list + revoke my own devices)
+    /// My own devices from `GET /devices?member=`; last good list
+    /// is kept on a failed reload so a failure never looks empty.
+    @Published public private(set) var myDevices: [NodeDevice] = []
+    /// Plain-words failure for the Your devices section (a failed
+    /// load or a refused revoke); nil when the last one worked.
+    @Published public private(set) var myDevicesError: String?
+    /// True while `loadMyDevices()` is in flight.
+    @Published public private(set) var isLoadingMyDevices: Bool = false
     @Published public private(set) var announcements: [NodeAnnouncement] = []
     /// Plain failure for the intercom composer (post refused, etc.).
     @Published public var intercomNotice: String?
@@ -840,6 +850,15 @@ public final class AppModel: ObservableObject {
         joinApprovalErrors[nearby.pending.approvalKey]
     }
     public var myPubkeyHex: String? { meta?.memberPubkey }
+    /// This phone's own device pubkey, from the app identity.
+    public var myDevicePubkeyHex: String? {
+        signedClient?.identity?.devicePubkeyHex ?? meta?.devicePubkey
+    }
+    /// True when `device` is the device this phone is using.
+    public func isThisPhone(_ device: NodeDevice) -> Bool {
+        guard let mine = myDevicePubkeyHex, !mine.isEmpty else { return false }
+        return mine.lowercased() == device.device_pubkey.lowercased()
+    }
     public var hostServices: FeatureHostServices { FeatureHostServices(model: self) }
     public var visibleFeatures: [TinyWebFeature] {
         FeatureRegistry.visibleFeatures(
@@ -1038,6 +1057,7 @@ public final class AppModel: ObservableObject {
         chatPath = []
         housePath = []; houseBadges = [:]; houseRecentMessages = []
         householdMembers = []; householdDeviceCache = [:]
+        myDevices = []; myDevicesError = nil; isLoadingMyDevices = false
         announcements = []; intercomNotice = nil
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
@@ -2955,6 +2975,63 @@ public final class AppModel: ObservableObject {
             // breaks call diagnosis. Surface the failure instead.
             warningMessage = "Could not load household members. \(FriendlyError.message(for: error))"
         }
+    }
+
+    // MARK: Your devices
+
+    /// Loads my own devices (`GET /devices?member=` for my own
+    /// member pubkey). On failure the last good list stays and
+    /// `myDevicesError` says what happened in plain words, so a
+    /// failed load is never rendered as an empty list.
+    public func loadMyDevices() async {
+        guard let client = signedClient, let me = myPubkeyHex else { return }
+        let generation = familyGeneration
+        isLoadingMyDevices = true
+        defer { isLoadingMyDevices = false }
+        do {
+            let fetched = try await client.listDevices(memberHex: me)
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            myDevices = fetched
+            myDevicesError = nil
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            myDevicesError = FriendlyError.message(for: error)
+        }
+    }
+
+    /// Revokes one of my own devices (`POST /devices/revoke`,
+    /// member mode), then reloads the list so the screen shows
+    /// the box's state. The box answers "revoked" or
+    /// "already_revoked"; both are success here. This phone's
+    /// own device is refused locally: revoking it would lock
+    /// me out with no way back in from the app. Failures are
+    /// surfaced in plain words, never swallowed.
+    public func revokeMyDevice(_ device: NodeDevice) async {
+        guard !isThisPhone(device) else {
+            let message = "You can't revoke this phone — it's the one you're using."
+            myDevicesError = message
+            errorMessage = message
+            return
+        }
+        guard let client = signedClient, let me = myPubkeyHex else {
+            let message = "Not connected to the family box."
+            myDevicesError = message
+            errorMessage = message
+            return
+        }
+        let generation = familyGeneration
+        do {
+            _ = try await client.revokeOwnDevice(
+                memberPubkey: me, devicePubkey: device.device_pubkey)
+        } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            let message = FriendlyError.message(for: error)
+            myDevicesError = message
+            errorMessage = message
+            return
+        }
+        guard isCurrentFamily(generation: generation, client: client) else { return }
+        await loadMyDevices()
     }
 
     public func loadAnnouncements() async {
