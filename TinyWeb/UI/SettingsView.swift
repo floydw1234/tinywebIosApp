@@ -12,6 +12,9 @@ struct SettingsView: View {
     /// Utility Room); the content itself is unchanged.
     var embedded: Bool = false
     @State private var showEntryScanner = false
+    /// The device whose "Revoke access" tap is awaiting its
+    /// hard confirmation; nil when no confirmation is shown.
+    @State private var devicePendingRevoke: NodeDevice?
 
     var body: some View {
         if embedded {
@@ -28,6 +31,7 @@ struct SettingsView: View {
                     VStack(spacing: 16) {
                         ErrorBanner(model: model)
                         yourFamiliesCard
+                        yourDevicesCard
                         boxSyncCard
                         PeoplePermissionsCard(model: model)
                         LocationSharingSection(model: model)
@@ -43,6 +47,7 @@ struct SettingsView: View {
                 }
                 .refreshable {
                     await model.loadUsers()
+                    await model.loadMyDevices()
                     await model.loadSyncStatus()
                     await model.loadFamilyPermissions()
                 }
@@ -50,8 +55,24 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .task {
                 if model.users.isEmpty { await model.loadUsers() }
+                await model.loadMyDevices()
                 await model.loadSyncStatus()
                 await model.loadFamilyPermissions()
+            }
+            .confirmationDialog(
+                "Revoke this device?",
+                isPresented: revokeConfirmationBinding,
+                titleVisibility: .visible
+            ) {
+                Button("Revoke access", role: .destructive) {
+                    if let device = devicePendingRevoke {
+                        Task { await model.revokeMyDevice(device) }
+                    }
+                    devicePendingRevoke = nil
+                }
+                Button("Cancel", role: .cancel) { devicePendingRevoke = nil }
+            } message: {
+                Text("It will no longer be able to use tinyweb as you. This cannot be undone from the app.")
             }
             .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(
@@ -88,14 +109,80 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .disabled(family.id == model.activeFamilyId)
                 }
-                if let meta = model.meta {
-                    row("This phone", meta.deviceLabel)
-                }
                 if !model.users.isEmpty {
                     row("People in your family", "\(model.users.count)")
                 }
             }
         }
+    }
+
+    private var yourDevicesCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Your devices").font(.title3).bold()
+                if model.isLoadingMyDevices, model.myDevices.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading your devices…")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                if let error = model.myDevicesError {
+                    Text(error)
+                        .font(.subheadline).foregroundStyle(.red)
+                    Button("Try again") {
+                        Task { await model.loadMyDevices() }
+                    }
+                    .font(.subheadline)
+                }
+                if !model.myDevices.isEmpty {
+                    ForEach(model.myDevices, id: \.device_pubkey) { device in
+                        deviceRow(device)
+                    }
+                } else if !model.isLoadingMyDevices, model.myDevicesError == nil {
+                    Text("No devices found.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func deviceRow(_ device: NodeDevice) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(deviceDisplayName(device)).font(.subheadline)
+                if model.isThisPhone(device) {
+                    Text("This phone")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            // The current device gets no revoke button: revoking
+            // the phone in your hand would lock you out with no
+            // way back in from the app.
+            if !model.isThisPhone(device) {
+                Button {
+                    devicePendingRevoke = device
+                } label: {
+                    Text("Revoke access").foregroundStyle(.red)
+                }
+                .buttonStyle(.plain)
+                .font(.subheadline)
+            }
+        }
+    }
+
+    private func deviceDisplayName(_ device: NodeDevice) -> String {
+        let label = device.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return label.isEmpty ? TinyWebHex.short(device.device_pubkey) : label
+    }
+
+    private var revokeConfirmationBinding: Binding<Bool> {
+        Binding(
+            get: { devicePendingRevoke != nil },
+            set: { if !$0 { devicePendingRevoke = nil } }
+        )
     }
 
     private var boxSyncCard: some View {
