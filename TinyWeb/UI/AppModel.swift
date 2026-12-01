@@ -2976,8 +2976,15 @@ public final class AppModel: ObservableObject {
                 )
                 for fetched in envelopes where fetched.content_type == TinyWebContentType.announcement {
                     guard let bytes = try? TinyWebHex.decode(fetched.envelope),
-                          let record = try? Announcements.record(inEnvelopeBytes: bytes),
-                          let node = Announcements.nodeAnnouncement(from: record) else { continue }
+                          var node = Announcements.nodeAnnouncement(inEnvelopeBytes: bytes)
+                    else { continue }
+                    // The envelope names only the authoring device;
+                    // the member comes from the household roster.
+                    if node.member_pubkey.isEmpty,
+                       let member = PhotoComments.memberHex(
+                        forDeviceHex: node.device_pubkey, in: householdMembers) {
+                        node.member_pubkey = member
+                    }
                     fromRecent.append(node)
                 }
             } catch { if firstError == nil { firstError = error } }
@@ -3014,10 +3021,8 @@ public final class AppModel: ObservableObject {
         intercomNotice = nil
         do {
             let identity = try enrollmentManager.identity()
-            let announcementId = (try? SodiumKit.randomBytes(count: 16))
-                ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
             let bytes = try Announcements.buildEnvelope(
-                announcementId: announcementId, text: trimmed,
+                text: trimmed,
                 identity: identity, now: nextStamp()
             )
             try await client.submitContent(bytes)

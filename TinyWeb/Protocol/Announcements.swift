@@ -53,91 +53,62 @@ public struct NodeAnnouncement: Codable, Equatable, Identifiable {
     }
 }
 
-/// House intercom (content type 179, `HouseAnnouncement` in
-/// content.proto fields 1–6): signed by the actor DEVICE key
-/// over TWANN and carried in the clear. Parents may publish;
-/// the node enforces that — the app only offers the composer
-/// when `HouseholdMembers.isParent` is true.
-public struct HouseAnnouncementRecord: Equatable {
-    public var announcementId: Data // 16 bytes
+/// JSON payload inside a house-announcement envelope (content
+/// type 179): `{"text":"<text>"}`. Exactly that one field — the
+/// box rejects extras, empty text, and text over 4096 UTF-8 bytes
+/// (`parse_house_announcement_payload` in intercom.rs).
+public struct AnnouncementPayload: Codable, Equatable {
     public var text: String
-    public var createdAt: UInt64
-    public var actorMemberPubkey: Data
-    public var actorDevicePubkey: Data
-    public var signature: Data
 
-    public init(
-        announcementId: Data = Data(),
-        text: String = "",
-        createdAt: UInt64 = 0,
-        actorMemberPubkey: Data = Data(),
-        actorDevicePubkey: Data = Data(),
-        signature: Data = Data()
-    ) {
-        self.announcementId = announcementId
+    public init(text: String) {
         self.text = text
-        self.createdAt = createdAt
-        self.actorMemberPubkey = actorMemberPubkey
-        self.actorDevicePubkey = actorDevicePubkey
-        self.signature = signature
-    }
-
-    public func encoded() -> Data {
-        var w = ProtobufWriter()
-        w.writeBytesField(1, announcementId)
-        w.writeStringField(2, text)
-        w.writeUInt64Field(3, createdAt)
-        w.writeBytesField(4, actorMemberPubkey)
-        w.writeBytesField(5, actorDevicePubkey)
-        w.writeBytesField(6, signature)
-        return w.data
-    }
-
-    public init(decoding data: Data) throws {
-        self.init()
-        var r = ProtobufReader(data)
-        while !r.isAtEnd {
-            let tag = try r.readTag()
-            switch (tag.fieldNumber, tag.wireType) {
-            case (1, 2): announcementId = try r.readLengthDelimited()
-            case (2, 2): text = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
-            case (3, 0): createdAt = try r.readVarint()
-            case (4, 2): actorMemberPubkey = try r.readLengthDelimited()
-            case (5, 2): actorDevicePubkey = try r.readLengthDelimited()
-            case (6, 2): signature = try r.readLengthDelimited()
-            default: try r.skipField(wireType: tag.wireType)
-            }
-        }
     }
 }
 
+/// House intercom (content type 179): the JSON payload is carried
+/// in the clear and the envelope is signed by the actor DEVICE
+/// key; there is no record-internal signature. Parents may
+/// publish; the node enforces that — the app only offers the
+/// composer when `HouseholdMembers.isParent` is true.
 public enum Announcements {
     /// Matches couch-chat limits.
     public static let maxTextLength = TV.maxChatTextLength
 
+    /// Canonical JSON bytes for an announcement payload: exactly
+    /// `{"text":"<text>"}` (sorted keys, no slash escaping), the
+    /// box's `house_announcement_payload_json` contract.
+    public static func encodePayload(text: String) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(AnnouncementPayload(text: text))
+    }
+
+    /// Parses payload bytes with the box's strictness: one JSON
+    /// object with only the `text` field, non-empty, at most 4096
+    /// UTF-8 bytes. Throws on anything else.
+    public static func decodePayload(_ data: Data) throws -> AnnouncementPayload {
+        let payload = try JSONDecoder().decode(AnnouncementPayload.self, from: data)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object.count == 1, object["text"] != nil else {
+            throw AnnouncementPayloadError.malformedPayload
+        }
+        guard !payload.text.isEmpty, payload.text.utf8.count <= 4096 else {
+            throw AnnouncementPayloadError.malformedPayload
+        }
+        return payload
+    }
+
     public static func buildEnvelope(
-        announcementId: Data,
         text: String,
         identity: TinyWebIdentity,
         now: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) throws -> Data {
-        var record = HouseAnnouncementRecord(
-            announcementId: announcementId,
-            text: text,
-            createdAt: now,
-            actorMemberPubkey: identity.member.publicKey,
-            actorDevicePubkey: identity.device.publicKey
-        )
-        record.signature = try SodiumKit.signDetached(
-            message: try Digests.announcementDigest(record: record),
-            secretKey: identity.device.secretKey
-        )
-        let payload = record.encoded()
+        let payload = try encodePayload(text: text)
         let header = EnvelopeHeader(
             version: 1,
             contentType: TinyWebContentType.announcement,
             schemaVersion: 1,
-            timestamp: record.createdAt,
+            timestamp: now,
             senderPubkey: identity.device.publicKey,
             recipientsPubkey: [],
             groupId: nil
@@ -156,30 +127,43 @@ public enum Announcements {
         ).encoded()
     }
 
-    public static func verify(_ record: HouseAnnouncementRecord) -> Bool {
-        guard record.announcementId.count == 16,
-              record.actorMemberPubkey.count == 32,
-              record.actorDevicePubkey.count == 32,
-              record.signature.count == 64,
-              let digest = try? Digests.announcementDigest(record: record) else { return false }
+    /// The JSON payload inside an announcement envelope's bytes.
+    public static func payload(inEnvelopeBytes bytes: Data) throws -> AnnouncementPayload {
+        try decodePayload(Envelope(decoding: bytes).payloadCiphertext)
+    }
+
+    /// Verifies a fetched announcement envelope's signature: the
+    /// header's sender (a DEVICE key) signed the envelope digest.
+    public static func verifyEnvelope(_ envelope: Envelope) -> Bool {
+        guard envelope.header.senderPubkey.count == 32,
+              envelope.signature.count == 64,
+              let digest = try? Digests.envelopeDigest(
+                header: envelope.header, ciphertext: envelope.payloadCiphertext)
+        else { return false }
         return SodiumKit.verifyDetached(
-            signature: record.signature,
-            message: digest,
-            publicKey: record.actorDevicePubkey
-        )
+            signature: envelope.signature, message: digest,
+            publicKey: envelope.header.senderPubkey)
     }
 
-    public static func record(inEnvelopeBytes bytes: Data) throws -> HouseAnnouncementRecord {
-        try HouseAnnouncementRecord(decoding: Envelope(decoding: bytes).payloadCiphertext)
-    }
-
-    public static func nodeAnnouncement(from record: HouseAnnouncementRecord) -> NodeAnnouncement? {
-        guard record.announcementId.count == 16, verify(record) else { return nil }
+    /// The announcement carried by one fetched type-179 envelope;
+    /// nil for the wrong content type, a bad envelope signature,
+    /// or a malformed JSON payload. Text comes from the payload;
+    /// `created_at` and the device pubkey come from the envelope
+    /// header. The envelope carries no member pubkey, so
+    /// `member_pubkey` stays empty here — callers resolve it from
+    /// the household roster by device pubkey when they can.
+    public static func nodeAnnouncement(inEnvelopeBytes bytes: Data) -> NodeAnnouncement? {
+        guard let envelope = try? Envelope(decoding: bytes),
+              envelope.header.contentType == TinyWebContentType.announcement,
+              envelope.header.senderPubkey.count == 32,
+              verifyEnvelope(envelope),
+              let payload = try? decodePayload(envelope.payloadCiphertext)
+        else { return nil }
         return NodeAnnouncement(
-            announcement_id: record.announcementId.twHex,
-            text: record.text,
-            member_pubkey: record.actorMemberPubkey.twHex,
-            created_at: record.createdAt
+            text: payload.text,
+            member_pubkey: "",
+            device_pubkey: envelope.header.senderPubkey.twHex,
+            created_at: envelope.header.timestamp
         )
     }
 
@@ -195,4 +179,9 @@ public enum Announcements {
         }
         return out
     }
+}
+
+/// A type-179 payload that is not the box's `{"text": ...}` JSON.
+public enum AnnouncementPayloadError: Error, Equatable {
+    case malformedPayload
 }
