@@ -27,6 +27,9 @@ public final class LobbySession {
     private var heartbeatTask: Task<Void, Never>?
     private var myDeviceHex = ""
     private var myMemberHex = ""
+    /// Latest occupants from `poll`, used to resolve a signal
+    /// recipient's member pubkey (the box requires it on 178).
+    private var currentOccupants: [NodeLobbyOccupant] = []
 
     public init(
         client: @escaping () -> TinyWebClient?,
@@ -86,6 +89,7 @@ public final class LobbySession {
         }
         processedSignalKeys = []
         processedSignalOrder = []
+        currentOccupants = []
         Self.log.info("Left game-room lobby")
     }
 
@@ -101,6 +105,7 @@ public final class LobbySession {
     /// Pull presence for the UI, and when joined, signals + mesh sync.
     public func poll(occupants: [NodeLobbyOccupant]) async {
         guard isJoined else { return }
+        currentOccupants = occupants
         let myHex = myDeviceHex.lowercased()
         let peers = occupants
             .map { $0.device_pubkey.lowercased() }
@@ -246,9 +251,16 @@ public final class LobbySession {
     private func sendSignal(to deviceHex: String, kind: String, data: String) async {
         guard let client = clientProvider(),
               let identity = identityProvider() else { return }
+        guard let toMemberHex = currentOccupants.first(where: {
+            $0.device_pubkey.lowercased() == deviceHex.lowercased()
+        })?.member_pubkey, !toMemberHex.isEmpty else {
+            Self.log.error("Lobby signal (\(kind, privacy: .public)) skipped: unknown member for device \(deviceHex, privacy: .public)")
+            return
+        }
         do {
             let envelope = try LobbyRecords.buildSignalEnvelope(
-                toDeviceHex: deviceHex, kind: kind, data: data, identity: identity)
+                toDeviceHex: deviceHex, toMemberHex: toMemberHex,
+                kind: kind, data: data, identity: identity)
             try await client.submitContent(envelope)
         } catch {
             Self.log.error("Lobby signal (\(kind, privacy: .public)) submit failed: \(error.localizedDescription, privacy: .public)")
