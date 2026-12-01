@@ -5267,6 +5267,33 @@ public final class AppModel: ObservableObject {
         } catch { surface(error) }
     }
 
+    public func addGroupMember(groupId: String, memberPubkey: String) async {
+        guard let client = signedClient else { return }
+        do {
+            let updated = try await client.addGroupMember(groupId: groupId, memberPubkey: memberPubkey)
+            await loadGroups()
+            await loadGroupThread(group: groups.first(where: { $0.group_id == groupId }) ?? updated)
+        } catch { surface(error) }
+    }
+
+    public func removeGroupMember(groupId: String, memberPubkey: String) async {
+        guard let client = signedClient else { return }
+        do {
+            let updated = try await client.removeGroupMember(groupId: groupId, memberPubkey: memberPubkey)
+            await loadGroups()
+            if memberPubkey == myPubkeyHex {
+                if selectedGroupId == groupId {
+                    selectedGroupId = nil
+                    groupThread = []
+                }
+                chatPath.removeAll { $0 == .group(groupId) }
+                housePath.removeAll { $0 == .group(groupId) }
+            } else {
+                await loadGroupThread(group: groups.first(where: { $0.group_id == groupId }) ?? updated)
+            }
+        } catch { surface(error) }
+    }
+
     public func selectGroup(_ group: NodeGroup) async {
         await loadGroupThread(group: group)
     }
