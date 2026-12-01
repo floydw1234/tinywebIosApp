@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 /// The House: the enrolled home. Bedrooms across the top, the
@@ -305,6 +306,8 @@ struct RoomBadge: View {
 /// other groups as a simple list.
 struct LivingRoomView: View {
     @ObservedObject var model: AppModel
+    @State private var showPhotoPicker = false
+    @State private var pickedPhotoItem: PhotosPickerItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -357,8 +360,24 @@ struct LivingRoomView: View {
 
     private var photoWallStrip: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Photo Wall", systemImage: "photo.on.rectangle.angled")
-                .font(.subheadline).bold()
+            HStack(spacing: 8) {
+                Label("Photo Wall", systemImage: "photo.on.rectangle.angled")
+                    .font(.subheadline).bold()
+                Spacer()
+                Button {
+                    showPhotoPicker = true
+                } label: {
+                    Label(
+                        model.isPostingWallPhoto ? "Posting…" : "Add photo",
+                        systemImage: "plus")
+                        .font(.subheadline).bold()
+                }
+                .disabled(model.isPostingWallPhoto)
+            }
+            if let postError = model.wallPhotoPostError {
+                Text(postError)
+                    .font(.subheadline).foregroundStyle(.red)
+            }
             if let wallError = model.photoWallError, model.wallPhotos.isEmpty {
                 Text("Photos couldn't load: \(wallError)")
                     .font(.subheadline).foregroundStyle(.red)
@@ -380,6 +399,22 @@ struct LivingRoomView: View {
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
         .padding(.horizontal)
         .padding(.top, 10)
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $pickedPhotoItem,
+            matching: .images)
+        .onChange(of: pickedPhotoItem) { _, item in
+            guard let item else { return }
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                pickedPhotoItem = nil
+                // A failed load hands over empty data on
+                // purpose: image preparation then fails with
+                // the plain unreadable-photo error in the
+                // strip instead of the pick failing silently.
+                await model.postWallPhoto(imageData: data ?? Data())
+            }
+        }
     }
 
     private var otherGroupsBar: some View {
