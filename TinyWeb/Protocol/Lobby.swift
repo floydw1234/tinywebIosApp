@@ -9,32 +9,60 @@ public enum GameRoomLobby {
 }
 
 /// JSON payload for lobby presence records (content type 177).
+/// Field set mirrors `parse_lobby_presence_payload` in lobby.rs:
+/// hex keys are 64 lowercase chars, `signature` 128. The
+/// signature is Ed25519 by the DEVICE key over
+/// `Digests.lobbyPresenceDigest`.
 public struct LobbyPresencePayload: Codable, Equatable {
     public var room: String
     public var action: String // "join" | "leave" | "heartbeat"
     public var ts: UInt64
+    public var actor_member_pubkey: String
+    public var actor_device_pubkey: String
+    public var signature: String
 
-    public init(room: String, action: String, ts: UInt64) {
+    public init(
+        room: String, action: String, ts: UInt64,
+        actor_member_pubkey: String, actor_device_pubkey: String, signature: String
+    ) {
         self.room = room
         self.action = action
         self.ts = ts
+        self.actor_member_pubkey = actor_member_pubkey.lowercased()
+        self.actor_device_pubkey = actor_device_pubkey.lowercased()
+        self.signature = signature.lowercased()
     }
 }
 
 /// JSON payload for lobby WebRTC signals (content type 178).
+/// Field set mirrors `parse_lobby_signal_payload` in lobby.rs.
+/// The signature is Ed25519 by the FROM DEVICE key over
+/// `Digests.lobbySignalDigest`.
 public struct LobbySignalPayload: Codable, Equatable {
     public var room: String
     public var to: String
     public var kind: String // "offer" | "answer" | "ice"
     public var data: String
     public var ts: UInt64
+    public var from_member_pubkey: String
+    public var from_device_pubkey: String
+    public var to_member_pubkey: String
+    public var signature: String
 
-    public init(room: String, to: String, kind: String, data: String, ts: UInt64) {
+    public init(
+        room: String, to: String, kind: String, data: String, ts: UInt64,
+        from_member_pubkey: String, from_device_pubkey: String,
+        to_member_pubkey: String, signature: String
+    ) {
         self.room = room
         self.to = to.lowercased()
         self.kind = kind
         self.data = data
         self.ts = ts
+        self.from_member_pubkey = from_member_pubkey.lowercased()
+        self.from_device_pubkey = from_device_pubkey.lowercased()
+        self.to_member_pubkey = to_member_pubkey.lowercased()
+        self.signature = signature.lowercased()
     }
 }
 
@@ -162,22 +190,45 @@ public enum LobbyRecords {
         room: String = GameRoomLobby.roomName,
         now: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) throws -> Data {
+        let digest = try Digests.lobbyPresenceDigest(
+            room: room, action: action, ts: now,
+            actorMemberPubkey: identity.member.publicKey,
+            actorDevicePubkey: identity.device.publicKey)
+        let signature = try SodiumKit.signDetached(
+            message: digest, secretKey: identity.device.secretKey)
         let payload = try encodePayload(
-            LobbyPresencePayload(room: room, action: action, ts: now))
+            LobbyPresencePayload(
+                room: room, action: action, ts: now,
+                actor_member_pubkey: identity.memberPubkeyHex,
+                actor_device_pubkey: identity.devicePubkeyHex,
+                signature: signature.twHex))
         return try buildEnvelope(
             payload: payload, contentType: TinyWebContentType.lobbyPresence,
             timestamp: now, identity: identity)
     }
 
     public static func buildSignalEnvelope(
-        toDeviceHex: String, kind: String, data: String,
+        toDeviceHex: String, toMemberHex: String, kind: String, data: String,
         identity: TinyWebIdentity,
         room: String = GameRoomLobby.roomName,
         now: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) throws -> Data {
+        let digest = try Digests.lobbySignalDigest(
+            room: room,
+            toDevicePubkey: try TinyWebHex.decode(toDeviceHex),
+            toMemberPubkey: try TinyWebHex.decode(toMemberHex),
+            kind: kind, data: data, ts: now,
+            fromMemberPubkey: identity.member.publicKey,
+            fromDevicePubkey: identity.device.publicKey)
+        let signature = try SodiumKit.signDetached(
+            message: digest, secretKey: identity.device.secretKey)
         let payload = try encodePayload(
             LobbySignalPayload(
-                room: room, to: toDeviceHex, kind: kind, data: data, ts: now))
+                room: room, to: toDeviceHex, kind: kind, data: data, ts: now,
+                from_member_pubkey: identity.memberPubkeyHex,
+                from_device_pubkey: identity.devicePubkeyHex,
+                to_member_pubkey: toMemberHex,
+                signature: signature.twHex))
         return try buildEnvelope(
             payload: payload, contentType: TinyWebContentType.lobbySignal,
             timestamp: now, identity: identity)

@@ -760,6 +760,73 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWLOBBYP / TWLOBBYS (game-room voice lobby, types 177/178)
+
+    /// SHA256("TWLOBBYP\0" || lp(room) || lp(action) ||
+    /// u64le(ts) || actor_member_pubkey || actor_device_pubkey),
+    /// where lp is a u32le length prefix + UTF-8 bytes. Signature
+    /// excluded; signed with the actor DEVICE key. Byte-identical
+    /// to `lobby_presence_digest` in lobby.rs.
+    public static func lobbyPresenceDigest(
+        room: String,
+        action: String,
+        ts: UInt64,
+        actorMemberPubkey: Data,
+        actorDevicePubkey: Data
+    ) throws -> Data {
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
+        var parts: [Data] = [Data("TWLOBBYP\0".utf8)]
+        func lp(_ string: String) {
+            let bytes = Data(string.utf8)
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        lp(room)
+        lp(action)
+        parts.append(u64le(ts))
+        parts.append(actorMemberPubkey)
+        parts.append(actorDevicePubkey)
+        return sha256(concat(parts))
+    }
+
+    /// SHA256("TWLOBBYS\0" || lp(room) || to_device_pubkey ||
+    /// to_member_pubkey || lp(kind) || lp(data) || u64le(ts) ||
+    /// from_member_pubkey || from_device_pubkey), where lp is a
+    /// u32le length prefix + UTF-8 bytes. Signature excluded;
+    /// signed with the FROM device key. Byte-identical to
+    /// `lobby_signal_digest` in lobby.rs.
+    public static func lobbySignalDigest(
+        room: String,
+        toDevicePubkey: Data,
+        toMemberPubkey: Data,
+        kind: String,
+        data: String,
+        ts: UInt64,
+        fromMemberPubkey: Data,
+        fromDevicePubkey: Data
+    ) throws -> Data {
+        try require32(toDevicePubkey, .invalidDevicePubkeyLength)
+        try require32(toMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(fromMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(fromDevicePubkey, .invalidDevicePubkeyLength)
+        var parts: [Data] = [Data("TWLOBBYS\0".utf8)]
+        func lp(_ string: String) {
+            let bytes = Data(string.utf8)
+            parts.append(u32le(UInt32(bytes.count)))
+            parts.append(bytes)
+        }
+        lp(room)
+        parts.append(toDevicePubkey)
+        parts.append(toMemberPubkey)
+        lp(kind)
+        lp(data)
+        parts.append(u64le(ts))
+        parts.append(fromMemberPubkey)
+        parts.append(fromDevicePubkey)
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
 
     /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||
