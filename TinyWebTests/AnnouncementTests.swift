@@ -156,4 +156,145 @@ final class AnnouncementTests: XCTestCase {
         let decoded = try JSONDecoder().decode(NodeAnnouncement.self, from: data)
         XCTAssertEqual(decoded.id, "aa|1700000000|dinner")
     }
+
+    private final class AnnouncementListStub {
+        var json: String
+        init(_ json: String) { self.json = json }
+    }
+
+    private func seedEnrolledLegacy(_ store: InMemoryEnrollmentStore) throws {
+        let member = try SodiumKit.signKeyPair(seed: twFill(0x81, 32))
+        let device = try SodiumKit.signKeyPair(seed: twFill(0x82, 32))
+        try store.saveMemberSeed(member.seed)
+        try store.saveDeviceSeed(device.seed)
+        try store.saveMeta(EnrollmentMeta(
+            displayName: "Parent", deviceLabel: "Phone",
+            memberPubkey: member.publicKey.twHex,
+            devicePubkey: device.publicKey.twHex,
+            phase: .enrolled, enrolledAt: 1_699_000_000))
+    }
+
+    private func houseClient(
+        announcementStub: AnnouncementListStub
+    ) -> TinyWebClient {
+        let nodeURL = URL(string: "https://node.test/api")!
+        return TinyWebClient(
+            configuration: TinyWebClientConfiguration(baseURL: nodeURL, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                let status: Int
+                let body: Data
+                if path.hasSuffix("/announcements") {
+                    status = 200
+                    body = Data(announcementStub.json.utf8)
+                } else if path.hasSuffix("/content/recent") {
+                    status = 200
+                    body = Data(#"{"envelopes":[]}"#.utf8)
+                } else if path.hasSuffix("/users") {
+                    status = 200
+                    body = Data(#"{"users":[]}"#.utf8)
+                } else if path.hasSuffix("/groups") {
+                    status = 200
+                    body = Data(#"{"groups":[]}"#.utf8)
+                } else if path.hasSuffix("/events") {
+                    status = 200
+                    body = Data(#"{"events":[]}"#.utf8)
+                } else if path.hasSuffix("/messages/conversations") {
+                    status = 200
+                    body = Data()
+                } else if path.hasSuffix("/household/config")
+                    || path.hasSuffix("/household/members")
+                    || path.hasSuffix("/family/roles")
+                    || path.hasSuffix("/family/visibility") {
+                    status = 404
+                    body = Data(#"{"error":"no"}"#.utf8)
+                } else if path.hasSuffix("/locations") {
+                    status = 200
+                    body = Data(#"{"locations":[]}"#.utf8)
+                } else if path.hasSuffix("/photo-wall") {
+                    status = 200
+                    body = Data(#"{"photos":[]}"#.utf8)
+                } else {
+                    status = 404
+                    body = Data(#"{"error":"no"}"#.utf8)
+                }
+                return (
+                    body,
+                    HTTPURLResponse(
+                        url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"])!
+                )
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) }
+        )
+    }
+
+    @MainActor
+    private func makeHouseModel(
+        familyStore: FamilyStore,
+        manager: EnrollmentManager,
+        client: TinyWebClient,
+        dismissStore: AnnouncementDismissStore
+    ) -> AppModel {
+        let sessions = GroupSessionManager(
+            identityProvider: { try manager.identity() },
+            stateFileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("tw-ann-house-\(UUID().uuidString).json")
+        )
+        return AppModel(
+            enrollmentManager: manager,
+            groupSessions: sessions,
+            configuration: client.configuration,
+            familyStore: familyStore,
+            announcementDismissStore: dismissStore
+        )
+    }
+
+    /// Box rows omit `announcement_id`; dismiss must store the
+    /// synthesized `NodeAnnouncement.id` or the banner never hides.
+    @MainActor
+    func testDismissHouseAnnouncementHidesBoxShapedIntercomBanner() async throws {
+        let suite = "announce-box-dismiss-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dismissStore = AnnouncementDismissStore(defaults: defaults)
+
+        let legacyStore = InMemoryEnrollmentStore()
+        try seedEnrolledLegacy(legacyStore)
+        let families = FamilyStore.inMemory(legacyStore: legacyStore)
+        let nodeURL = URL(string: "https://node.test/api")!
+        let record = try XCTUnwrap(families.migrateIfNeeded(defaultNodeURL: nodeURL))
+
+        let stub = AnnouncementListStub(
+            #"{"announcements":[{"text":"dinner","created_at":100,"member_pubkey":"aa","device_pubkey":"bb"}],"count":1}"#
+        )
+        let client = houseClient(announcementStub: stub)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = makeHouseModel(
+            familyStore: families, manager: manager, client: client, dismissStore: dismissStore)
+
+        await model.bootstrap()
+        await model.loadAnnouncements()
+
+        let showing = try XCTUnwrap(model.houseAnnouncementBanner)
+        XCTAssertEqual(showing.announcement_id, "")
+        XCTAssertEqual(showing.id, "aa|100|dinner")
+
+        model.dismissHouseAnnouncement(showing)
+        XCTAssertNil(model.houseAnnouncementBanner)
+        XCTAssertEqual(
+            dismissStore.dismissedAnnouncementId(familyId: record.id), "aa|100|dinner")
+        XCTAssertNil(
+            HouseAnnouncements.bannerCandidate(
+                announcements: model.announcements,
+                dismissedId: dismissStore.dismissedAnnouncementId(familyId: record.id)))
+
+        stub.json =
+            #"{"announcements":[{"text":"movie","created_at":200,"member_pubkey":"aa","device_pubkey":"bb"},{"text":"dinner","created_at":100,"member_pubkey":"aa","device_pubkey":"bb"}],"count":2}"#
+        await model.loadAnnouncements()
+        let newer = try XCTUnwrap(model.houseAnnouncementBanner)
+        XCTAssertEqual(newer.text, "movie")
+        XCTAssertEqual(newer.id, "aa|200|movie")
+    }
 }
