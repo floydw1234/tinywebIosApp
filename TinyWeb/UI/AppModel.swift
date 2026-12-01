@@ -3967,6 +3967,14 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var wallPhotoFailedIds: Set<String> = []
     @Published public private(set) var photoComments: [NodePhotoComment] = []
     @Published public private(set) var photoCommentError: String?
+    /// True while a picked photo is being prepared and
+    /// uploaded; the Add photo button disables and reads
+    /// "Posting…" meanwhile.
+    @Published public private(set) var isPostingWallPhoto: Bool = false
+    /// Plain-words failure of the last photo post, shown as
+    /// an error line in the strip; nil when the last post
+    /// went through (the photo appearing is the message).
+    @Published public private(set) var wallPhotoPostError: String?
     private var openPhotoBlobIdHex: String = ""
     private var wallPhotoImageCache: [String: Data] = [:]
 
@@ -3985,6 +3993,36 @@ public final class AppModel: ObservableObject {
             guard isCurrentFamily(generation: generation, client: client) else { return }
             Self.callsLog.error("Photo wall fetch failed; keeping last known wall: \(error.localizedDescription, privacy: .public)")
             photoWallError = FriendlyError.message(for: error)
+        }
+    }
+
+    /// Prepares a picked photo and posts it to the wall:
+    /// `PhotoWallImagePrep` JPEG bytes go through the existing
+    /// `uploadBlob(_:kind:)` write path as-is with kind
+    /// `"photo"`, then the wall refreshes so the new photo
+    /// appears at the front of the strip (the wall sorts
+    /// newest first). Every failure lands in
+    /// `wallPhotoPostError` in plain words — never silent.
+    public func postWallPhoto(imageData: Data) async {
+        guard !isPostingWallPhoto else { return }
+        guard let client = signedClient else {
+            wallPhotoPostError =
+                "That photo couldn't be posted. \(FriendlyError.notPartOfFamily)"
+            return
+        }
+        wallPhotoPostError = nil
+        isPostingWallPhoto = true
+        defer { isPostingWallPhoto = false }
+        do {
+            let jpeg = try PhotoWallImagePrep.prepareJPEG(from: imageData)
+            _ = try await client.uploadBlob(jpeg, kind: "photo")
+            await refreshPhotoWall()
+        } catch let prepError as PhotoWallImagePrep.PrepError {
+            wallPhotoPostError =
+                "That photo couldn't be posted. \(prepError.plainMessage)"
+        } catch {
+            wallPhotoPostError =
+                "That photo couldn't be posted. \(FriendlyError.message(for: error))"
         }
     }
 
