@@ -56,6 +56,12 @@ public enum FeatureRegistry {
     public static let chatId = "chat"
     public static let eventsId = "events"
     public static let settingsId = "settings"
+    /// Box app ids with no baked-in feature of their own. They gate
+    /// sections inside House rooms instead (see the House helpers
+    /// below); `filesId` gates nothing today, as files have no room.
+    public static let locationId = "location"
+    public static let photosId = "photos"
+    public static let filesId = "files"
 
     /// All baked-in tab features, in tab order. The join UI is
     /// not here: the host renders it as the pre-enrollment gate.
@@ -74,13 +80,15 @@ public enum FeatureRegistry {
         },
     ]
 
-    /// `messages` is an alias for `chat`. A config that still
+    /// Box ids are aliases for client features: `messages` is
+    /// `chat` and `calendar` is `events`. A config that still
     /// lists "join" is accepted and ignored: joining is the
     /// gate before the tabs, not a tab of its own.
     public static func normalizedEnabledApps(_ config: FamilyConfig) -> Set<String>? {
         guard let enabled = config.enabledApps else { return nil }
         var set = Set(enabled.map { $0.lowercased() })
         if set.contains("messages") { set.insert(chatId) }
+        if set.contains("calendar") { set.insert(eventsId) }
         set.remove(joinId)
         set.remove(settingsId)
         return set
@@ -108,5 +116,66 @@ public enum FeatureRegistry {
 
     public static func visibleFeatureIds(config: FamilyConfig, isEnrolled: Bool) -> [String] {
         visibleFeatures(config: config, isEnrolled: isEnrolled).map(\.id)
+    }
+
+    /// Whether a box app id with no feature of its own (such as
+    /// `location` or `photos`) is enabled. Unrestricted (`nil`)
+    /// enables everything, exactly like `isVisible`.
+    public static func isBoxAppEnabled(
+        _ appId: String, config: FamilyConfig, isEnrolled: Bool
+    ) -> Bool {
+        guard isEnrolled else { return false }
+        guard let enabled = normalizedEnabledApps(config) else { return true }
+        return enabled.contains(appId.lowercased())
+    }
+
+    // MARK: House rooms
+
+    /// Bedrooms ride with chat: shown under the same rule as the
+    /// living room, with people following chat as in `isVisible`.
+    public static func isBedroomsVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
+        isVisible(featureId: chatId, config: config, isEnrolled: isEnrolled)
+    }
+
+    public static func isLivingRoomVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
+        isVisible(featureId: chatId, config: config, isEnrolled: isEnrolled)
+    }
+
+    public static func isKitchenVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
+        isVisible(featureId: eventsId, config: config, isEnrolled: isEnrolled)
+    }
+
+    /// The family map card inside the kitchen (and the map link
+    /// on a bedroom's location card, the map's other House entry).
+    public static func isFamilyMapVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
+        isBoxAppEnabled(locationId, config: config, isEnrolled: isEnrolled)
+    }
+
+    /// The photo wall section inside the living room only; the
+    /// bulletin chat itself is gated by the living-room card.
+    public static func isPhotoWallVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
+        isBoxAppEnabled(photosId, config: config, isEnrolled: isEnrolled)
+    }
+
+    /// Whether a House room shows on the house home screen.
+    ///
+    /// Deliberately ungated: the Game Room, the Front Door and the
+    /// Utility Room always show for an enrolled phone, because the
+    /// box has no app ids for games, joining or this phone's own
+    /// settings — there is nothing to gate them on. The Watch entry
+    /// inside the Living Room is ungated for the same reason. That
+    /// is a choice, not an omission. `files` likewise has no House
+    /// room of its own today, so it gates nothing here.
+    public static func isHouseRoomVisible(
+        _ room: HouseRoomID, config: FamilyConfig, isEnrolled: Bool
+    ) -> Bool {
+        switch room {
+        case .bedroom, .livingRoom:
+            return isLivingRoomVisible(config: config, isEnrolled: isEnrolled)
+        case .kitchen:
+            return isKitchenVisible(config: config, isEnrolled: isEnrolled)
+        case .gameRoom, .frontDoor, .utilityRoom:
+            return isEnrolled
+        }
     }
 }

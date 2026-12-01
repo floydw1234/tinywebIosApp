@@ -71,7 +71,12 @@ struct BedroomLocationCard: View {
     }
 
     var body: some View {
-        if let location {
+        // Gated with the kitchen map card on `location`: this card
+        // is the family map's other entry point from the House, so
+        // leaving it would keep the map reachable when the family
+        // has location off.
+        if let location, FeatureRegistry.isFamilyMapVisible(
+            config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
             NavigationLink(value: HouseDestination.familyMap(centeredOn: partnerHex)) {
                 HStack(spacing: 12) {
                     Image(systemName: "mappin.and.ellipse").font(.title3)
@@ -204,12 +209,17 @@ struct FamilyMapView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button {
-                model.housePath.append(.bedroom(pin.memberHex))
-            } label: {
-                Label("Room", systemImage: "door.left.hand.open")
+            // Hidden with the bedrooms: the map must not become a
+            // back door into a bedroom the family config turned off.
+            if FeatureRegistry.isBedroomsVisible(
+                config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                Button {
+                    model.housePath.append(.bedroom(pin.memberHex))
+                } label: {
+                    Label("Room", systemImage: "door.left.hand.open")
+                }
+                .buttonStyle(.glassProminent)
             }
-            .buttonStyle(.glassProminent)
         }
         .padding(14)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))

@@ -1798,10 +1798,8 @@ public final class AppModel: ObservableObject {
             configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
         }
         // Keep the selected tab valid under the new visibility.
-        // NOTE: family-config room visibility is not applied in
-        // the House shell (its rooms are hardcoded there), so this
-        // re-validation is currently the config's only effect on
-        // the House; gating its rooms on `visibleFeatures` is a gap.
+        // The House reads `familyConfig` through FeatureRegistry's
+        // House helpers, so this assignment also re-gates its rooms.
         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
             selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
         }
