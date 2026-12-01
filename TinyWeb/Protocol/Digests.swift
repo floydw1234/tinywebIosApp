@@ -827,6 +827,39 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWPHOTO (photo comments, content type 176)
+
+    /// SHA256("TWPHOTO\0" || photo_blob_id (32 raw) ||
+    /// comment_id (16 raw) || actor_member_pubkey (32 raw) ||
+    /// actor_device_pubkey (32 raw) || u64le(created_at) ||
+    /// lp(text)), where lp is a u32le length prefix + the string's
+    /// UTF-8 bytes. Signature excluded; signed with the actor
+    /// DEVICE key. Byte-identical to `photo_comment_digest` in
+    /// photocomments.rs.
+    public static func photoCommentDigest(
+        photoBlobId: Data,
+        commentId: Data,
+        actorMemberPubkey: Data,
+        actorDevicePubkey: Data,
+        createdAt: UInt64,
+        text: String
+    ) throws -> Data {
+        guard photoBlobId.count == 32 else { throw DigestError.invalidBlobIdLength }
+        try require16(commentId, "comment_id")
+        try require32(actorMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(actorDevicePubkey, .invalidDevicePubkeyLength)
+        var parts: [Data] = [Data("TWPHOTO\0".utf8)]
+        parts.append(photoBlobId)
+        parts.append(commentId)
+        parts.append(actorMemberPubkey)
+        parts.append(actorDevicePubkey)
+        parts.append(u64le(createdAt))
+        let textBytes = Data(text.utf8)
+        parts.append(u32le(UInt32(textBytes.count)))
+        parts.append(textBytes)
+        return sha256(concat(parts))
+    }
+
     // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
 
     /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||
