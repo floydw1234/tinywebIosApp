@@ -444,6 +444,15 @@ struct GroupThreadView: View {
     @State private var revealTimestamps = false
     @State private var focusedMessageId: String?
     @State private var bubbleFrames: [String: CGRect] = [:]
+    @State private var showGroupMembers = false
+
+    /// Live copy of the group from the refreshed list, so a
+    /// membership change made in `GroupMembersView` is reflected
+    /// here (member count, and the roster a send encrypts for)
+    /// without leaving and reopening the thread.
+    private var currentGroup: NodeGroup {
+        model.groups.first(where: { $0.group_id == group.group_id }) ?? group
+    }
 
     private var textById: [String: String] {
         Dictionary(model.groupThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -584,7 +593,17 @@ struct GroupThreadView: View {
             }
         }
         .background(AppBackground())
-        .navigationTitle(group.name)
+        .navigationTitle(currentGroup.name)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showGroupMembers = true } label: {
+                    Label("\(currentGroup.members.count) members", systemImage: "person.2")
+                }
+            }
+        }
+        .sheet(isPresented: $showGroupMembers) {
+            GroupMembersView(model: model, group: currentGroup)
+        }
         .safeAreaInset(edge: .bottom) {
             ComposeBar(
                 draft: $draft,
@@ -596,19 +615,165 @@ struct GroupThreadView: View {
                 Task {
                     // On "group keys rotated" errorMessage is set and
                     // the draft is kept so the user presses Send again.
-                    await model.sendGroupMessage(group: group, text: text, replyTo: replyTo)
+                    await model.sendGroupMessage(group: currentGroup, text: text, replyTo: replyTo)
                     if model.errorMessage == nil { draft = ""; replyState.clearAfterSend() }
                 }
             }
         }
-        .refreshable { await model.loadGroupThread(group: group) }
+        .refreshable { await model.loadGroupThread(group: currentGroup) }
         .task {
             // Same auto-refresh as the direct thread.
-            await model.loadGroupThread(group: group)
+            await model.loadGroupThread(group: currentGroup)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if Task.isCancelled { break }
-                await model.loadGroupThread(group: group)
+                await model.loadGroupThread(group: currentGroup)
+            }
+        }
+    }
+}
+
+struct GroupMembersView: View {
+    @ObservedObject var model: AppModel
+    let group: NodeGroup
+    @Environment(\.dismiss) private var dismiss
+    @State private var showAddPicker = false
+    @State private var memberToRemove: String?
+    @State private var showLeaveConfirmation = false
+
+    private var currentGroup: NodeGroup {
+        model.groups.first(where: { $0.group_id == group.group_id }) ?? group
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Members") {
+                    ForEach(currentGroup.members, id: \.self) { memberHex in
+                        HStack {
+                            Text(model.userName(forPubkeyHex: memberHex))
+                            if memberHex == model.myPubkeyHex {
+                                Text("You")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let myPubkeyHex = model.myPubkeyHex, memberHex != myPubkeyHex {
+                                Button("Remove") { memberToRemove = memberHex }
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Button { showAddPicker = true } label: {
+                        Label("Add people", systemImage: "person.badge.plus")
+                    }
+                }
+                if let error = model.errorMessage {
+                    Text(error).font(.footnote).foregroundStyle(.red)
+                }
+                if let myPubkeyHex = model.myPubkeyHex,
+                   currentGroup.members.contains(myPubkeyHex) {
+                    Section {
+                        Button("Leave group", role: .destructive) {
+                            showLeaveConfirmation = true
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Members")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showAddPicker) {
+                AddGroupMembersView(model: model, group: currentGroup)
+            }
+            .confirmationDialog(
+                memberToRemove.map {
+                    "Remove \(model.userName(forPubkeyHex: $0)) from this group? They won't see new messages in it."
+                } ?? "",
+                isPresented: Binding(
+                    get: { memberToRemove != nil },
+                    set: { if !$0 { memberToRemove = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Remove", role: .destructive) {
+                    if let memberHex = memberToRemove {
+                        Task {
+                            await model.removeGroupMember(
+                                groupId: currentGroup.group_id, memberPubkey: memberHex)
+                        }
+                    }
+                    memberToRemove = nil
+                }
+                Button("Cancel", role: .cancel) { memberToRemove = nil }
+            }
+            .confirmationDialog(
+                "Leave this group? You won't see new messages in it.",
+                isPresented: $showLeaveConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Leave group", role: .destructive) {
+                    if let myPubkeyHex = model.myPubkeyHex {
+                        Task {
+                            await model.removeGroupMember(
+                                groupId: currentGroup.group_id, memberPubkey: myPubkeyHex)
+                            if model.errorMessage == nil { dismiss() }
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+    }
+}
+
+struct AddGroupMembersView: View {
+    @ObservedObject var model: AppModel
+    let group: NodeGroup
+    @Environment(\.dismiss) private var dismiss
+
+    private var currentGroup: NodeGroup {
+        model.groups.first(where: { $0.group_id == group.group_id }) ?? group
+    }
+    private var candidates: [NodeUser] {
+        model.users.filter { !currentGroup.members.contains($0.pubkey) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if candidates.isEmpty {
+                    Text("No one else to add.").foregroundStyle(.secondary)
+                }
+                ForEach(candidates, id: \.pubkey) { user in
+                    Button {
+                        Task {
+                            await model.addGroupMember(
+                                groupId: currentGroup.group_id, memberPubkey: user.pubkey)
+                            if model.groups.first(where: { $0.group_id == currentGroup.group_id })?
+                                .members.contains(user.pubkey) == true {
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        Text(user.username).foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let error = model.errorMessage {
+                    Text(error).font(.footnote).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Add people")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
             }
         }
     }
