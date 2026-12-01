@@ -419,18 +419,11 @@ public final class EnrollmentManager {
     /// Creates the household as founder/parent (`POST
     /// /setup/founder`): generates member and device keypairs,
     /// builds the device certificate exactly as enrollment does,
-    /// and posts all six contract fields. The server still
-    /// requires `recovery_pubkey` in that contract, so an
-    /// ephemeral recovery keypair is generated for the request
-    /// only; its seed is discarded at once — never stored,
-    /// returned or shown, and there is no recovery card. Known
-    /// wart (review finding): the box registers that destroyed
-    /// key as a "backup card" recovery approver that can never
-    /// sign. Kept deliberately — the box requires the field, so
-    /// not sending one would break founder setup entirely; the
-    /// honest fix is a box change making `recovery_pubkey`
-    /// optional (or real backup-seed storage), not a client
-    /// that cannot set up a household.
+    /// and posts the five required contract fields.
+    /// `recovery_pubkey` is optional since the box fix, and the
+    /// app sends none: recovery is only via the other parent, in
+    /// person, so no recovery keypair is generated and no
+    /// recovery approver is created.
     ///
     /// Nothing is stored until the node accepts: on any failure
     /// (including the 409 for an already-set-up household) the
@@ -443,8 +436,6 @@ public final class EnrollmentManager {
         await ensureBoxTlsFingerprint()
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
-        // Ephemeral, for the server's current contract only.
-        let recovery = try SodiumKit.generateSignKeyPair()
         let identity = TinyWebIdentity(member: member, device: device)
         let cert = try makeDeviceCertificate(
             identity: identity, label: deviceLabel, issuedAt: nowProvider()
@@ -454,8 +445,7 @@ public final class EnrollmentManager {
             deviceLabel: deviceLabel,
             memberPubkeyHex: member.publicKey.twHex,
             devicePubkeyHex: device.publicKey.twHex,
-            deviceCertHex: cert.encoded().twHex,
-            recoveryPubkeyHex: recovery.publicKey.twHex
+            deviceCertHex: cert.encoded().twHex
         )
         try store.saveMemberSeed(member.seed)
         try store.saveDeviceSeed(device.seed)
