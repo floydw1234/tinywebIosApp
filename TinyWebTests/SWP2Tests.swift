@@ -382,7 +382,24 @@ final class SWP2Tests: XCTestCase {
         )
         let updated = try Messaging.calendarEvent(inEnvelopeBytes: updateBytes)
         XCTAssertEqual(updated.eventId, record.eventId)
+        XCTAssertEqual(updated.createdBy, record.createdBy)
+        XCTAssertEqual(updated.createdAt, record.createdAt)
         XCTAssertEqual(updated.updatedAt, record.updatedAt + 1)
+        XCTAssertFalse(updated.deleted)
+
+        // Tombstone path: same id/creator/createdAt, updatedAt
+        // strictly later, and the deleted flag set — the box
+        // rejects a DELETE whose payload is not a tombstone.
+        let deleteBytes = try Messaging.buildEventEnvelope(
+            fields: fields, existing: record, deleted: true,
+            identity: alice, now: 1_700_000_000
+        )
+        let tombstone = try Messaging.calendarEvent(inEnvelopeBytes: deleteBytes)
+        XCTAssertEqual(tombstone.eventId, record.eventId)
+        XCTAssertEqual(tombstone.createdBy, record.createdBy)
+        XCTAssertEqual(tombstone.createdAt, record.createdAt)
+        XCTAssertEqual(tombstone.updatedAt, record.updatedAt + 1)
+        XCTAssertTrue(tombstone.deleted)
     }
 
     // MARK: 1:1 messaging

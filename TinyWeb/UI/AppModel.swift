@@ -5349,6 +5349,42 @@ public final class AppModel: ObservableObject {
         } catch { surface(error) }
     }
 
+    /// Saves a new version of an existing event: same id,
+    /// creator and creation time, `updatedAt` strictly later
+    /// than the stored version. A box refusal (e.g. this phone
+    /// is not the creator / a recorded parent of the creator)
+    /// surfaces in plain words, never silently.
+    public func updateEvent(event: NodeEvent, fields: Messaging.EventFields) async {
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try Messaging.buildEventEnvelope(
+                fields: fields, existing: try event.existingRecord,
+                deleted: false, identity: identity
+            )
+            try await client.updateEvent(eventIdHex: event.event_id, envelopeBytes: bytes)
+            await loadEvents()
+        } catch { surface(error) }
+    }
+
+    /// Deletes an event by sending its signed tombstone
+    /// version (the box rejects a body-less DELETE and one
+    /// whose payload is not a tombstone). RSVPs are separate
+    /// records keyed by event id, so there is no RSVP cleanup
+    /// here. A box refusal surfaces in plain words.
+    public func deleteEvent(event: NodeEvent) async {
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let bytes = try Messaging.buildEventEnvelope(
+                fields: event.eventFields, existing: try event.existingRecord,
+                deleted: true, identity: identity
+            )
+            try await client.deleteEvent(eventIdHex: event.event_id, envelopeBytes: bytes)
+            await loadEvents()
+        } catch { surface(error) }
+    }
+
     /// Posts this phone's answer for one event ("yes" or "no")
     /// as a newer type-180 RSVP, then reloads that event's RSVPs
     /// so the screen shows the box's answer, not just the tap.
