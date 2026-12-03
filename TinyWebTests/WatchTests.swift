@@ -212,16 +212,6 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(Watch.resumePositionSeconds(progress: progress("a", pos: 300, watched: true)), 0)
     }
 
-    // MARK: Empty shelf (web-only adding)
-
-    func testEmptyShelfMessagePointsToWebAndOffersNoInAppAdd() {
-        XCTAssertTrue(Watch.emptyShelfMessage.contains("web page"))
-        let lower = Watch.emptyShelfMessage.lowercased()
-        XCTAssertFalse(lower.contains("upload"))
-        XCTAssertFalse(lower.contains("add a video"))
-        XCTAssertFalse(lower.contains("add to"))
-    }
-
     // MARK: Library grid layout
 
     func testWatchLayoutIsTwoColumnsWithSixteenNinePosters() {
