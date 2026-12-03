@@ -363,7 +363,7 @@ public struct FamilyVisibilityResponse: Decodable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case settings, visibility, members, entries, monitoring_enabled
         case member, member_pubkey, pubkey, memberPubkey
-        case level, effective_level
+        case level, effective_level, monitored
     }
 
     public init(from decoder: Decoder) throws {

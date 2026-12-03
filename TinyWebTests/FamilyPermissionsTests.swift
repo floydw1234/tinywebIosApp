@@ -147,9 +147,11 @@ final class FamilyPermissionsTests: XCTestCase {
         XCTAssertEqual(FamilyPermissions.assignableRoles(by: nil), [])
     }
 
-    func testVisibilityOnlyForMemberAndFledglingTargetsByAdmins() {
+    func testVisibilityOnlyForKidTargetsByAdmins() {
         XCTAssertTrue(FamilyPermissions.canChangeVisibility(viewerRole: .founder, target: member))
-        XCTAssertTrue(FamilyPermissions.canChangeVisibility(viewerRole: .superUser, target: fledgling))
+        XCTAssertTrue(FamilyPermissions.canChangeVisibility(viewerRole: .superUser, target: member))
+        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .founder, target: fledgling))
+        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .superUser, target: fledgling))
         XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .founder, target: superUser))
         XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .founder, target: founder))
         XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .user, target: member))
@@ -251,13 +253,14 @@ final class FamilyPermissionsTests: XCTestCase {
             seenPath = request.url?.path
             seenMethod = request.httpMethod
             seenFields = self.bodyFields(request)
-            return (200, Data(#"{"ok":true}"#.utf8))
+            return (200, Data(#"{"member_pubkey":"dd44","level":"recipients_and_times","monitored":false}"#.utf8))
         }.withIdentity(try identity())
         try await client.setFamilyVisibility(member: "dd44", level: .recipientsTimes)
         XCTAssertEqual(seenPath, "/api/family/visibility")
         XCTAssertEqual(seenMethod, "PUT")
         XCTAssertEqual(seenFields["member_pubkey"] as? String, "dd44")
         XCTAssertEqual(seenFields["level"] as? String, "recipients_and_times")
+        XCTAssertNil(seenFields["monitored"])
     }
 
     /// Wire round-trip for every level: the exact `level` bytes
@@ -272,7 +275,7 @@ final class FamilyPermissionsTests: XCTestCase {
             var seenFields: [String: Any] = [:]
             let client = stubClient { request in
                 seenFields = self.bodyFields(request)
-                return (200, Data(#"{"ok":true}"#.utf8))
+                return (200, Data(#"{"member_pubkey":"dd44","level":"none","monitored":false}"#.utf8))
             }.withIdentity(try identity())
             try await client.setFamilyVisibility(member: "dd44", level: level)
             XCTAssertEqual(seenFields["level"] as? String, wire)
