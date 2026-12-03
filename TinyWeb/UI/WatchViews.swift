@@ -2,27 +2,6 @@ import AVKit
 import Combine
 import SwiftUI
 
-/// Layout constants for Watch poster art. Two flexible
-/// columns; every poster area is 16:9, sized from the column
-/// width so a poster can never widen its tile past the column.
-enum WatchLayout {
-    static let columnCount = 2
-    static let gridSpacing: CGFloat = 12
-    static let posterAspectRatio: CGFloat = 16.0 / 9.0
-    static let cornerRadius: CGFloat = 12
-
-    static var columns: [GridItem] {
-        Array(
-            repeating: GridItem(.flexible(), spacing: gridSpacing),
-            count: columnCount
-        )
-    }
-
-    static func posterHeight(forWidth width: CGFloat) -> CGFloat {
-        width / posterAspectRatio
-    }
-}
-
 // MARK: - Watch Together (living-room TV)
 
 func formatTVPosition(_ seconds: UInt64) -> String {

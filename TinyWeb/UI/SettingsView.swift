@@ -12,9 +12,6 @@ struct SettingsView: View {
     /// Utility Room); the content itself is unchanged.
     var embedded: Bool = false
     @State private var showEntryScanner = false
-    /// The device whose "Revoke access" tap is awaiting its
-    /// hard confirmation; nil when no confirmation is shown.
-    @State private var devicePendingRevoke: NodeDevice?
 
     var body: some View {
         if embedded {
@@ -59,21 +56,6 @@ struct SettingsView: View {
                 await model.loadMyDevices()
                 await model.loadSyncStatus()
                 await model.loadFamilyPermissions()
-            }
-            .confirmationDialog(
-                "Revoke this device?",
-                isPresented: revokeConfirmationBinding,
-                titleVisibility: .visible
-            ) {
-                Button("Revoke access", role: .destructive) {
-                    if let device = devicePendingRevoke {
-                        Task { await model.revokeMyDevice(device) }
-                    }
-                    devicePendingRevoke = nil
-                }
-                Button("Cancel", role: .cancel) { devicePendingRevoke = nil }
-            } message: {
-                Text("It will no longer be able to use tinyweb as you. This cannot be undone from the app.")
             }
             .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(
@@ -159,31 +141,12 @@ struct SettingsView: View {
                 }
             }
             Spacer()
-            // The current device gets no revoke button: revoking
-            // the phone in your hand would lock you out with no
-            // way back in from the app.
-            if !model.isThisPhone(device) {
-                Button {
-                    devicePendingRevoke = device
-                } label: {
-                    Text("Revoke access").foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .font(.subheadline)
-            }
         }
     }
 
     private func deviceDisplayName(_ device: NodeDevice) -> String {
         let label = device.label.trimmingCharacters(in: .whitespacesAndNewlines)
         return label.isEmpty ? TinyWebHex.short(device.device_pubkey) : label
-    }
-
-    private var revokeConfirmationBinding: Binding<Bool> {
-        Binding(
-            get: { devicePendingRevoke != nil },
-            set: { if !$0 { devicePendingRevoke = nil } }
-        )
     }
 
     private var boxSyncCard: some View {
