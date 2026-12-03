@@ -2026,6 +2026,47 @@ public extension TinyWebClient {
     /// keeps the stored switch value.
     func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async throws {
         _ = try await setFamilyVisibility(member: member, level: level, monitored: nil)
+    // Parent monitoring (brief A2, read-only GETs only)
+
+    /// GET /monitoring/conversations?member=<hex> (signed).
+    func getMonitoringConversations(member: String) async throws -> MonitoringConversationsResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/monitoring/conversations",
+            query: "member=\(member)", signed: true
+        ))
+    }
+
+    /// GET /monitoring/thread?member=&group=&limit=&before= (signed).
+    /// `before` is the integer row id of the oldest held record.
+    func getMonitoringThread(
+        member: String, group: String, limit: Int = 100, before: Int64? = nil
+    ) async throws -> MonitoringThreadResponse {
+        var query = "member=\(member)&group=\(group)&limit=\(limit)"
+        if let before { query += "&before=\(before)" }
+        return try await performJSON(makeRequest(
+            method: "GET", nodePath: "/monitoring/thread",
+            query: query, signed: true
+        ))
+    }
+
+    /// GET /monitoring/messages?member=&limit= (signed). Newest
+    /// first across all the kid's conversations; the search-index
+    /// and preview feed.
+    func getMonitoringMessages(
+        member: String, limit: Int = MonitoringLogic.searchIndexLimit
+    ) async throws -> MonitoringMessagesResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/monitoring/messages",
+            query: "member=\(member)&limit=\(limit)", signed: true
+        ))
+    }
+
+    /// GET /monitoring/flags?member=<hex> (signed). Newest first.
+    func getMonitoringFlags(member: String) async throws -> MonitoringFlagsResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/monitoring/flags",
+            query: "member=\(member)", signed: true
+        ))
     }
 
     /// GET /family/monitoring (signed). Readable by every member.

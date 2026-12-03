@@ -38,6 +38,7 @@ struct PeoplePermissionsCard: View {
         // No `.task` load here: the hosting Settings view loads
         // permissions once on appearance, and the model coalesces
         // concurrent loads, so this card must not load again.
+        .task { await model.loadMonitoringFlagCounts() }
         .sheet(item: selectedMember) { target in
             MemberPermissionsSheet(model: model, target: target)
         }
@@ -73,6 +74,13 @@ struct PeoplePermissionsCard: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if let count = model.monitoringFlagCounts[entry.member], count > 0 {
+                Text("\(count)")
+                    .font(.caption).bold()
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.red.opacity(0.85), in: Capsule())
+                    .foregroundStyle(.white)
+            }
             if manageable {
                 Image(systemName: "chevron.right")
                     .font(.caption).foregroundStyle(.secondary)
@@ -226,6 +234,17 @@ struct MemberPermissionsSheet: View {
                                     viewerMember: model.myPubkeyHex,
                                     target: currentTarget) {
                                     removeButton
+                                }
+                                if currentTarget.role == .user {
+                                    NavigationLink {
+                                        MonitoringMemberView(
+                                            model: model, member: currentTarget.member,
+                                            memberName: displayName)
+                                    } label: {
+                                        Label("Messages", systemImage: "message")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(.glass)
                                 }
                             }
                         }
