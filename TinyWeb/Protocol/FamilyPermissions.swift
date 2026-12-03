@@ -162,18 +162,27 @@ public struct FamilyVisibilitySetting: Codable, Equatable, Identifiable {
     public var member: String
     public var level: FamilyVisibilityLevel
     public var effectiveLevel: FamilyVisibilityLevel
+    /// Stored Monitored switch (`monitored` on the box).
+    public var monitored: Bool
+    public var setBy: String?
+    public var updatedAt: UInt64?
 
     public var id: String { member }
 
-    public init(member: String, level: FamilyVisibilityLevel, effectiveLevel: FamilyVisibilityLevel? = nil) {
+    public init(member: String, level: FamilyVisibilityLevel, effectiveLevel: FamilyVisibilityLevel? = nil,
+                monitored: Bool = false, setBy: String? = nil, updatedAt: UInt64? = nil) {
         self.member = member
         self.level = level
         self.effectiveLevel = effectiveLevel ?? level
+        self.monitored = monitored
+        self.setBy = setBy
+        self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case member, member_pubkey, pubkey, memberPubkey
         case level, visibility, effective_level
+        case monitored, set_by, updated_at
     }
 
     public init(from decoder: Decoder) throws {
@@ -201,6 +210,9 @@ public struct FamilyVisibilitySetting: Codable, Equatable, Identifiable {
                     debugDescription: "Visibility setting has no level"))
         }
         effectiveLevel = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .effective_level) ?? level
+        monitored = try container.decodeIfPresent(Bool.self, forKey: .monitored) ?? false
+        setBy = try container.decodeIfPresent(String.self, forKey: .set_by)
+        updatedAt = try container.decodeIfPresent(UInt64.self, forKey: .updated_at)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -208,7 +220,62 @@ public struct FamilyVisibilitySetting: Codable, Equatable, Identifiable {
         try container.encode(member, forKey: .member_pubkey)
         try container.encode(level, forKey: .level)
         try container.encode(effectiveLevel, forKey: .effective_level)
+        try container.encode(monitored, forKey: .monitored)
+        try container.encodeIfPresent(setBy, forKey: .set_by)
+        try container.encodeIfPresent(updatedAt, forKey: .updated_at)
     }
+}
+
+/// Stored values the box confirms after `PUT /family/visibility`:
+/// `{member_pubkey, level, monitored}`.
+public struct FamilyVisibilityWriteResult: Decodable, Equatable {
+    public var memberPubkey: String
+    public var level: FamilyVisibilityLevel
+    public var monitored: Bool
+
+    public init(memberPubkey: String, level: FamilyVisibilityLevel, monitored: Bool) {
+        self.memberPubkey = memberPubkey
+        self.level = level
+        self.monitored = monitored
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case member_pubkey, level, monitored
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        memberPubkey = try container.decode(String.self, forKey: .member_pubkey)
+        level = try container.decode(FamilyVisibilityLevel.self, forKey: .level)
+        monitored = try container.decode(Bool.self, forKey: .monitored)
+    }
+}
+
+/// What a visibility surface should show for one kid, derived
+/// from the stored row plus the response's `monitoring_enabled`.
+/// `liveLevel` is always the box's `effective_level` — a stored
+/// level is never presented as live while the master is off or
+/// the kid's Monitored switch is off.
+public struct FamilyVisibilityPresentation: Equatable {
+    public var storedLevel: FamilyVisibilityLevel
+    public var effectiveLevel: FamilyVisibilityLevel
+    public var monitored: Bool
+    public var monitoringEnabled: Bool
+
+    public var isDormant: Bool { !monitoringEnabled }
+    /// In force right now: the switch and the master must both
+    /// be on before the stored level means anything live.
+    public var liveLevel: FamilyVisibilityLevel {
+        (monitoringEnabled && monitored) ? effectiveLevel : .none
+    }
+    public var showsStoredButInactive: Bool {
+        monitoringEnabled && !monitored && storedLevel != .none
+    }
+
+    public static let dormantNote =
+        "Household monitoring is off. These settings are saved but dormant until the founder turns it on."
+    public static let storedButInactiveNote =
+        "Saved but not active — the Monitored switch is off, so nothing is shared."
 }
 
 /// Household monitoring switch, from `GET /family/monitoring`:
@@ -338,7 +405,8 @@ public struct FamilyVisibilityResponse: Decodable, Equatable {
                         debugDescription: "Visibility setting has no level"))
             }
             let effective = try container.decodeIfPresent(FamilyVisibilityLevel.self, forKey: .effective_level) ?? stored
-            settings = [FamilyVisibilitySetting(member: resolved, level: stored, effectiveLevel: effective)]
+            let monitored = try container.decodeIfPresent(Bool.self, forKey: .monitored) ?? false
+            settings = [FamilyVisibilitySetting(member: resolved, level: stored, effectiveLevel: effective, monitored: monitored)]
         } else {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
@@ -375,6 +443,26 @@ public enum FamilyPermissions {
         for member: String, in settings: [FamilyVisibilitySetting]
     ) -> FamilyVisibilityLevel? {
         settings.first { $0.member.caseInsensitiveCompare(member) == .orderedSame }?.level
+    }
+
+    public static func setting(
+        for member: String, in settings: [FamilyVisibilitySetting]
+    ) -> FamilyVisibilitySetting? {
+        settings.first { $0.member.caseInsensitiveCompare(member) == .orderedSame }
+    }
+
+    /// Presentation for one kid's row; a kid with no stored row
+    /// reads as level none, monitored false (the box's default).
+    public static func presentation(
+        for member: String, in settings: [FamilyVisibilitySetting],
+        monitoringEnabled: Bool
+    ) -> FamilyVisibilityPresentation {
+        let row = setting(for: member, in: settings)
+        return FamilyVisibilityPresentation(
+            storedLevel: row?.level ?? .none,
+            effectiveLevel: row?.effectiveLevel ?? .none,
+            monitored: row?.monitored ?? false,
+            monitoringEnabled: monitoringEnabled)
     }
 
     /// Roles the viewer may assign at all. The founder may use
@@ -423,12 +511,20 @@ public enum FamilyPermissions {
     }
 
     /// Whether the viewer may change this member's visibility:
-    /// admins only, and only for Member/Fledgling targets.
+    /// admins only, and only for `user` (kid) targets — the box
+    /// rejects every other role, guests included.
     public static func canChangeVisibility(
         viewerRole: FamilyRole?, target: FamilyMemberRole
     ) -> Bool {
         guard let viewerRole, viewerRole.isAdmin else { return false }
-        return target.role == .user || target.role == .fledgling
+        return target.role == .user
+    }
+
+    /// Whether the Monitored controls exist at all for a target:
+    /// kid (`user`) members only; founder / super user /
+    /// fledgling members get no row, not even a disabled one.
+    public static func showsMonitoringControls(target: FamilyMemberRole) -> Bool {
+        target.role == .user
     }
 
     /// Whether the viewer may remove this member. The founder

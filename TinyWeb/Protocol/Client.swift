@@ -1966,10 +1966,15 @@ public extension TinyWebClient {
     /// GET /family/visibility (signed, list form). Admins only on
     /// the box: a bare list from a non-admin is 403.
     func getFamilyVisibility() async throws -> [FamilyVisibilitySetting] {
-        let reply: FamilyVisibilityResponse = try await performJSON(makeRequest(
+        try await getFamilyVisibilityResponse().settings
+    }
+
+    /// Full list reply, including the top-level
+    /// `monitoring_enabled` the dormancy display reads.
+    func getFamilyVisibilityResponse() async throws -> FamilyVisibilityResponse {
+        try await performJSON(makeRequest(
             method: "GET", nodePath: "/family/visibility", signed: true
         ))
-        return reply.settings
     }
 
     /// GET /family/visibility?member=<own hex> (signed): the
@@ -1989,15 +1994,38 @@ public extension TinyWebClient {
         try await getMyFamilyVisibility(member: member).settings
     }
 
-    /// PUT /family/visibility (signed) `{member_pubkey, level}` with
-    /// level `none` | `recipients_and_times` | `full`; admins only,
-    /// Member/Fledgling targets only on the box.
-    func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async throws {
-        _ = try await perform(makeRequest(
+    /// Body for `PUT /family/visibility`. `level` is required on
+    /// every PUT (no partial update on the box); `monitored` is
+    /// sent only when the caller means to change the switch, so
+    /// a level change omits it and a switch flip carries the
+    /// kid's current level alongside the new switch value.
+    static func familyVisibilityPutBody(
+        member: String, level: FamilyVisibilityLevel, monitored: Bool?
+    ) -> [String: Any] {
+        var fields: [String: Any] = ["member_pubkey": member, "level": level.rawValue]
+        if let monitored { fields["monitored"] = monitored }
+        return fields
+    }
+
+    /// PUT /family/visibility (signed); admins only, `user` (kid)
+    /// targets only on the box. Returns the stored values the
+    /// box confirms, so callers render those, never a guess.
+    @discardableResult
+    func setFamilyVisibility(
+        member: String, level: FamilyVisibilityLevel, monitored: Bool?
+    ) async throws -> FamilyVisibilityWriteResult {
+        try await performJSON(makeRequest(
             method: "PUT", nodePath: "/family/visibility",
-            body: jsonBody(["member_pubkey": member, "level": level.rawValue]),
+            body: jsonBody(Self.familyVisibilityPutBody(
+                member: member, level: level, monitored: monitored)),
             contentType: "application/json", signed: true
         ))
+    }
+
+    /// Level-only change: `monitored` is omitted, so the box
+    /// keeps the stored switch value.
+    func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async throws {
+        _ = try await setFamilyVisibility(member: member, level: level, monitored: nil)
     }
 
     /// GET /family/monitoring (signed). Readable by every member.
