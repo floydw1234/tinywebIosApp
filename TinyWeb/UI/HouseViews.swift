@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 /// The House: the enrolled home. Bedrooms across the top, the
@@ -90,7 +89,9 @@ struct HouseView: View {
                 case .familyMap(let centeredOn):
                     FamilyMapView(model: model, centeredOnHex: centeredOn)
                 case .photo(let blobId):
-                    PhotoDetailView(model: model, photoBlobIdHex: blobId)
+                    PhotoDetailView(model: model, post: model.wallPosts.first { $0.blob_id == blobId } ?? NodePhotoPost(blob_id: blobId))
+                case .photoWall:
+                    PhotoWallFeedView(model: model)
                 case .group(let groupId):
                     if let group = model.groups.first(where: { $0.group_id == groupId }) {
                         GroupThreadView(model: model, group: group)
@@ -300,12 +301,10 @@ struct RoomBadge: View {
 }
 
 /// Living room: the TV (Watch), the family bulletin
-/// (all-family group chat), the photo wall strip, and the
+/// (all-family group chat), the photo wall tile, and the
 /// other groups as a simple list.
 struct LivingRoomView: View {
     @ObservedObject var model: AppModel
-    @State private var showPhotoPicker = false
-    @State private var pickedPhotoItem: PhotosPickerItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -314,7 +313,7 @@ struct LivingRoomView: View {
             tvCard
             if FeatureRegistry.isPhotoWallVisible(
                 config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
-                photoWallStrip
+                photoWallTile
             }
             if !model.houseLayout.otherGroups.isEmpty {
                 otherGroupsBar
@@ -331,7 +330,7 @@ struct LivingRoomView: View {
         }
         .background(AppBackground())
         .navigationTitle("Living Room")
-        .task { await model.refreshPhotoWall() }
+        .task { await model.refreshPhotoPosts() }
         .onAppear { model.enterHouseRoom(.livingRoom) }
     }
 
@@ -343,63 +342,23 @@ struct LivingRoomView: View {
         .padding(.top, 10)
     }
 
-    private var photoWallStrip: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var photoWallTile: some View {
+        NavigationLink(value: HouseDestination.photoWall) {
             HStack(spacing: 8) {
-                Label("Photo Wall", systemImage: "photo.on.rectangle.angled")
-                    .font(.subheadline).bold()
+                Image(systemName: "photo.on.rectangle.angled")
+                Text("Photo Wall").bold()
                 Spacer()
-                Button {
-                    showPhotoPicker = true
-                } label: {
-                    Label(
-                        model.isPostingWallPhoto ? "Posting…" : "Add photo",
-                        systemImage: "plus")
-                        .font(.subheadline).bold()
-                }
-                .disabled(model.isPostingWallPhoto)
+                RoomBadge(count: model.unseenPhotoCount)
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            if let postError = model.wallPhotoPostError {
-                Text(postError)
-                    .font(.subheadline).foregroundStyle(.red)
-            }
-            if let wallError = model.photoWallError, model.wallPhotos.isEmpty {
-                Text("Photos couldn't load: \(wallError)")
-                    .font(.subheadline).foregroundStyle(.red)
-            } else if model.wallPhotos.isEmpty {
-                Text("No photos on the wall yet.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(model.wallPhotos) { photo in
-                            PhotoWallThumb(model: model, photo: photo)
-                        }
-                    }
-                }
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        .buttonStyle(.plain)
         .padding(.horizontal)
         .padding(.top, 10)
-        .photosPicker(
-            isPresented: $showPhotoPicker,
-            selection: $pickedPhotoItem,
-            matching: .images)
-        .onChange(of: pickedPhotoItem) { _, item in
-            guard let item else { return }
-            Task {
-                let data = try? await item.loadTransferable(type: Data.self)
-                pickedPhotoItem = nil
-                // A failed load hands over empty data on
-                // purpose: image preparation then fails with
-                // the plain unreadable-photo error in the
-                // strip instead of the pick failing silently.
-                await model.postWallPhoto(imageData: data ?? Data())
-            }
-        }
     }
 
     private var otherGroupsBar: some View {

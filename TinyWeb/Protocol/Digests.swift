@@ -902,6 +902,35 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWPOST (photo posts, content type 184)
+
+    /// SHA256("TWPOST\0" || blob_id raw || post_id raw ||
+    /// poster_member raw || poster_device raw || created_at u64 LE
+    /// || caption lp (u32 LE len + UTF-8)), signed by poster's DEVICE key.
+    public static func photoPostDigest(blobId: Data, postId: Data,
+                                       posterMemberPubkey: Data, posterDevicePubkey: Data,
+                                       createdAt: UInt64, caption: String) throws -> Data {
+        guard blobId.count == 32 else { throw DigestError.invalidBlobIdLength }
+        try require16(postId, "post_id")
+        try require32(posterMemberPubkey, .invalidMemberPubkeyLength)
+        try require32(posterDevicePubkey, .invalidDevicePubkeyLength)
+        var parts: [Data] = [Data("TWPOST\0".utf8)]
+        parts.append(blobId)
+        parts.append(postId)
+        parts.append(posterMemberPubkey)
+        parts.append(posterDevicePubkey)
+        parts.append(u64le(createdAt))
+        let captionBytes = Data(caption.utf8)
+        parts.append(u32le(UInt32(captionBytes.count)))
+        parts.append(captionBytes)
+        return sha256(concat(parts))
+    }
+
+    /// First 16 bytes of SHA256("TWPOSTID\0" || blob_id raw); blobId is the 32-byte blob id.
+    public static func derivedPhotoPostId(blobId: Data) -> Data {
+        sha256(concat([Data("TWPOSTID\0".utf8), blobId])).prefix(16)
+    }
+
     // MARK: - TWGROUPSHARE (groupSession.ts groupShareDigest)
 
     /// SHA256("TWGROUPSHARE\0" || group_id || session_id ||

@@ -42,6 +42,7 @@ public enum TinyWebContentType {
     public static let eventRsvp: UInt32 = 180
     public static let choreDefinition: UInt32 = 181
     public static let choreUpdate: UInt32 = 182
+    public static let photoPost: UInt32 = 184
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1545,6 +1546,17 @@ public extension TinyWebClient {
             .sorted { $0.created_at > $1.created_at }
     }
 
+    /// GET /photo-posts (signed). The photo wall feed, newest
+    /// first (created_at desc, blob_id desc tie-break). Legacy
+    /// photos have a null `post_id` and an empty caption.
+    func getPhotoPosts() async throws -> [NodePhotoPost] {
+        struct Reply: Decodable { var posts: [NodePhotoPost]; var count: Int? }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/photo-posts", signed: true
+        ))
+        return reply.posts
+    }
+
     /// GET /photo-comments?photo= (signed). One photo's comments,
     /// oldest first.
     func getPhotoComments(photoBlobIdHex: String) async throws -> [NodePhotoComment] {
@@ -1562,6 +1574,12 @@ public extension TinyWebClient {
     /// POST /content/submit — photo-comment envelope, same as reactions.
     @discardableResult
     func submitPhotoComment(_ envelopeBytes: Data) async throws -> String {
+        try await submitContent(envelopeBytes)
+    }
+
+    /// POST /content/submit — photo-post envelope, same as reactions.
+    @discardableResult
+    func submitPhotoPost(_ envelopeBytes: Data) async throws -> String {
         try await submitContent(envelopeBytes)
     }
 

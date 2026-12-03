@@ -1090,7 +1090,7 @@ public final class AppModel: ObservableObject {
         announcements = []; intercomNotice = nil
         locations = []
         watchItems = []; watchProgress = []; posterCache = [:]
-        wallPhotos = []; photoComments = []; wallPhotoImageCache = [:]
+        wallPosts = []; feedComments = [:]; feedCommentErrors = [:]; unseenPhotoCount = 0; wallPhotoImageCache = [:]
         tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
         cancelTVStandbyAutoOff()
         locationPublisher.stop()
@@ -1824,7 +1824,7 @@ public final class AppModel: ObservableObject {
         await refreshStep("Announcements") { await self.loadAnnouncements() }
         await refreshStep("Chores") { await self.loadChores() }
         await refreshStep("Games") { await self.refreshGames() }
-        await refreshStep("Photo wall") { await self.refreshPhotoWall() }
+        await refreshStep("Photo wall") { await self.refreshPhotoPosts() }
         refreshHouseBadges()
         if !loaderErrors.isEmpty {
             let names = loaderErrors.keys.sorted().joined(separator: ", ")
@@ -4400,37 +4400,43 @@ public final class AppModel: ObservableObject {
 
     // MARK: Photo wall
 
-    @Published public private(set) var wallPhotos: [NodeWallPhoto] = []
+    @Published public private(set) var wallPosts: [NodePhotoPost] = []
+    @Published public private(set) var unseenPhotoCount: Int = 0
+    /// Per-photo comments, keyed by lowercased blob id hex.
+    @Published public private(set) var feedComments: [String: [NodePhotoComment]] = [:]
+    @Published public private(set) var feedCommentErrors: [String: String] = [:]
+    public let photoWallSeenStore = PhotoWallSeenStore()
     /// Last photo-wall refresh failure, shown in place of an
-    /// empty wall; known-good photos are kept on failure.
+    /// empty wall; known-good posts are kept on failure.
     @Published public private(set) var photoWallError: String?
     /// Blobs whose image fetch failed, so the view can show a
     /// failure (and retry) instead of a spinner forever.
     @Published public private(set) var wallPhotoFailedIds: Set<String> = []
-    @Published public private(set) var photoComments: [NodePhotoComment] = []
-    @Published public private(set) var photoCommentError: String?
     /// True while a picked photo is being prepared and
     /// uploaded; the Add photo button disables and reads
     /// "Posting…" meanwhile.
     @Published public private(set) var isPostingWallPhoto: Bool = false
     /// Plain-words failure of the last photo post, shown as
-    /// an error line in the strip; nil when the last post
+    /// an error line in the feed; nil when the last post
     /// went through (the photo appearing is the message).
     @Published public private(set) var wallPhotoPostError: String?
-    private var openPhotoBlobIdHex: String = ""
     private var wallPhotoImageCache: [String: Data] = [:]
 
-    /// Loads the wall listing. A failure keeps the last-good
-    /// photos and records `photoWallError` - a transient outage
+    /// Loads the wall feed. A failure keeps the last-good
+    /// posts and records `photoWallError` - a transient outage
     /// must never render as "wall is empty".
-    public func refreshPhotoWall() async {
+    public func refreshPhotoPosts() async {
         guard let client = signedClient else { return }
         let generation = familyGeneration
         do {
-            let fetched = try await client.getPhotoWall()
+            let fetched = try await client.getPhotoPosts()
             guard isCurrentFamily(generation: generation, client: client) else { return }
-            wallPhotos = fetched.sorted { $0.created_at > $1.created_at }
+            wallPosts = fetched.sorted {
+                if $0.created_at != $1.created_at { return $0.created_at > $1.created_at }
+                return $0.blob_id > $1.blob_id
+            }
             photoWallError = nil
+            recomputeUnseenPhotoCount()
         } catch {
             guard isCurrentFamily(generation: generation, client: client) else { return }
             Self.callsLog.error("Photo wall fetch failed; keeping last known wall: \(error.localizedDescription, privacy: .public)")
@@ -4438,14 +4444,31 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    public func recomputeUnseenPhotoCount() {
+        guard let familyId = houseFamilyId else {
+            unseenPhotoCount = 0
+            return
+        }
+        unseenPhotoCount = PhotoWallSeenStore.unseenCount(
+            posts: wallPosts, myMemberHex: myPubkeyHex,
+            marker: photoWallSeenStore.marker(familyId: familyId))
+    }
+
+    public func markPhotoWallSeen() {
+        guard let familyId = houseFamilyId, let newest = wallPosts.first else { return }
+        photoWallSeenStore.markSeen(
+            familyId: familyId, marker: PhotoWallSeenStore.markerString(for: newest))
+        recomputeUnseenPhotoCount()
+    }
+
     /// Prepares a picked photo and posts it to the wall:
     /// `PhotoWallImagePrep` JPEG bytes go through the existing
     /// `uploadBlob(_:kind:)` write path as-is with kind
-    /// `"photo"`, then the wall refreshes so the new photo
-    /// appears at the front of the strip (the wall sorts
-    /// newest first). Every failure lands in
+    /// `"photo"`, then the signed photo-post record carries the
+    /// caption, and the feed refreshes so the new photo appears
+    /// at the front (newest first). Every failure lands in
     /// `wallPhotoPostError` in plain words — never silent.
-    public func postWallPhoto(imageData: Data) async {
+    public func postWallPhoto(imageData: Data, caption: String) async {
         guard !isPostingWallPhoto else { return }
         guard let client = signedClient else {
             wallPhotoPostError =
@@ -4455,44 +4478,56 @@ public final class AppModel: ObservableObject {
         wallPhotoPostError = nil
         isPostingWallPhoto = true
         defer { isPostingWallPhoto = false }
+        let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let blobIdHex: String
         do {
             let jpeg = try PhotoWallImagePrep.prepareJPEG(from: imageData)
-            _ = try await client.uploadBlob(jpeg, kind: "photo")
-            await refreshPhotoWall()
+            blobIdHex = try await client.uploadBlob(jpeg, kind: "photo")
         } catch let prepError as PhotoWallImagePrep.PrepError {
             wallPhotoPostError =
                 "That photo couldn't be posted. \(prepError.plainMessage)"
+            return
         } catch {
             wallPhotoPostError =
                 "That photo couldn't be posted. \(FriendlyError.message(for: error))"
+            return
         }
-    }
-
-    public func setOpenPhotoBlobId(_ blobIdHex: String) {
-        let normalized = blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        openPhotoBlobIdHex = normalized
-        photoComments = []
-        photoCommentError = nil
-    }
-
-    public func loadPhotoComments() async {
-        guard let client = signedClient, !openPhotoBlobIdHex.isEmpty else { return }
-        photoCommentError = nil
         do {
-            photoComments = try await client.getPhotoComments(photoBlobIdHex: openPhotoBlobIdHex)
-            await mergePhotoCommentsFromRecent()
+            let bytes = try PhotoPosts.buildEnvelope(
+                photoBlobIdHex: blobIdHex, caption: trimmedCaption,
+                identity: try enrollmentManager.identity())
+            try await client.submitPhotoPost(bytes)
         } catch {
-            photoCommentError = FriendlyError.message(for: error)
+            wallPhotoPostError =
+                "Your photo is on the wall, but it was posted without its caption — the caption couldn't be saved. \(FriendlyError.message(for: error))"
+        }
+        await refreshPhotoPosts()
+    }
+
+    public func feedComments(for blobIdHex: String) -> [NodePhotoComment] {
+        feedComments[blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? []
+    }
+
+    public func loadFeedComments(blobIdHex: String) async {
+        let id = blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let client = signedClient, !id.isEmpty else { return }
+        feedCommentErrors[id] = nil
+        do {
+            let fetched = try await client.getPhotoComments(photoBlobIdHex: id)
+            feedComments[id] = fetched
+            await mergeFeedCommentsFromRecent(blobIdHex: id)
+        } catch {
+            feedCommentErrors[id] = FriendlyError.message(for: error)
         }
     }
 
     /// Type-176 records also ride `/content/recent`; merge any
     /// comments for this photo that the dedicated read might not
     /// have indexed yet.
-    private func mergePhotoCommentsFromRecent() async {
+    private func mergeFeedCommentsFromRecent(blobIdHex: String) async {
         guard let client = signedClient,
               let identity = try? enrollmentManager.identity(),
-              !openPhotoBlobIdHex.isEmpty else { return }
+              !blobIdHex.isEmpty else { return }
         let fetched: [FetchedEnvelope]
         do {
             fetched = try await client.getContentRecent(
@@ -4507,7 +4542,7 @@ public final class AppModel: ObservableObject {
         // envelope sender is a device key, the comment's member
         // field is a member key (H21).
         if householdMembers.isEmpty { await loadHouseholdMembers() }
-        var merged = photoComments
+        var merged = feedComments[blobIdHex] ?? []
         for item in fetched {
             guard item.content_type == TinyWebContentType.photoComment,
                   let bytes = try? TinyWebHex.decode(item.envelope),
@@ -4515,7 +4550,7 @@ public final class AppModel: ObservableObject {
                   // Signature first: never trust an unverified header.
                   PhotoComments.verifyEnvelope(envelope),
                   let payload = try? PhotoComments.decodePayload(envelope.payloadCiphertext),
-                  payload.photo.caseInsensitiveCompare(openPhotoBlobIdHex) == .orderedSame
+                  payload.photo.caseInsensitiveCompare(blobIdHex) == .orderedSame
             else { continue }
             let senderDevice = envelope.header.senderPubkey.twHex
             let member: String
@@ -4543,21 +4578,22 @@ public final class AppModel: ObservableObject {
             }
         }
         merged.sort { $0.created_at < $1.created_at }
-        photoComments = merged
+        feedComments[blobIdHex] = merged
     }
 
-    public func sendPhotoComment(text: String) async {
+    public func sendFeedComment(blobIdHex: String, text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !openPhotoBlobIdHex.isEmpty, let client = signedClient else { return }
-        photoCommentError = nil
+        let id = blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty, !id.isEmpty, let client = signedClient else { return }
+        feedCommentErrors[id] = nil
         do {
             let identity = try enrollmentManager.identity()
             let bytes = try PhotoComments.buildEnvelope(
-                photoBlobIdHex: openPhotoBlobIdHex, text: trimmed, identity: identity)
+                photoBlobIdHex: id, text: trimmed, identity: identity)
             try await client.submitPhotoComment(bytes)
-            await loadPhotoComments()
+            await loadFeedComments(blobIdHex: id)
         } catch {
-            photoCommentError = FriendlyError.message(for: error)
+            feedCommentErrors[id] = FriendlyError.message(for: error)
         }
     }
 
