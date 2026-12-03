@@ -2026,6 +2026,8 @@ public extension TinyWebClient {
     /// keeps the stored switch value.
     func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async throws {
         _ = try await setFamilyVisibility(member: member, level: level, monitored: nil)
+    }
+
     // Parent monitoring (brief A2, read-only GETs only)
 
     /// GET /monitoring/conversations?member=<hex> (signed).
