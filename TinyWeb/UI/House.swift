@@ -263,9 +263,12 @@ public struct HouseLayout: Equatable {
 /// Pure mapping from loaded family data to the house layout.
 /// Kept free of views and storage so it is unit-testable.
 public enum HouseViewModel {
-    /// One door per family member, in name order (pubkey breaks
-    /// ties). Presence comes only from that person's conversation
-    /// summary — the last direct-message activity we know of.
+    /// Doors are built for the other members of the household:
+    /// you never see your own room in your own house; your room
+    /// exists in everyone else's house. Doors are in name order
+    /// (pubkey breaks ties). Presence comes only from that
+    /// person's conversation summary — the last direct-message
+    /// activity we know of.
     public static func bedrooms(
         users: [NodeUser],
         conversations: [ConversationSummary],
@@ -276,6 +279,7 @@ public enum HouseViewModel {
             uniqueKeysWithValues: conversations.map { ($0.partnerPubkeyHex, $0) }
         )
         return users
+            .filter { $0.pubkey != myPubkeyHex }
             .map { user in
                 let summary = byPartner[user.pubkey]
                 let last = summary?.lastMessageTimestamp
