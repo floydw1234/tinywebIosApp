@@ -80,6 +80,10 @@ struct SettingsView: View {
                                     .font(.subheadline)
                                 Text(family.meta.displayName)
                                     .font(.caption).foregroundStyle(.secondary)
+                                if let kindCaption = family.kindCaption {
+                                    Text(kindCaption)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             if family.id == model.activeFamilyId {

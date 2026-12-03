@@ -1,5 +1,14 @@
 import Foundation
 
+/// Where a family's dataset lives: `home` is the family's own
+/// box, `hosted` means this family's dataset lives on another
+/// family's box, and `clan` is a clan record (arrives with clan
+/// spaces). Nothing creates `hosted`/`clan` records yet — the
+/// field exists so those records need no storage migration later.
+public enum FamilyKind: String, Codable, Equatable {
+    case home, hosted, clan
+}
+
 /// One family this phone belongs to: its box, its enrollment
 /// bookkeeping, and this phone's keys *in that family*. Each
 /// family gets its own fresh member/device keys when it is set
@@ -15,19 +24,46 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
     public var memberSeed: Data?
     /// This phone's device seed in this family (32 bytes).
     public var deviceSeed: Data?
+    public var kind: FamilyKind
 
     public init(
         id: String = UUID().uuidString,
         nodeURLString: String,
         meta: EnrollmentMeta,
         memberSeed: Data? = nil,
-        deviceSeed: Data? = nil
+        deviceSeed: Data? = nil,
+        kind: FamilyKind = .home
     ) {
         self.id = id
         self.nodeURLString = nodeURLString
         self.meta = meta
         self.memberSeed = memberSeed
         self.deviceSeed = deviceSeed
+        self.kind = kind
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, nodeURLString, meta, memberSeed, deviceSeed, kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        nodeURLString = try container.decode(String.self, forKey: .nodeURLString)
+        meta = try container.decode(EnrollmentMeta.self, forKey: .meta)
+        memberSeed = try container.decodeIfPresent(Data.self, forKey: .memberSeed)
+        deviceSeed = try container.decodeIfPresent(Data.self, forKey: .deviceSeed)
+        kind = try container.decodeIfPresent(FamilyKind.self, forKey: .kind) ?? .home
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(nodeURLString, forKey: .nodeURLString)
+        try container.encode(meta, forKey: .meta)
+        try container.encodeIfPresent(memberSeed, forKey: .memberSeed)
+        try container.encodeIfPresent(deviceSeed, forKey: .deviceSeed)
+        try container.encode(kind, forKey: .kind)
     }
 
     public var nodeURL: URL {
@@ -37,6 +73,14 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
 
     /// List label: this family's box + your display name in it.
     public var label: String { "\(nodeURLString) · \(meta.displayName)" }
+
+    public var kindCaption: String? {
+        switch kind {
+        case .home: return nil
+        case .hosted: return "Hosted family"
+        case .clan: return "Clan"
+        }
+    }
 
     public var isEnrolled: Bool { meta.phase == .enrolled }
     public var isPending: Bool { meta.phase == .pending }

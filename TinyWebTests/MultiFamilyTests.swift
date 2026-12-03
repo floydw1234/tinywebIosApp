@@ -369,4 +369,79 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(model.shellRoute, .startGate)
         model.cancelPolling()
     }
+
+    // MARK: FamilyRecord kind
+
+    func testFamilyRecordDecodesLegacyJSONWithoutKind() throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let meta = EnrollmentMeta(
+            displayName: "Legacy Name", deviceLabel: "Phone",
+            memberPubkey: member.publicKey.twHex,
+            devicePubkey: device.publicKey.twHex, phase: .enrolled)
+        let original = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+        let data = try JSONEncoder().encode(original)
+        let object = try JSONSerialization.jsonObject(with: data)
+        var fields = try XCTUnwrap(object as? [String: Any])
+        XCTAssertNotNil(fields["kind"])
+        fields.removeValue(forKey: "kind")
+        let legacyData = try JSONSerialization.data(withJSONObject: fields)
+        let decoded = try JSONDecoder().decode(FamilyRecord.self, from: legacyData)
+        XCTAssertEqual(decoded, original)
+        XCTAssertEqual(decoded.kind, .home)
+    }
+
+    func testFamilyRecordKindRoundTrips() throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        for kind: FamilyKind in [.hosted, .clan] {
+            let meta = EnrollmentMeta(
+                displayName: "Kind Name", deviceLabel: "Phone",
+                memberPubkey: member.publicKey.twHex,
+                devicePubkey: device.publicKey.twHex, phase: .enrolled)
+            let original = FamilyRecord(
+                nodeURLString: "https://node-a.test/api", meta: meta,
+                memberSeed: member.seed, deviceSeed: device.seed, kind: kind)
+            let data = try JSONEncoder().encode(original)
+            let decoded = try JSONDecoder().decode(FamilyRecord.self, from: data)
+            XCTAssertEqual(decoded, original)
+            XCTAssertEqual(decoded.kind, kind)
+        }
+    }
+
+    func testAddingSecondFamilyLeavesFirstRecordByteIdentical() throws {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let memberA = try SodiumKit.generateSignKeyPair()
+        let deviceA = try SodiumKit.generateSignKeyPair()
+        let metaA = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "Phone",
+            memberPubkey: memberA.publicKey.twHex,
+            devicePubkey: deviceA.publicKey.twHex, phase: .enrolled)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: metaA,
+            memberSeed: memberA.seed, deviceSeed: deviceA.seed)
+        _ = try families.addFamily(recordA)
+        let snapshot = try JSONEncoder().encode(families.record(id: recordA.id))
+
+        let memberB = try SodiumKit.generateSignKeyPair()
+        let deviceB = try SodiumKit.generateSignKeyPair()
+        let metaB = EnrollmentMeta(
+            displayName: "Bee Name", deviceLabel: "Phone",
+            memberPubkey: memberB.publicKey.twHex,
+            devicePubkey: deviceB.publicKey.twHex, phase: .enrolled)
+        let recordB = FamilyRecord(
+            nodeURLString: "https://node-b.test/api", meta: metaB,
+            memberSeed: memberB.seed, deviceSeed: deviceB.seed)
+        _ = try families.addFamily(recordB, makeActive: false)
+
+        let reEncoded = try JSONEncoder().encode(families.record(id: recordA.id))
+        XCTAssertEqual(reEncoded, snapshot)
+        let storedA = try XCTUnwrap(families.record(id: recordA.id))
+        XCTAssertEqual(storedA.meta, metaA)
+        XCTAssertEqual(storedA.memberSeed, memberA.seed)
+        XCTAssertEqual(storedA.deviceSeed, deviceA.seed)
+        XCTAssertEqual(families.activeFamilyId, recordA.id)
+    }
 }
