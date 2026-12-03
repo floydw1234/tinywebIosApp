@@ -1,79 +1,68 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
-/// Full-screen photo with the comment thread underneath.
-struct PhotoDetailView: View {
+/// One photo's image: the loaded picture, a failure with
+/// retry, or a spinner while it loads. Owns the fetch.
+struct PhotoImageView: View {
     @ObservedObject var model: AppModel
-    let photoBlobIdHex: String
-    @State private var commentText = ""
-    @State private var posting = false
+    let blobIdHex: String
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                photoSection
-                commentsSection
-                composerSection
-            }
-            .padding()
-        }
-        .background(AppBackground())
-        .navigationTitle("Photo")
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: photoBlobIdHex) {
-            model.setOpenPhotoBlobId(photoBlobIdHex)
-            await model.loadPhotoComments()
-            _ = await model.fetchWallPhotoImage(blobIdHex: photoBlobIdHex)
-        }
-    }
-
-    @ViewBuilder
-    private var photoSection: some View {
-        if let image = model.wallPhotoImage(for: photoBlobIdHex) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 20))
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-        } else if model.wallPhotoFailed(photoBlobIdHex) {
-            RoundedRectangle(cornerRadius: 20)
-                .fill(Color.secondary.opacity(0.12))
-                .frame(height: 220)
-                .overlay {
-                    VStack(spacing: 8) {
-                        Text("This photo couldn't load.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        Button("Try again") {
-                            Task { _ = await model.fetchWallPhotoImage(blobIdHex: photoBlobIdHex) }
+        Group {
+            if let image = model.wallPhotoImage(for: blobIdHex) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+            } else if model.wallPhotoFailed(blobIdHex) {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(Color.secondary.opacity(0.12))
+                    .frame(height: 220)
+                    .overlay {
+                        VStack(spacing: 8) {
+                            Text("This photo couldn't load.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                            Button("Try again") {
+                                Task { _ = await model.fetchWallPhotoImage(blobIdHex: blobIdHex) }
+                            }
+                            .buttonStyle(.glass)
                         }
-                        .buttonStyle(.glass)
                     }
-                }
-        } else {
-            RoundedRectangle(cornerRadius: 20)
-                .fill(Color.secondary.opacity(0.12))
-                .frame(height: 220)
-                .overlay {
-                    ProgressView()
-                }
+            } else {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(Color.secondary.opacity(0.12))
+                    .frame(height: 220)
+                    .overlay {
+                        ProgressView()
+                    }
+            }
         }
+        .task(id: blobIdHex) { _ = await model.fetchWallPhotoImage(blobIdHex: blobIdHex) }
     }
+}
 
-    private var commentsSection: some View {
+/// The comment thread for one photo: error line, empty line,
+/// then one glass row per comment.
+struct PhotoCommentList: View {
+    @ObservedObject var model: AppModel
+    let blobIdHex: String
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Comments").font(.title3).bold()
-            if let message = model.photoCommentError {
+            if let message = model.feedCommentErrors[blobIdHex] {
                 Text(message)
                     .font(.subheadline)
                     .foregroundStyle(.red)
             }
-            if model.photoComments.isEmpty {
-                Text("No comments yet. Add one below.")
+            if model.feedComments(for: blobIdHex).isEmpty {
+                Text("No comments yet")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            ForEach(model.photoComments) { comment in
+            ForEach(model.feedComments(for: blobIdHex)) { comment in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(authorLabel(comment.member_pubkey))
@@ -92,7 +81,22 @@ struct PhotoDetailView: View {
         }
     }
 
-    private var composerSection: some View {
+    private func authorLabel(_ pubkeyHex: String) -> String {
+        if pubkeyHex.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame {
+            return "You"
+        }
+        return model.userName(forPubkeyHex: pubkeyHex)
+    }
+}
+
+/// Composer for one photo's thread; posts through the model.
+struct PhotoCommentComposer: View {
+    @ObservedObject var model: AppModel
+    let blobIdHex: String
+    @State private var commentText = ""
+    @State private var posting = false
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Add a comment").font(.subheadline).bold()
             HStack(spacing: 8) {
@@ -104,7 +108,7 @@ struct PhotoDetailView: View {
                     commentText = ""
                     posting = true
                     Task {
-                        await model.sendPhotoComment(text: text)
+                        await model.sendFeedComment(blobIdHex: blobIdHex, text: text)
                         posting = false
                     }
                 }
@@ -116,6 +120,152 @@ struct PhotoDetailView: View {
             }
         }
     }
+}
+
+/// The photo wall: a feed of post cards, newest first.
+struct PhotoWallFeedView: View {
+    @ObservedObject var model: AppModel
+    @State private var showPhotoPicker = false
+    @State private var pickedPhotoItem: PhotosPickerItem?
+    @State private var pendingImageData: Data?
+    @State private var showCaptionSheet = false
+    @State private var captionDraft = ""
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if let postError = model.wallPhotoPostError {
+                    Text(postError)
+                        .font(.subheadline).foregroundStyle(.red)
+                }
+                if model.wallPosts.isEmpty {
+                    if let wallError = model.photoWallError {
+                        Text("Photos couldn't load: \(wallError)")
+                            .font(.subheadline).foregroundStyle(.red)
+                    } else {
+                        Text("No photos on the wall yet.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(model.wallPosts) { post in
+                    PhotoPostCard(model: model, post: post)
+                }
+            }
+            .padding()
+        }
+        .background(AppBackground())
+        .navigationTitle("Photo Wall")
+        .task {
+            await model.refreshPhotoPosts()
+            model.markPhotoWallSeen()
+        }
+        .refreshable { await model.refreshPhotoPosts() }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showPhotoPicker = true
+                } label: {
+                    Label("Add photo", systemImage: "plus")
+                }
+                .disabled(model.isPostingWallPhoto)
+            }
+        }
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $pickedPhotoItem,
+            matching: .images)
+        .onChange(of: pickedPhotoItem) { _, item in
+            guard let item else { return }
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                pickedPhotoItem = nil
+                // A failed load hands over empty data on
+                // purpose: image preparation then fails with
+                // the plain unreadable-photo error in the feed
+                // instead of the pick failing silently.
+                pendingImageData = data ?? Data()
+                captionDraft = ""
+                showCaptionSheet = true
+            }
+        }
+        .sheet(isPresented: $showCaptionSheet) {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let pendingImageData, let preview = UIImage(data: pendingImageData) {
+                        Image(uiImage: preview)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 20))
+                    }
+                    TextField("Add a caption (optional)", text: $captionDraft, axis: .vertical)
+                        .lineLimit(1...4)
+                        .textFieldStyle(.roundedBorder)
+                    Spacer()
+                }
+                .padding()
+                .background(AppBackground())
+                .navigationTitle("New Photo")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showCaptionSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(model.isPostingWallPhoto ? "Posting…" : "Post") {
+                            let pending = pendingImageData
+                            let caption = captionDraft
+                            Task {
+                                if let pending {
+                                    await model.postWallPhoto(imageData: pending, caption: caption)
+                                }
+                                showCaptionSheet = false
+                            }
+                        }
+                        .disabled(model.isPostingWallPhoto || pendingImageData == nil)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One post on the wall: poster + time header, the photo
+/// (tapping opens the detail view), the caption, then the
+/// comment thread and composer.
+struct PhotoPostCard: View {
+    @ObservedObject var model: AppModel
+    let post: NodePhotoPost
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(authorLabel(post.poster_member_pubkey))
+                    .font(.subheadline).bold()
+                Spacer()
+                Text(AppModel.formatTime(post.created_at))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            NavigationLink(value: HouseDestination.photo(post.blob_id)) {
+                PhotoImageView(model: model, blobIdHex: post.blob_id)
+            }
+            .buttonStyle(.plain)
+            if !post.caption.isEmpty {
+                (Text(authorLabel(post.poster_member_pubkey)).bold()
+                    + Text(" " + post.caption))
+                    .font(.subheadline)
+            }
+            PhotoCommentList(model: model, blobIdHex: post.blob_id)
+            PhotoCommentComposer(model: model, blobIdHex: post.blob_id)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        .task(id: post.blob_id) {
+            await model.loadFeedComments(blobIdHex: post.blob_id)
+        }
+    }
 
     private func authorLabel(_ pubkeyHex: String) -> String {
         if pubkeyHex.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame {
@@ -125,33 +275,38 @@ struct PhotoDetailView: View {
     }
 }
 
-/// One thumbnail on the living-room strip; opens the detail view.
-struct PhotoWallThumb: View {
+/// Full-screen photo with the comment thread underneath.
+struct PhotoDetailView: View {
     @ObservedObject var model: AppModel
-    let photo: NodeWallPhoto
+    let post: NodePhotoPost
 
     var body: some View {
-        NavigationLink(value: HouseDestination.photo(photo.blob_id)) {
-            Group {
-                if let image = model.wallPhotoImage(for: photo.blob_id) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                } else if model.wallPhotoFailed(photo.blob_id) {
-                    Color.secondary.opacity(0.15)
-                        .overlay {
-                            Image(systemName: "photo.badge.exclamationmark")
-                                .foregroundStyle(.secondary)
-                        }
-                } else {
-                    Color.secondary.opacity(0.15)
-                        .overlay { ProgressView().controlSize(.small) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                PhotoImageView(model: model, blobIdHex: post.blob_id)
+                if !post.caption.isEmpty {
+                    (Text(authorLabel(post.poster_member_pubkey)).bold()
+                        + Text(" " + post.caption))
+                        .font(.subheadline)
                 }
+                Text("Comments").font(.title3).bold()
+                PhotoCommentList(model: model, blobIdHex: post.blob_id)
+                PhotoCommentComposer(model: model, blobIdHex: post.blob_id)
             }
-            .frame(width: 88, height: 88)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .padding()
         }
-        .buttonStyle(.plain)
-        .task { _ = await model.fetchWallPhotoImage(blobIdHex: photo.blob_id) }
+        .background(AppBackground())
+        .navigationTitle("Photo")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: post.blob_id) {
+            await model.loadFeedComments(blobIdHex: post.blob_id)
+        }
+    }
+
+    private func authorLabel(_ pubkeyHex: String) -> String {
+        if pubkeyHex.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame {
+            return "You"
+        }
+        return model.userName(forPubkeyHex: pubkeyHex)
     }
 }
