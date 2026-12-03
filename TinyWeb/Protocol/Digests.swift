@@ -9,6 +9,7 @@ public enum DigestError: Error, Equatable {
     case invalidRecipientPubkeyLength
     case invalidMemberPubkeyLength
     case invalidDevicePubkeyLength
+    case invalidBackupPubkeyLength
     case invalidCertHashLength
     case invalidNonceLength
     case invalidEnrollmentIdLength
@@ -243,6 +244,47 @@ public enum Digests {
             u64le(timestamp),
             Data([roleByte]),
             sponsorOrZero,
+        ]))
+    }
+
+    // MARK: - TWBACKUPREG / TWBACKUPBLESS (backup keys, brief BK2)
+
+    /// SHA256("TWBACKUPREG\0" || member_pk || backup_pk ||
+    /// u64le(timestamp)). Signed with the MEMBER key when a
+    /// backup key is registered (`POST /members/backup-key`).
+    public static func backupRegistrationDigest(
+        memberPubkey: Data,
+        backupPubkey: Data,
+        timestamp: UInt64
+    ) throws -> Data {
+        guard memberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard backupPubkey.count == 32 else { throw DigestError.invalidBackupPubkeyLength }
+        return sha256(concat([
+            Data("TWBACKUPREG\0".utf8),
+            memberPubkey,
+            backupPubkey,
+            u64le(timestamp),
+        ]))
+    }
+
+    /// SHA256("TWBACKUPBLESS\0" || member_pk || device_pk ||
+    /// SHA256(utf8(device_label)) || u64le(timestamp)). Signed
+    /// with the BACKUP key when it blesses a new phone's device
+    /// key (`POST /enroll/backup-approve`).
+    public static func backupBlessingDigest(
+        memberPubkey: Data,
+        devicePubkey: Data,
+        deviceLabel: String,
+        timestamp: UInt64
+    ) throws -> Data {
+        guard memberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard devicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        return sha256(concat([
+            Data("TWBACKUPBLESS\0".utf8),
+            memberPubkey,
+            devicePubkey,
+            sha256(Data(deviceLabel.utf8)),
+            u64le(timestamp),
         ]))
     }
 

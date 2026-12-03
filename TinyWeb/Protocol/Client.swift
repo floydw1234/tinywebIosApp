@@ -1185,6 +1185,61 @@ public extension TinyWebClient {
         return reply.entries
     }
 
+    // Backup keys (brief BK2)
+
+    /// POST /members/backup-key (signed TWREQUEST). Registers (or
+    /// replaces) the member's backup pubkey; the body's signature
+    /// is the member key over the TWBACKUPREG digest.
+    @discardableResult
+    func registerBackupKey(_ registration: BackupKeyRegistration) async throws -> BackupKeyStatus {
+        let body = try jsonBody([
+            "backup_pubkey": registration.backup_pubkey,
+            "timestamp": NSNumber(value: registration.timestamp),
+            "signature": registration.signature,
+        ])
+        let (data, _) = try await perform(makeRequest(
+            method: "POST", nodePath: "/members/backup-key",
+            body: body, contentType: "application/json", signed: true
+        ))
+        return (try? JSONDecoder().decode(BackupKeyStatus.self, from: data)) ?? BackupKeyStatus()
+    }
+
+    /// GET /members/backup-key?member= (signed). The registered
+    /// backup pubkey + updated_at, or an empty state when none.
+    func getBackupKey(memberHex: String) async throws -> BackupKeyStatus {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/members/backup-key",
+            query: "member=\(memberHex)", signed: true
+        ))
+    }
+
+    /// DELETE /members/backup-key (signed). Removes the member's
+    /// own registered backup key.
+    func deleteBackupKey() async throws {
+        _ = try await perform(makeRequest(
+            method: "DELETE", nodePath: "/members/backup-key", signed: true
+        ))
+    }
+
+    /// POST /enroll/backup-approve (unsigned; authorization is the
+    /// BACKUP key's signature in the body). Blesses a new phone's
+    /// device key so the box trusts it as the member's device.
+    func backupApprove(_ blessing: BackupBlessing) async throws -> BackupApproveResult {
+        let body = try jsonBody([
+            "member_pubkey": blessing.member_pubkey,
+            "device_pubkey": blessing.device_pubkey,
+            "device_label": blessing.device_label,
+            "timestamp": NSNumber(value: blessing.timestamp),
+            "signature": blessing.signature,
+        ])
+        let (data, _) = try await perform(makeRequest(
+            method: "POST", nodePath: "/enroll/backup-approve",
+            body: body, contentType: "application/json", signed: false
+        ))
+        return (try? JSONDecoder().decode(BackupApproveResult.self, from: data))
+            ?? BackupApproveResult()
+    }
+
     /// GET /enroll/status?code= (unsigned).
     func enrollStatus(code: String) async throws -> EnrollStatusResult {
         let encoded = code.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? code

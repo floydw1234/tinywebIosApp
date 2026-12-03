@@ -227,8 +227,8 @@ public final class EnrollmentManager {
     /// The scoped store this manager reads/writes (one family's
     /// slice of the `FamilyStore` in the multi-family app).
     let store: EnrollmentStoring
-    private var client: TinyWebClient
-    private let nowProvider: () -> UInt64
+    var client: TinyWebClient
+    let nowProvider: () -> UInt64
 
     /// - Parameters:
     ///   - store: seed/meta storage (Keychain in production).
