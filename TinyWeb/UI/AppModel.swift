@@ -183,6 +183,12 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var familyRoles: [FamilyMemberRole] = []
     @Published public private(set) var familyVisibility: [FamilyVisibilitySetting] = []
     @Published public private(set) var familyMonitoring: FamilyMonitoring?
+    /// `monitoring_enabled` as the visibility responses report
+    /// it — the dormancy truth for the Monitored controls.
+    @Published public private(set) var familyVisibilityMonitoringEnabled: Bool?
+    /// Plain note (not an error) when the box refuses a
+    /// visibility write because household monitoring is off.
+    @Published public private(set) var familyVisibilityNotice: String?
     /// Plain-words failure for the People & permissions card or
     /// detail sheet; nil when the last load/change succeeded.
     @Published public private(set) var familyPermissionsError: String?
@@ -1099,6 +1105,7 @@ public final class AppModel: ObservableObject {
         setupStatus = nil
         entryRoute = nil; scanMessage = nil; settingsScanMessage = nil
         familyRoles = []; familyVisibility = []; familyMonitoring = nil
+        familyVisibilityMonitoringEnabled = nil; familyVisibilityNotice = nil
         familyPermissionsError = nil; isLoadingFamilyPermissions = false
         syncStatus = nil; syncStatusError = nil
         games = []; openGameIdHex = ""; gameChatLines = []
@@ -1901,6 +1908,24 @@ public final class AppModel: ObservableObject {
         return FamilyPermissions.visibilityLevel(for: me, in: familyVisibility)
     }
 
+    /// This phone's own visibility row (kid read-only section).
+    public var myVisibilitySetting: FamilyVisibilitySetting? {
+        guard let me = myPubkeyHex else { return nil }
+        return FamilyPermissions.setting(for: me, in: familyVisibility)
+    }
+
+    /// Dormancy truth: the visibility responses' own
+    /// `monitoring_enabled`, falling back to the monitoring row.
+    public var visibilityMonitoringEnabled: Bool {
+        familyVisibilityMonitoringEnabled ?? familyMonitoring?.enabled ?? false
+    }
+
+    public func visibilityPresentation(for member: String) -> FamilyVisibilityPresentation {
+        FamilyPermissions.presentation(
+            for: member, in: familyVisibility,
+            monitoringEnabled: visibilityMonitoringEnabled)
+    }
+
     /// Loads roles, visibility and household monitoring for the
     /// People & permissions section, atomically: either the whole
     /// fresh trio is published or the previous trio stays, flagged
@@ -1922,6 +1947,7 @@ public final class AppModel: ObservableObject {
         var firstError: String?
         var fetchedRoles: [FamilyMemberRole]?
         var fetchedVisibility: [FamilyVisibilitySetting]?
+        var fetchedVisibilityMonitoringEnabled: Bool?
         var fetchedMonitoring: FamilyMonitoring?
         do { fetchedRoles = try await client.getFamilyRoles() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
@@ -1931,9 +1957,13 @@ public final class AppModel: ObservableObject {
             // read their own via the box's `?member=` form (a bare
             // list from a non-admin is 403).
             if isFamilyAdmin {
-                fetchedVisibility = try await client.getFamilyVisibility()
+                let reply = try await client.getFamilyVisibilityResponse()
+                fetchedVisibility = reply.settings
+                fetchedVisibilityMonitoringEnabled = reply.monitoringEnabled
             } else if let me = myPubkeyHex {
-                fetchedVisibility = try await client.getMyFamilyVisibilitySettings(member: me)
+                let reply = try await client.getMyFamilyVisibility(member: me)
+                fetchedVisibility = reply.settings
+                fetchedVisibilityMonitoringEnabled = reply.monitoringEnabled
             }
         } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
@@ -1950,8 +1980,29 @@ public final class AppModel: ObservableObject {
             familyRoles = fetchedRoles
             familyVisibility = fetchedVisibility
             familyMonitoring = fetchedMonitoring
+            familyVisibilityMonitoringEnabled = fetchedVisibilityMonitoringEnabled
         }
         familyPermissionsError = nil
+    }
+
+    /// A box refusal of a visibility write: the master-off 403
+    /// becomes the plain dormant note; anything else is an error.
+    private func surfaceVisibilityRefusal(_ error: Error) {
+        let message = FriendlyError.message(for: error)
+        if message == "Monitoring is disabled" {
+            familyVisibilityNotice = FamilyVisibilityPresentation.dormantNote
+            familyPermissionsError = nil
+        } else {
+            familyPermissionsError = message
+        }
+    }
+
+    private func applyVisibilityWrite(_ result: FamilyVisibilityWriteResult) {
+        guard let index = familyVisibility.firstIndex(where: {
+            $0.member.caseInsensitiveCompare(result.memberPubkey) == .orderedSame
+        }) else { return }
+        familyVisibility[index].level = result.level
+        familyVisibility[index].monitored = result.monitored
     }
 
     /// Sets a member's role, then re-fetches so the screen shows
@@ -1973,14 +2024,41 @@ public final class AppModel: ObservableObject {
         await loadFamilyPermissions()
     }
 
-    /// Sets a member's visibility level, then re-fetches.
+    /// Sets a member's visibility level (omits `monitored`, so
+    /// the box keeps the switch), then re-reads the stored state.
     public func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async {
         guard let client = signedClient else { return }
         familyPermissionsError = nil
+        familyVisibilityNotice = nil
         do {
-            try await client.setFamilyVisibility(member: member, level: level)
+            let written = try await client.setFamilyVisibility(
+                member: member, level: level, monitored: nil)
+            applyVisibilityWrite(written)
         } catch {
-            familyPermissionsError = FriendlyError.message(for: error)
+            surfaceVisibilityRefusal(error)
+            return
+        }
+        await loadFamilyPermissions()
+    }
+
+    /// Flips a kid's Monitored switch: the PUT carries the kid's
+    /// current stored level with the new switch value, then the
+    /// confirmed stored state is re-read.
+    public func setFamilyMonitored(member: String, monitored: Bool) async {
+        guard let client = signedClient else { return }
+        guard let current = FamilyPermissions.storedVisibilityLevel(
+            for: member, in: familyVisibility) else {
+            familyPermissionsError = "That person's settings have not loaded yet."
+            return
+        }
+        familyPermissionsError = nil
+        familyVisibilityNotice = nil
+        do {
+            let written = try await client.setFamilyVisibility(
+                member: member, level: current, monitored: monitored)
+            applyVisibilityWrite(written)
+        } catch {
+            surfaceVisibilityRefusal(error)
             return
         }
         await loadFamilyPermissions()

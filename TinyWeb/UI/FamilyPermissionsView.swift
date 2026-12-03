@@ -91,12 +91,37 @@ struct PeoplePermissionsCard: View {
     private func readOnlyCard(own: FamilyMemberRole) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             row("Your role", own.role.displayName)
-            if let level = model.myVisibilityLevel {
+            if own.role == .user {
+                kidMonitoringSection
+            } else if let level = model.myVisibilityLevel {
                 row("Your monitoring level", level.displayName)
             }
             if let monitoring = model.familyMonitoring {
                 row("Household monitoring", monitoring.enabled ? "On" : "Off")
             }
+        }
+    }
+
+    /// Read-only Monitoring section on the kid's own profile:
+    /// monitoring is always disclosed to the kid, never hidden.
+    @ViewBuilder
+    private var kidMonitoringSection: some View {
+        if let me = model.myPubkeyHex {
+            let state = model.visibilityPresentation(for: me)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Monitoring").font(.subheadline).bold()
+                row("Monitored", state.monitored ? "On" : "Off")
+                row("Your visibility level", state.storedLevel.displayName)
+                row("Sharing right now", state.liveLevel.displayName)
+                if state.isDormant {
+                    Text(FamilyVisibilityPresentation.dormantNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if state.showsStoredButInactive {
+                    Text(FamilyVisibilityPresentation.storedButInactiveNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 4)
         }
     }
 
@@ -265,25 +290,41 @@ struct MemberPermissionsSheet: View {
         model.familyRoles.filter { $0.member != target.member }
     }
 
-    private var monitoringEnabled: Bool {
-        model.familyMonitoring?.enabled == true
+    private var visibilityState: FamilyVisibilityPresentation {
+        model.visibilityPresentation(for: currentTarget.member)
     }
 
+    /// Monitored switch + visibility level for a kid. Shown only
+    /// for `user` (kid) targets (see `canChangeVisibility`); the
+    /// controls stay usable while the master is off and the box's
+    /// refusal is shown as the plain dormant note, not an error.
     private var visibilityPicker: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Monitoring").font(.subheadline).foregroundStyle(.secondary)
-            Picker("Monitoring", selection: visibilityBinding) {
+            HStack {
+                Text("Monitored").font(.subheadline)
+                Spacer()
+                Toggle("Monitored", isOn: monitoredBinding)
+                    .labelsHidden()
+            }
+            Picker("Visibility level", selection: visibilityBinding) {
                 ForEach(FamilyVisibilityLevel.allCases, id: \.self) { level in
                     Text(level.displayName).tag(level)
                 }
             }
             .pickerStyle(.inline)
             .labelsHidden()
-            // The box refuses any non-`none` level while household
-            // monitoring is off, so do not offer them until it is on.
-            .disabled(!monitoringEnabled)
-            if !monitoringEnabled {
-                Text("Turn on household monitoring first.")
+            Text("Sharing right now: \(visibilityState.liveLevel.displayName)")
+                .font(.caption).foregroundStyle(.secondary)
+            if visibilityState.isDormant {
+                Text(FamilyVisibilityPresentation.dormantNote)
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if visibilityState.showsStoredButInactive {
+                Text(FamilyVisibilityPresentation.storedButInactiveNote)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let notice = model.familyVisibilityNotice {
+                Text(notice)
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -331,11 +372,20 @@ struct MemberPermissionsSheet: View {
                     for: currentTarget.member, in: model.familyVisibility) ?? .none
             },
             set: { newLevel in
-                let currentLevel = FamilyPermissions.visibilityLevel(
+                let currentLevel = FamilyPermissions.storedVisibilityLevel(
                     for: currentTarget.member, in: model.familyVisibility) ?? .none
                 guard newLevel != currentLevel else { return }
-                guard monitoringEnabled || newLevel == .none else { return }
                 Task { await model.setFamilyVisibility(member: currentTarget.member, level: newLevel) }
+            }
+        )
+    }
+
+    private var monitoredBinding: Binding<Bool> {
+        Binding(
+            get: { visibilityState.monitored },
+            set: { newValue in
+                guard newValue != visibilityState.monitored else { return }
+                Task { await model.setFamilyMonitored(member: currentTarget.member, monitored: newValue) }
             }
         )
     }
