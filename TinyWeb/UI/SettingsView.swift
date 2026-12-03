@@ -37,12 +37,10 @@ struct SettingsView: View {
                             PendingCard(model: model)
                         }
                         joinOrSetUpCard
-                        if model.entryRoute != nil {
-                            NameCard(model: model)
-                        }
                     }
                     .padding()
                 }
+                .nameStepSheet(model: model)
                 .refreshable {
                     await model.loadUsers()
                     await model.loadMyDevices()

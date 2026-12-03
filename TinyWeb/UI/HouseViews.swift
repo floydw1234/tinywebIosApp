@@ -799,9 +799,6 @@ struct FrontDoorView: View {
                     ErrorBanner(model: model)
                     familiesCard
                     joinOrSetUpCard
-                    if model.entryRoute != nil {
-                        NameCard(model: model)
-                    }
                     ApproveJoinCard(model: model)
                     if model.isPending {
                         PendingCard(model: model)
@@ -809,6 +806,7 @@ struct FrontDoorView: View {
                 }
                 .padding()
             }
+            .nameStepSheet(model: model)
         }
         .navigationTitle("Front Door")
         .onAppear { model.enterHouseRoom(.frontDoor) }

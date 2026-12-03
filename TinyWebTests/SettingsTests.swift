@@ -199,6 +199,32 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsScanAcceptsRawUnencodedSetupPayload() async throws {
+        let store = InMemoryEnrollmentStore()
+        let model = await enrolledModel(store: store)
+        let metaBefore = model.meta
+        let nodeBefore = model.configuration.baseURL
+        let activeFamilyBefore = model.activeFamilyId
+
+        // The exact payload a real box's setup code carried:
+        // the node value is NOT percent-encoded.
+        model.handleSettingsScannedCode(
+            "tinyweb://v1/setup?node=https://home.tinyweb.win")
+
+        XCTAssertEqual(
+            model.entryRoute,
+            .setup(nodeURL: URL(string: "https://home.tinyweb.win")!))
+        XCTAssertNil(model.settingsScanMessage)
+        // Nothing is added or moved until the name step completes;
+        // the model is still enrolled on the original family.
+        XCTAssertEqual(model.families.count, 1)
+        XCTAssertTrue(model.isEnrolled)
+        XCTAssertEqual(model.meta, metaBefore)
+        XCTAssertEqual(model.configuration.baseURL, nodeBefore)
+        XCTAssertEqual(model.activeFamilyId, activeFamilyBefore)
+    }
+
+    @MainActor
     func testEnrolledSettingsScanJoinCodeIsRefusedAndKeepsEnrollment() async throws {
         let store = InMemoryEnrollmentStore()
         let model = await enrolledModel(store: store)

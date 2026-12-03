@@ -125,6 +125,56 @@ struct NameCard: View {
     }
 }
 
+/// Sheet body for the scanned-code name step in enrolled
+/// contexts (Settings, Front Door). The error banner lives
+/// inside the sheet: if the submit fails, e.g. the box is
+/// unreachable, the error must be visible here, not hidden
+/// behind the sheet.
+struct NameStepSheet: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(spacing: 16) {
+                    ErrorBanner(model: model)
+                    NameCard(model: model)
+                }
+                .padding()
+            }
+        }
+    }
+}
+
+/// The name step is presented, never left inline at the bottom
+/// of a scrolling screen where a scan looks like it did
+/// nothing; dismissing the sheet (swipe or Start over) clears
+/// the route.
+struct NameStepPresentation: ViewModifier {
+    @ObservedObject var model: AppModel
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding(
+            get: { model.entryRoute != nil },
+            set: { presented in
+                if !presented { model.clearEntryRoute() }
+            }
+        )) {
+            NameStepSheet(model: model)
+        }
+    }
+}
+
+extension View {
+    /// Presents the scanned-code name step as a sheet whenever
+    /// a scan has produced an entry route. Hang this on a view
+    /// that does not already carry the scanner sheet.
+    func nameStepSheet(model: AppModel) -> some View {
+        modifier(NameStepPresentation(model: model))
+    }
+}
+
 struct PendingCard: View {
     @ObservedObject var model: AppModel
 
