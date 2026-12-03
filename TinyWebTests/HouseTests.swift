@@ -193,7 +193,7 @@ final class HouseTests: XCTestCase {
 
     // MARK: House view-model mapping
 
-    func testBedroomsMapEveryMemberInNameOrderWithPresence() {
+    func testBedroomsExcludeViewerKeepNameOrderAndPresence() {
         let now = Date(timeIntervalSince1970: 100_000)
         let users = [user("cc", "Zoe"), user("aa", "Amy"), user("bb", "Ben")]
         let conversations = [
@@ -203,9 +203,18 @@ final class HouseTests: XCTestCase {
         // ConversationSummary keys partners by hex of the raw bytes.
         let doors = HouseViewModel.bedrooms(
             users: users, conversations: conversations, myPubkeyHex: "bb", now: now)
-        XCTAssertEqual(doors.map(\.name), ["Amy", "Ben", "Zoe"])
-        XCTAssertEqual(doors.map(\.pubkeyHex), ["aa", "bb", "cc"])
-        XCTAssertEqual(doors.map(\.isYou), [false, true, false])
+        XCTAssertEqual(doors.map(\.name), ["Amy", "Zoe"])
+        XCTAssertEqual(doors.map(\.pubkeyHex), ["aa", "cc"])
+        XCTAssertEqual(doors.map(\.isYou), [false, false])
+        XCTAssertEqual(doors.first { $0.pubkeyHex == "aa" }?.presenceLabel, "Active recently")
+    }
+
+    func testBedroomsFromAnotherMemberStillIncludeEveryoneElse() {
+        let users = [user("aa", "Amy"), user("bb", "Ben"), user("cc", "Zoe")]
+        let doors = HouseViewModel.bedrooms(
+            users: users, conversations: [], myPubkeyHex: "aa", now: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(Set(doors.map(\.pubkeyHex)), ["bb", "cc"])
+        XCTAssertFalse(doors.contains { $0.pubkeyHex == "aa" })
     }
 
     func testBedroomPresenceFollowsConversationSummary() {
@@ -263,7 +272,9 @@ final class HouseTests: XCTestCase {
         let layout = HouseViewModel.layout(
             users: users, groups: [other, bulletin], conversations: [],
             myPubkeyHex: "aa", now: Date(timeIntervalSince1970: 0))
-        XCTAssertEqual(layout.bedrooms.count, 2)
+        XCTAssertEqual(layout.bedrooms.count, 1)
+        XCTAssertEqual(layout.bedrooms.first?.pubkeyHex, "bb")
+        XCTAssertEqual(layout.bedrooms.first?.name, "Ben")
         XCTAssertEqual(layout.bulletin?.group_id, "02")
         XCTAssertEqual(layout.otherGroups.map(\.group_id), ["01"])
     }

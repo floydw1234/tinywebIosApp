@@ -2165,7 +2165,8 @@ public final class AppModel: ObservableObject {
         do {
             let fetched = try await client.getConversations(userPubkeyHex: me)
             guard isCurrentFamily(generation: generation, client: client) else { return }
-            conversations = fetched
+            // A conversation with yourself is never surfaced.
+            conversations = fetched.filter { $0.partnerPubkeyHex != me }
         } catch {
             guard isCurrentFamily(generation: generation, client: client) else { return }
             surface(error)
@@ -2255,6 +2256,8 @@ public final class AppModel: ObservableObject {
     // MARK: People / direct messages
 
     public func selectPerson(_ user: NodeUser) async {
+        // You cannot open your own room.
+        guard user.pubkey != myPubkeyHex else { return }
         housePath = [.bedroom(user.pubkey)]
         chatPath = [.direct(user.pubkey)]
         await loadDirectThread(partnerHex: user.pubkey)

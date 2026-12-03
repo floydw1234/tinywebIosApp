@@ -481,26 +481,36 @@ struct PeopleView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     ForEach(model.users, id: \.pubkey) { user in
-                        Button {
-                            Task { await model.selectPerson(user) }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(user.username)
-                                    Text(TinyWebHex.short(user.pubkey))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if user.pubkey == model.myPubkeyHex {
-                                    Text("You").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Image(systemName: "chevron.right")
-                                    .font(.caption).foregroundStyle(.secondary)
+                        if user.pubkey == model.myPubkeyHex {
+                            personRow(user, showChevron: false)
+                        } else {
+                            Button {
+                                Task { await model.selectPerson(user) }
+                            } label: {
+                                personRow(user, showChevron: true)
                             }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
+            }
+        }
+    }
+
+    private func personRow(_ user: NodeUser, showChevron: Bool) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(user.username)
+                Text(TinyWebHex.short(user.pubkey))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if user.pubkey == model.myPubkeyHex {
+                Text("You").font(.caption).foregroundStyle(.secondary)
+            }
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }

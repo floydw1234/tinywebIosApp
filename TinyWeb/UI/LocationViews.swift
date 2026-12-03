@@ -210,8 +210,10 @@ struct FamilyMapView: View {
             }
             Spacer()
             // Hidden with the bedrooms: the map must not become a
-            // back door into a bedroom the family config turned off.
-            if FeatureRegistry.isBedroomsVisible(
+            // back door into a bedroom the family config turned off;
+            // your own pin never offers your own room.
+            if pin.memberHex != model.myPubkeyHex,
+               FeatureRegistry.isBedroomsVisible(
                 config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
                 Button {
                     model.housePath.append(.bedroom(pin.memberHex))
