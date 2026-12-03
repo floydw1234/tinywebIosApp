@@ -136,7 +136,14 @@ public struct KeychainFamilyPersisting: FamilyPersisting {
     }
 
     public func saveState(_ state: FamilyPersistedState) throws {
-        let data = try JSONEncoder().encode(state)
+        // Sorted keys, so the persisted bytes are a deterministic
+        // function of the state: JSONEncoder's default key order is
+        // not stable between encodes, which made stored bytes
+        // impossible to compare meaningfully. Decoding is
+        // order-agnostic, so existing blobs load exactly as before.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(state)
         try KeychainStore.save(data: data, account: Self.familiesAccount)
     }
 }

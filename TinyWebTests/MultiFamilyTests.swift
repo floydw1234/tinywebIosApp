@@ -423,7 +423,14 @@ final class MultiFamilyTests: XCTestCase {
             nodeURLString: "https://node-a.test/api", meta: metaA,
             memberSeed: memberA.seed, deviceSeed: deviceA.seed)
         _ = try families.addFamily(recordA)
-        let snapshot = try JSONEncoder().encode(families.record(id: recordA.id))
+        // Byte identity is the assertion -- record A must be
+        // completely untouched by adding record B -- so encode
+        // deterministically: JSONEncoder's default key order
+        // varies between encodes of the same value, which made
+        // this comparison fail on key order alone.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let snapshot = try encoder.encode(families.record(id: recordA.id))
 
         let memberB = try SodiumKit.generateSignKeyPair()
         let deviceB = try SodiumKit.generateSignKeyPair()
@@ -436,7 +443,7 @@ final class MultiFamilyTests: XCTestCase {
             memberSeed: memberB.seed, deviceSeed: deviceB.seed)
         _ = try families.addFamily(recordB, makeActive: false)
 
-        let reEncoded = try JSONEncoder().encode(families.record(id: recordA.id))
+        let reEncoded = try encoder.encode(families.record(id: recordA.id))
         XCTAssertEqual(reEncoded, snapshot)
         let storedA = try XCTUnwrap(families.record(id: recordA.id))
         XCTAssertEqual(storedA.meta, metaA)
