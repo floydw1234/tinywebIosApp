@@ -33,6 +33,7 @@ struct EnrollmentGateView: View {
                             NameCard(model: model)
                         } else {
                             EntryCard(model: model, onScan: { showEntryScanner = true })
+                            BackupRecoveryCard(model: model)
                         }
                     }
                     .padding()

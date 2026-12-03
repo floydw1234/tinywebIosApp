@@ -32,6 +32,7 @@ struct SettingsView: View {
                         ErrorBanner(model: model)
                         yourFamiliesCard
                         yourDevicesCard
+                        BackupKeyCard(model: model)
                         boxSyncCard
                         PeoplePermissionsCard(model: model)
                         LocationSharingSection(model: model)
