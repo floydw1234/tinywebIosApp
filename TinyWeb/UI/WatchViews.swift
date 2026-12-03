@@ -23,64 +23,6 @@ enum WatchLayout {
     }
 }
 
-/// Watch: the living-room TV. Everything here is watched
-/// together — the shelf below is the family's library,
-/// listed so everyone can see what there is; putting
-/// something on happens on the TV card. There is no solo
-/// player (togetherness rule, Nov 19, 2026: if people
-/// want to do things alone, they can — just not in
-/// tinyweb).
-struct WatchView: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        ZStack {
-            AppBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    ErrorBanner(model: model)
-                    TVCardView(model: model)
-                    if model.watchItems.isEmpty {
-                        ContentUnavailableView(
-                            "Nothing to Watch Yet",
-                            systemImage: "tv.slash",
-                            description: Text(Watch.emptyShelfMessage)
-                        )
-                    } else {
-                        shelfList
-                    }
-                }
-                .padding()
-            }
-            .refreshable { await model.loadWatch(); await model.loadTV() }
-        }
-        .navigationTitle("Watch")
-        .task { await model.loadWatch(); await model.loadTV() }
-    }
-
-    /// The library, read-only: titles only. Watching is
-    /// on the TV, together.
-    private var shelfList: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("On the shelf").font(.title3).bold()
-            Text("Everything on the shelf is watched together on the TV.")
-                .font(.subheadline).foregroundStyle(.secondary)
-            ForEach(model.watchItems) { item in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title).font(.headline)
-                        Text(item.kind == "episode" ? "\(item.show_title) · S\(item.season) E\(item.episode)" : "Movie")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(10)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
-            }
-        }
-    }
-}
-
 // MARK: - Watch Together (living-room TV)
 
 func formatTVPosition(_ seconds: UInt64) -> String {

@@ -89,8 +89,6 @@ struct HouseView: View {
                     BedroomView(model: model, partnerHex: pubkeyHex)
                 case .familyMap(let centeredOn):
                     FamilyMapView(model: model, centeredOnHex: centeredOn)
-                case .watch:
-                    WatchView(model: model)
                 case .photo(let blobId):
                     PhotoDetailView(model: model, photoBlobIdHex: blobId)
                 case .group(let groupId):
@@ -340,19 +338,6 @@ struct LivingRoomView: View {
     private var tvCard: some View {
         VStack(spacing: 8) {
             TVCardView(model: model)
-            NavigationLink(value: HouseDestination.watch) {
-                HStack(spacing: 8) {
-                    Image(systemName: "rectangle.stack").font(.subheadline)
-                    Text("Your shelf — watch on your own").font(.subheadline)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
-            }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal)
         .padding(.top, 10)

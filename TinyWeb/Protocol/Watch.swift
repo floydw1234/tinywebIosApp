@@ -65,11 +65,6 @@ public enum Watch {
     /// Playback at or past this fraction counts as watched.
     public static let watchedFraction: Double = 0.9
 
-    /// Empty-shelf copy. Putting videos on the box is web only;
-    /// this app only browses and plays what is already there.
-    public static let emptyShelfMessage =
-        "Movies and shows put on the family box from its web page will appear here."
-
     // MARK: Shelf grouping
 
     /// Movies on the shelf, in title order (item id breaks ties).
