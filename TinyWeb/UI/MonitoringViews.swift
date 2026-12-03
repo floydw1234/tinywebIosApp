@@ -30,6 +30,7 @@ struct MonitoringMemberView: View {
     @State private var notViewable = false
     @State private var loadError: String?
     @State private var query = ""
+    @State private var showContentsOffAlert = false
 
     var body: some View {
         ZStack {
@@ -55,6 +56,9 @@ struct MonitoringMemberView: View {
         }
         .navigationTitle(memberName)
         .searchable(text: $query, prompt: "Search messages")
+        .alert("Message contents are off at this level.", isPresented: $showContentsOffAlert) {
+            Button("OK", role: .cancel) {}
+        }
         .task { await load() }
     }
 
@@ -107,9 +111,17 @@ struct MonitoringMemberView: View {
             NavigationLink {
                 MonitoringThreadView(
                     model: model, member: member, groupId: groupId,
-                    level: .full, targetMessageId: flag.canJumpToMessage ? flag.messageId.stringValue : nil,
+                    level: .full, targetMessageId: flag.messageId.stringValue,
                     targetIsJumpable: flag.canJumpToMessage)
             } label: { content }
+        } else if level != .full, let groupId = flag.groupId {
+            NavigationLink {
+                MonitoringThreadView(
+                    model: model, member: member, groupId: groupId,
+                    level: level ?? .recipientsTimes)
+            } label: { content }
+        } else if level != .full {
+            Button { showContentsOffAlert = true } label: { content }
         } else {
             content
         }
@@ -247,7 +259,7 @@ struct MonitoringThreadView: View {
                                 Text("Flagged message not in this thread view")
                                     .font(.caption).foregroundStyle(.orange)
                             }
-                            if !targetIsJumpable, targetMessageId != nil {
+                            if !targetIsJumpable {
                                 Text("This flag can't be matched to a message, so you're at the end of the conversation.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
@@ -321,6 +333,7 @@ struct MonitoringThreadView: View {
     /// is found or the thread start is reached. Never fails
     /// silently: an unfound target lands at the start with a note.
     private func locateTarget(proxy: ScrollViewProxy) async {
+        guard targetIsJumpable else { return }
         var targetId = targetRecordId
         if targetId == nil, let targetMessageId {
             while true {

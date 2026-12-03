@@ -346,14 +346,10 @@ public struct MonitoringMessagesResponse: Codable, Equatable {
     }
 
     public init(from decoder: Decoder) throws {
-        if let bare = try? [MonitoringRecord](from: decoder) {
-            memberPubkey = ""; level = .full; messages = bare
-            return
-        }
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        memberPubkey = try c.decodeIfPresent(String.self, forKey: .member_pubkey) ?? ""
-        level = try c.decodeIfPresent(MonitoringLevel.self, forKey: .level) ?? .full
-        messages = try c.decodeIfPresent([MonitoringRecord].self, forKey: .messages) ?? []
+        memberPubkey = try c.decode(String.self, forKey: .member_pubkey)
+        level = try c.decode(MonitoringLevel.self, forKey: .level)
+        messages = try c.decode([MonitoringRecord].self, forKey: .messages)
     }
 
     public func encode(to encoder: Encoder) throws {
