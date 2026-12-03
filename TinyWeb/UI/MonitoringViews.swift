@@ -1,0 +1,344 @@
+import SwiftUI
+
+/// Parent monitoring (brief A2): read-only browse view, thread
+/// view and flagged inbox for one kid member. Only the four
+/// `/monitoring/*` GETs are issued; there is no compose box, no
+/// reply, no reactions and no edit/delete affordance anywhere.
+
+private func monitoringDate(_ unix: UInt64) -> String {
+    Date(timeIntervalSince1970: TimeInterval(unix))
+        .formatted(date: .abbreviated, time: .shortened)
+}
+
+private func isForbidden(_ error: Error) -> Bool {
+    (error as? TinyWebClientError)?.status == 403
+}
+
+/// Screen 1 — browse view: header + flagged section pinned at
+/// the top + conversation list, with search at Full level.
+struct MonitoringMemberView: View {
+    @ObservedObject var model: AppModel
+    let member: String
+    let memberName: String
+
+    @State private var level: MonitoringLevel?
+    @State private var conversations: [MonitoringConversation] = []
+    @State private var flags: [MonitoringFlag] = []
+    @State private var feed: [MonitoringRecord] = []
+    @State private var texts: [Int64: String] = [:]
+    @State private var previews: [String: String] = [:]
+    @State private var notViewable = false
+    @State private var loadError: String?
+    @State private var query = ""
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(spacing: 16) {
+                    header
+                    if notViewable {
+                        GlassCard {
+                            Text("Monitoring isn't on for this member")
+                                .font(.subheadline)
+                        }
+                    } else {
+                        flaggedSection
+                        conversationSection
+                    }
+                    if let loadError {
+                        Text(loadError).font(.subheadline).foregroundStyle(.red)
+                    }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle(memberName)
+        .searchable(text: $query, prompt: "Search messages")
+        .task { await load() }
+    }
+
+    private var header: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Messages of \(memberName)").font(.title3).bold()
+                if let level {
+                    Text(level == .full ? "Full access" : "People & times only")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var flaggedSection: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Flagged").font(.headline)
+                Text("Flags can miss things and flag innocent things — a flag is worth a look, not a verdict.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if flags.isEmpty {
+                    Text("Nothing flagged.").font(.subheadline).foregroundStyle(.secondary)
+                }
+                ForEach(flags) { flag in
+                    flagRow(flag)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func flagRow(_ flag: MonitoringFlag) -> some View {
+        let content = HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(flag.categoryDisplayName).font(.subheadline)
+                if let sender = flag.senderMember {
+                    Text(model.userName(forPubkeyHex: sender))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if level == .full, let record = MonitoringLogic.targetRecord(for: flag, in: feed),
+                   let text = texts[record.id] {
+                    Text(text).font(.caption).lineLimit(2)
+                }
+            }
+            Spacer()
+            Text(monitoringDate(flag.createdAt)).font(.caption).foregroundStyle(.secondary)
+        }
+        if level == .full, let groupId = flag.groupId {
+            NavigationLink {
+                MonitoringThreadView(
+                    model: model, member: member, groupId: groupId,
+                    level: .full, targetMessageId: flag.canJumpToMessage ? flag.messageId.stringValue : nil,
+                    targetIsJumpable: flag.canJumpToMessage)
+            } label: { content }
+        } else {
+            content
+        }
+    }
+
+    private var searchResults: [MonitoringRecord] {
+        MonitoringLogic.search(query: query, in: feed, texts: texts)
+    }
+
+    private var conversationSection: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Conversations").font(.headline)
+                if !query.trimmingCharacters(in: .whitespaces).isEmpty, level == .full {
+                    ForEach(searchResults) { record in
+                        NavigationLink {
+                            MonitoringThreadView(
+                                model: model, member: member,
+                                groupId: record.groupId ?? "",
+                                level: .full, targetRecordId: record.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(texts[record.id] ?? "").font(.subheadline).lineLimit(2)
+                                Text(monitoringDate(record.timestamp))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if searchResults.isEmpty {
+                        Text("No matches.").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(conversations) { conversation in
+                        NavigationLink {
+                            MonitoringThreadView(
+                                model: model, member: member,
+                                groupId: conversation.groupId,
+                                level: level ?? .recipientsTimes)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(conversation.counterparties
+                                        .map { model.userName(forPubkeyHex: $0) }
+                                        .joined(separator: ", "))
+                                        .font(.subheadline)
+                                    if level == .full, let preview = previews[conversation.groupId] {
+                                        Text(preview).font(.caption).lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Text(monitoringDate(conversation.lastActivity))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        do {
+            let reply = try await model.monitoringConversations(member: member)
+            level = reply.level
+            conversations = reply.sortedConversations
+        } catch {
+            if isForbidden(error) { notViewable = true; return }
+            loadError = FriendlyError.message(for: error); return
+        }
+        if let flagsReply = try? await model.monitoringFlags(member: member) {
+            flags = flagsReply.flags
+        } else {
+            // Flags 403 at the same gate reads as not viewable.
+            notViewable = true; return
+        }
+        guard level == .full else { return }
+        if let feedReply = try? await model.monitoringMessages(member: member) {
+            feed = feedReply.messages
+            var decoded: [Int64: String] = [:]
+            for record in feed {
+                if let text = model.decryptMonitoringText(record) {
+                    decoded[record.id] = text
+                }
+            }
+            texts = decoded
+            var byGroup: [String: String] = [:]
+            for (groupId, record) in MonitoringLogic.newestRecordByGroup(in: feed) {
+                if let text = decoded[record.id] { byGroup[groupId] = text }
+            }
+            previews = byGroup
+        }
+    }
+}
+
+/// Thread view: read-only records from `/monitoring/thread`,
+/// paging older with `before` as the user scrolls up. At
+/// metadata level it never calls thread and shows the
+/// contents-off empty state directly.
+struct MonitoringThreadView: View {
+    @ObservedObject var model: AppModel
+    let member: String
+    let groupId: String
+    let level: MonitoringLevel
+    var targetMessageId: String? = nil
+    var targetRecordId: Int64? = nil
+    var targetIsJumpable: Bool = true
+
+    @State private var records: [MonitoringRecord] = []
+    @State private var reachedStart = false
+    @State private var isLoading = false
+    @State private var loadError: String?
+    @State private var notFoundNote = false
+    @State private var highlightedId: Int64?
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            if level != .full {
+                GlassCard {
+                    Text("Message contents are off at this level.")
+                        .font(.subheadline)
+                }
+                .padding()
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if !reachedStart, !records.isEmpty {
+                                Button("Load older messages") {
+                                    Task { await pageOlder() }
+                                }
+                                .font(.subheadline)
+                            }
+                            if notFoundNote {
+                                Text("Flagged message not in this thread view")
+                                    .font(.caption).foregroundStyle(.orange)
+                            }
+                            if !targetIsJumpable, targetMessageId != nil {
+                                Text("This flag can't be matched to a message, so you're at the end of the conversation.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            ForEach(records) { record in
+                                recordRow(record)
+                                    .id(record.id)
+                                    .background(highlightedId == record.id
+                                        ? Color.yellow.opacity(0.3) : Color.clear)
+                            }
+                        }
+                        .padding()
+                    }
+                    .task {
+                        await loadInitial()
+                        await locateTarget(proxy: proxy)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Messages")
+    }
+
+    @ViewBuilder
+    private func recordRow(_ record: MonitoringRecord) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(model.userName(forPubkeyHex: record.senderMemberPubkey))
+                    .font(.caption).bold()
+                Text(monitoringDate(record.timestamp))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let text = model.decryptMonitoringText(record) {
+                Text(text).font(.subheadline)
+            } else {
+                Text("Couldn't decrypt this message")
+                    .font(.subheadline).foregroundStyle(.secondary).italic()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func loadInitial() async {
+        guard records.isEmpty, !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let reply = try await model.monitoringThread(member: member, group: groupId)
+            records = reply.messages
+            reachedStart = reply.messages.count < MonitoringLogic.threadPageLimit
+        } catch {
+            loadError = FriendlyError.message(for: error)
+        }
+    }
+
+    private func pageOlder() async {
+        guard !reachedStart, !isLoading, let oldest = records.map(\.id).min() else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let reply = try await model.monitoringThread(member: member, group: groupId, before: oldest)
+            if reply.messages.count < MonitoringLogic.threadPageLimit { reachedStart = true }
+            let known = Set(records.map(\.id))
+            records = (reply.messages.filter { !known.contains($0.id) } + records)
+                .sorted { $0.id < $1.id }
+        } catch {
+            loadError = FriendlyError.message(for: error)
+        }
+    }
+
+    /// Scrolls to the flag/search target, paging older until it
+    /// is found or the thread start is reached. Never fails
+    /// silently: an unfound target lands at the start with a note.
+    private func locateTarget(proxy: ScrollViewProxy) async {
+        var targetId = targetRecordId
+        if targetId == nil, let targetMessageId {
+            while true {
+                if let found = records.first(where: { $0.messageId == targetMessageId }) {
+                    targetId = found.id; break
+                }
+                if reachedStart { break }
+                await pageOlder()
+                if records.isEmpty { break }
+            }
+        }
+        guard let targetId else {
+            if targetMessageId != nil || targetRecordId != nil { notFoundNote = true }
+            return
+        }
+        highlightedId = targetId
+        withAnimation { proxy.scrollTo(targetId, anchor: .center) }
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        highlightedId = nil
+    }
+}

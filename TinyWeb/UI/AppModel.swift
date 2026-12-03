@@ -2006,6 +2006,65 @@ public final class AppModel: ObservableObject {
         await loadFamilyPermissions()
     }
 
+    // MARK: Parent monitoring (brief A2)
+
+    /// Flag counts per kid member for the member-row badge.
+    @Published public private(set) var monitoringFlagCounts: [String: Int] = [:]
+
+    /// Loads flag counts for every `user`-role member (best
+    /// effort: a 403 simply leaves no badge).
+    public func loadMonitoringFlagCounts() async {
+        guard let client = signedClient else { return }
+        let generation = familyGeneration
+        var counts: [String: Int] = [:]
+        for entry in familyRoles where entry.role == .user {
+            if let reply = try? await client.getMonitoringFlags(member: entry.member) {
+                counts[entry.member] = reply.flags.count
+            }
+        }
+        guard isCurrentFamily(generation: generation, client: client) else { return }
+        monitoringFlagCounts = counts
+    }
+
+    public func monitoringConversations(member: String) async throws -> MonitoringConversationsResponse {
+        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
+        return try await client.getMonitoringConversations(member: member)
+    }
+
+    public func monitoringFlags(member: String) async throws -> MonitoringFlagsResponse {
+        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
+        return try await client.getMonitoringFlags(member: member)
+    }
+
+    public func monitoringMessages(member: String) async throws -> MonitoringMessagesResponse {
+        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
+        return try await client.getMonitoringMessages(member: member)
+    }
+
+    public func monitoringThread(member: String, group: String, before: Int64? = nil) async throws -> MonitoringThreadResponse {
+        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
+        return try await client.getMonitoringThread(member: member, group: group, before: before)
+    }
+
+    /// Decrypts one monitoring record by reusing the existing
+    /// chat path: the envelope is rebuilt as the existing
+    /// `Message` wire type, then decrypted with
+    /// `Messaging.decryptText` (keywrap records) or
+    /// `GroupSessionManager.decryptGroupMessage` (sender-session
+    /// records). Returns nil when the record cannot be decrypted
+    /// with held keys — callers render a placeholder, never drop.
+    public func decryptMonitoringText(_ record: MonitoringRecord) -> String? {
+        guard let message = try? record.envelope.makeMessage() else { return nil }
+        if message.sessionId.isEmpty {
+            guard let identity = try? enrollmentManager.identity() else { return nil }
+            guard let raw = Messaging.decryptText(of: message, ourKeyPair: identity.member) else { return nil }
+            return MessagePayload.decode(raw).text
+        }
+        let result = groupSessions.decryptGroupMessage(message)
+        guard let raw = result.text else { return nil }
+        return MessagePayload.decode(raw).text
+    }
+
     /// Removes a member from the household, then re-fetches.
     /// Returns true when the box accepted the removal.
     @discardableResult
