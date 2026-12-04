@@ -658,6 +658,30 @@ public struct HouseholdMember: Codable, Equatable {
     public var username: String?
     public var parents: [String] // hex member pubkeys
     public var devices: [NodeDevice]
+
+    public init(member: String, username: String? = nil, parents: [String] = [], devices: [NodeDevice] = []) {
+        self.member = member
+        self.username = username
+        self.parents = parents
+        self.devices = devices
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case member, username, parents, devices
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        member = try c.decode(String.self, forKey: .member)
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        // Older boxes omit `parents` entirely (the parent-links
+        // model is gone; the current box only sends the key as a
+        // compat stopgap). Absence means no recorded parents --
+        // but a present, wrong-typed value is corruption and
+        // must still fail the decode.
+        parents = try c.decodeIfPresent([String].self, forKey: .parents) ?? []
+        devices = try c.decode([NodeDevice].self, forKey: .devices)
+    }
 }
 
 public struct RevokeDeviceResult: Codable, Equatable {
