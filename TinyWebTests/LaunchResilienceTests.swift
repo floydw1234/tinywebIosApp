@@ -17,6 +17,11 @@ final class LaunchResilienceTests: XCTestCase {
         case healthy
         case failRetryableTimes(Int)
         case http404
+        case http500
+        case failHTTP503Times(Int)
+        case http503Always
+        case failDecodeTimes(Int)
+        case certificatePin
     }
 
     /// Thread-safe stub state: the transport runs off the main
@@ -153,6 +158,20 @@ final class LaunchResilienceTests: XCTestCase {
                         }
                     case .http404:
                         return reply(404, Data(#"{"error":"Location not found"}"#.utf8))
+                    case .http500:
+                        return reply(500, Data(#"{"error":"boom"}"#.utf8))
+                    case .failHTTP503Times(let times):
+                        if box.usersAttempts <= times {
+                            return reply(503, Data(#"{"error":"busy"}"#.utf8))
+                        }
+                    case .http503Always:
+                        return reply(503, Data(#"{"error":"busy"}"#.utf8))
+                    case .failDecodeTimes(let times):
+                        if box.usersAttempts <= times {
+                            return reply(200, Data("this is not json".utf8))
+                        }
+                    case .certificatePin:
+                        throw TinyWebClientError.transport(TlsPinning.mismatchPlainMessage)
                     }
                     if let latch = box.latch { await latch.arriveAndWait("users") }
                     let hex = (try? SodiumKit.signKeyPair(seed: twFill(0x81, 32)))?.publicKey.twHex ?? "aa"
@@ -255,12 +274,186 @@ final class LaunchResilienceTests: XCTestCase {
         box.resetCounts()
         await model.refreshAll()
 
-        XCTAssertEqual(box.usersAttempts, 1)
+        // No in-pass retry for 404; the only second attempt is
+        // the post-pass single re-run for failed idempotent steps.
+        XCTAssertEqual(box.usersAttempts, 2)
         XCTAssertEqual(recorder.delays, [])
         XCTAssertEqual(model.loaderErrors["People"], "Location not found")
+        XCTAssertEqual(model.loaderErrorKinds["People"], "not found")
         XCTAssertEqual(
             model.errorMessage,
-            "Some things could not be loaded: People. Pull to refresh to try again.")
+            "Some things could not be loaded: People (not found). Pull to refresh to try again.")
+    }
+
+    // MARK: Extended retry for idempotent GET steps
+
+    @MainActor
+    func testGETStepHTTP503TwiceThenSuccess() async throws {
+        let box = StubBox()
+        let model = try makeModel(box: box)
+        await model.bootstrap()
+        let recorder = DelayRecorder()
+        model.refreshStepSleep = { recorder.record($0) }
+        box.usersMode = .failHTTP503Times(2)
+        box.resetCounts()
+        await model.refreshAll()
+        XCTAssertEqual(box.usersAttempts, 3)
+        XCTAssertEqual(recorder.delays, [2, 4])
+        XCTAssertEqual(model.users.map(\.username), ["Mom"])
+        XCTAssertTrue(model.loaderErrors.isEmpty)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testGETStepDecodeFailureOnceThenSuccess() async throws {
+        let box = StubBox()
+        let model = try makeModel(box: box)
+        await model.bootstrap()
+        let recorder = DelayRecorder()
+        model.refreshStepSleep = { recorder.record($0) }
+        box.usersMode = .failDecodeTimes(1)
+        box.resetCounts()
+        await model.refreshAll()
+        XCTAssertEqual(box.usersAttempts, 2)
+        XCTAssertEqual(recorder.delays, [2])
+        XCTAssertEqual(model.users.map(\.username), ["Mom"])
+        XCTAssertTrue(model.loaderErrors.isEmpty)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testGETStepHTTP500AttemptedExactlyOnce() async throws {
+        let box = StubBox()
+        let model = try makeModel(box: box)
+        await model.bootstrap()
+        let recorder = DelayRecorder()
+        model.refreshStepSleep = { recorder.record($0) }
+        box.usersMode = .http500
+        box.resetCounts()
+        await model.refreshAll()
+        // One main-pass attempt plus the post-pass single attempt
+        // for a still-failed idempotent step.
+        XCTAssertEqual(box.usersAttempts, 2)
+        XCTAssertEqual(recorder.delays, [])
+        XCTAssertEqual(model.loaderErrorKinds["People"], "server error")
+        XCTAssertEqual(
+            model.errorMessage,
+            "Some things could not be loaded: People (server error). Pull to refresh to try again.")
+    }
+
+    @MainActor
+    func testGETStepHTTP404And500ExactlyOneRetryAttempt() async throws {
+        let model = try makeModel(box: StubBox())
+        for status in [404, 500] {
+            var attempts = 0
+            await model.refreshStep("GET step", idempotent: true) {
+                attempts += 1
+                RefreshStepContext.record(
+                    error: TinyWebClientError.http(status: status, body: ""),
+                    message: "failed")
+            }
+            XCTAssertEqual(attempts, 1, "status \(status)")
+        }
+        var certAttempts = 0
+        await model.refreshStep("GET step", idempotent: true) {
+            certAttempts += 1
+            RefreshStepContext.record(
+                error: TinyWebClientError.transport(TlsPinning.mismatchPlainMessage),
+                message: "failed")
+        }
+        XCTAssertEqual(certAttempts, 1)
+        XCTAssertEqual(model.loaderErrorKinds["GET step"], "security check failed")
+    }
+
+    @MainActor
+    func testWriteStepHTTP503AttemptedExactlyOnce() async throws {
+        let model = try makeModel(box: StubBox())
+        var attempts = 0
+        // Default (no idempotent tag): a write step gets no
+        // extended retry, so HTTP 503 attempts exactly once.
+        await model.refreshStep("Write step") {
+            attempts += 1
+            RefreshStepContext.record(
+                error: TinyWebClientError.http(status: 503, body: ""),
+                message: "busy")
+        }
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(model.loaderErrorKinds["Write step"], "server busy")
+    }
+
+    @MainActor
+    func testGETStepCertificatePinErrorNeverRetried() async throws {
+        let box = StubBox()
+        let model = try makeModel(box: box)
+        await model.bootstrap()
+        let recorder = DelayRecorder()
+        model.refreshStepSleep = { recorder.record($0) }
+        box.usersMode = .certificatePin
+        box.resetCounts()
+        await model.refreshAll()
+        // Pin errors are non-retryable everywhere; the post-pass
+        // re-run is the only extra attempt.
+        XCTAssertEqual(box.usersAttempts, 2)
+        XCTAssertEqual(recorder.delays, [])
+        XCTAssertEqual(model.loaderErrorKinds["People"], "security check failed")
+        XCTAssertEqual(
+            model.errorMessage,
+            "Some things could not be loaded: People (security check failed). Pull to refresh to try again.")
+    }
+
+    // MARK: Post-pass re-run
+
+    @MainActor
+    func testPostPassRerunSuccessClearsBannerEntry() async throws {
+        let box = StubBox()
+        let model = try makeModel(box: box)
+        await model.bootstrap()
+        let recorder = DelayRecorder()
+        model.refreshStepSleep = { recorder.record($0) }
+        // Exhaust the main pass (initial + 4 retries), then the
+        // post-pass attempt succeeds.
+        box.usersMode = .failHTTP503Times(5)
+        box.resetCounts()
+        await model.refreshAll()
+        XCTAssertEqual(box.usersAttempts, 6)
+        XCTAssertEqual(recorder.delays, [2, 4, 8, 16])
+        XCTAssertEqual(model.users.map(\.username), ["Mom"])
+        XCTAssertTrue(model.loaderErrors.isEmpty)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testPostPassRerunFailureKeepsBannerEntryWithKind() async throws {
+        let box = StubBox()
+        let model = try makeModel(box: box)
+        await model.bootstrap()
+        let recorder = DelayRecorder()
+        model.refreshStepSleep = { recorder.record($0) }
+        box.usersMode = .http503Always
+        box.resetCounts()
+        await model.refreshAll()
+        XCTAssertEqual(box.usersAttempts, 6)
+        XCTAssertEqual(recorder.delays, [2, 4, 8, 16])
+        XCTAssertEqual(model.loaderErrorKinds["People"], "server busy")
+        XCTAssertEqual(
+            model.errorMessage,
+            "Some things could not be loaded: People (server busy). Pull to refresh to try again.")
+    }
+
+    @MainActor
+    func testBannerNamesConnectionProblemForTransportFailure() async throws {
+        let box = StubBox()
+        let model = try makeModel(box: box)
+        await model.bootstrap()
+        model.refreshStepSleep = { _ in }
+        box.usersMode = .failRetryableTimes(99)
+        box.resetCounts()
+        await model.refreshAll()
+        XCTAssertEqual(box.usersAttempts, 6)
+        XCTAssertEqual(model.loaderErrorKinds["People"], "connection problem")
+        XCTAssertEqual(
+            model.errorMessage,
+            "Some things could not be loaded: People (connection problem). Pull to refresh to try again.")
     }
 
     // MARK: (c) refreshAll runs steps concurrently

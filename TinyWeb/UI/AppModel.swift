@@ -252,6 +252,18 @@ public final class AppModel: ObservableObject {
     /// by (or mistaken for) another's.
     @Published public private(set) var loaderErrors: [String: String] = [:]
 
+    /// Plain-language kind label per failed loader from the last
+    /// `refreshAll` (e.g. "connection problem"), keyed by loader
+    /// name, carried into the banner line for that step. Absent
+    /// when no kind could be determined for the recorded error.
+    @Published public private(set) var loaderErrorKinds: [String: String] = [:]
+
+    /// Final recorded error per failed refresh step from the
+    /// last `refreshAll`, keyed by step name. Drives the banner
+    /// kind label and the post-pass re-run; loaders that record
+    /// an error with a nil banner message still appear here.
+    private var refreshStepErrors: [String: Error] = [:]
+
     private func beginLoading() {
         loadingCount += 1
         isLoading = true
@@ -276,32 +288,149 @@ public final class AppModel: ObservableObject {
     /// is running awaits it instead of starting a competing chain.
     private var inFlightRefresh: Task<Void, Never>?
 
-    /// Runs one `refreshAll` step with transport-only retry: the
-    /// step is re-run up to 4 times (2/4/8/16 s backoff) only when
-    /// it failed with a retryable transport error (see
-    /// `TransportRetry`); HTTP, decode, app-level and certificate
-    /// errors are attempted exactly once. The step reports its
+    /// Certificate/pin refusal, however it surfaces. Checked
+    /// before any retryable classification: `Client.transportError`
+    /// maps a pin rejection to `TinyWebClientError.transport` with
+    /// the mismatch wording BEFORE preserving a retryable
+    /// `URLError` code, so this check must run first everywhere.
+    static func isCertificateOrPinError(_ error: Error) -> Bool {
+        if TlsPinning.isCertSpecificError(error) { return true }
+        if let clientError = error as? TinyWebClientError {
+            switch clientError {
+            case .transport(let detail), .transportURLError(let detail, _):
+                let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed == TlsPinning.mismatchPlainMessage
+                    || trimmed == TlsPinning.unparsableCertificateMessage
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    /// Whether one failed `refreshStep` attempt may be retried.
+    /// Every step keeps the transport set (`TransportRetry`);
+    /// idempotent (read-only GET) steps additionally retry HTTP
+    /// 502/503/504 and body-decode failures, unwrapped from
+    /// `TinyWebClientError` the same way transport unwraps
+    /// `transportURLError` (`status` covers both `.node` and
+    /// `.http`; `.decoding` is the decode case). Certificate/pin
+    /// errors are never retryable, for any step.
+    static func isRefreshRetryable(_ error: Error, idempotent: Bool) -> Bool {
+        if isCertificateOrPinError(error) { return false }
+        if TransportRetry.isRetryable(error) { return true }
+        guard idempotent else { return false }
+        if let clientError = error as? TinyWebClientError {
+            if let status = clientError.status {
+                return status == 502 || status == 503 || status == 504
+            }
+            if case .decoding = clientError { return true }
+            return false
+        }
+        if error is DecodingError { return true }
+        return false
+    }
+
+    /// Short plain-language kind label for the banner, or nil
+    /// when no kind can be determined (the banner then falls
+    /// back to the step name alone). No raw error text, URLs or
+    /// numeric codes: the status is classified, never shown.
+    static func refreshErrorKindLabel(for error: Error?) -> String? {
+        guard let error else { return nil }
+        if isCertificateOrPinError(error) { return "security check failed" }
+        if let clientError = error as? TinyWebClientError {
+            if let status = clientError.status {
+                if status == 502 || status == 503 || status == 504 {
+                    return "server busy"
+                }
+                if status == 404 { return "not found" }
+                return "server error"
+            }
+            switch clientError {
+            case .decoding:
+                return "garbled reply"
+            case .transport, .transportURLError:
+                return "connection problem"
+            case .node, .http, .missingIdentity, .invalidBaseURL:
+                return nil
+            }
+        }
+        if error is DecodingError { return "garbled reply" }
+        if error is URLError { return "connection problem" }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain { return "connection problem" }
+        return nil
+    }
+
+    private func recordRefreshStepFailure(name: String, error: Error, message: String?) {
+        refreshStepErrors[name] = error
+        if let message {
+            loaderErrors[name] = message
+        }
+        if let kind = Self.refreshErrorKindLabel(for: error) {
+            loaderErrorKinds[name] = kind
+        } else {
+            loaderErrorKinds[name] = nil
+        }
+    }
+
+    private func clearRefreshStepFailure(name: String) {
+        refreshStepErrors[name] = nil
+        loaderErrors[name] = nil
+        loaderErrorKinds[name] = nil
+    }
+
+    /// Runs one `refreshAll` step with retry: the step is re-run
+    /// up to 4 times (2/4/8/16 s backoff) only when it failed
+    /// with a retryable error (see `isRefreshRetryable`). The
+    /// `idempotent` flag lives at each call site and defaults to
+    /// NOT extended: only steps explicitly tagged idempotent
+    /// (read-only GETs) get the extended HTTP 502/503/504 +
+    /// decode retry set on top of transport; write steps keep
+    /// transport-only behavior exactly. The step reports its
     /// failure through `RefreshStepContext` (loaders keep setting
     /// the shared banner / their own error fields as before); a
     /// failure that came through the banner channel is moved into
     /// `loaderErrors` under the step's own name, exactly as the
     /// serial version did.
-    private func refreshStep(_ name: String, _ step: () async -> Void) async {
+    @discardableResult
+    func refreshStep(
+        _ name: String, idempotent: Bool = false, _ step: () async -> Void
+    ) async -> Error? {
         for attempt in 0...Self.refreshRetryBackoffs.count {
             let capture = RefreshStepCapture()
             await RefreshStepContext.$capture.withValue(capture) {
                 await step()
             }
-            guard let error = capture.error else { return }
+            guard let error = capture.error else {
+                clearRefreshStepFailure(name: name)
+                return nil
+            }
             if attempt == Self.refreshRetryBackoffs.count
-                || !TransportRetry.isRetryable(error) {
-                if let message = capture.message {
-                    loaderErrors[name] = message
-                }
-                return
+                || !Self.isRefreshRetryable(error, idempotent: idempotent) {
+                recordRefreshStepFailure(name: name, error: error, message: capture.message)
+                return error
             }
             await refreshStepSleep(Self.refreshRetryBackoffs[attempt])
         }
+        return nil
+    }
+
+    /// One single attempt of a step, with no retry: the post-pass
+    /// re-run. Success clears the recorded failure; failure
+    /// replaces it with the final attempt's error (and kind).
+    @discardableResult
+    private func refreshStepOnce(_ name: String, _ step: () async -> Void) async -> Error? {
+        let capture = RefreshStepCapture()
+        await RefreshStepContext.$capture.withValue(capture) {
+            await step()
+        }
+        guard let error = capture.error else {
+            clearRefreshStepFailure(name: name)
+            return nil
+        }
+        recordRefreshStepFailure(name: name, error: error, message: capture.message)
+        return error
     }
 
     // Presentation
@@ -1890,40 +2019,90 @@ public final class AppModel: ObservableObject {
         inFlightRefresh = nil
     }
 
+    /// One named refresh step plus its idempotent (read-only
+    /// GET) tag, kept so the post-pass can re-run a failed step
+    /// in the same relative order it first ran.
+    private struct RefreshStepWork {
+        let name: String
+        let idempotent: Bool
+        let run: () async -> Void
+    }
+
     private func performRefreshAll() async {
         guard signedClient != nil else { return }
         beginLoading(); defer { endLoading() }
         loaderErrors = [:]
+        loaderErrorKinds = [:]
+        refreshStepErrors = [:]
+        // Every step below is a read-only GET except Games, whose
+        // refresh can post a game finish/duties for an open game,
+        // so Games alone keeps the default (no extended retry).
+        let familyStep = RefreshStepWork(name: "Family settings", idempotent: true) {
+            await self.refreshFamilyConfig()
+        }
+        let householdStep = RefreshStepWork(name: "Household members", idempotent: true) {
+            await self.loadHouseholdMembers()
+        }
+        let announcementsStep = RefreshStepWork(name: "Announcements", idempotent: true) {
+            await self.loadAnnouncements()
+        }
+        let parallelSteps: [RefreshStepWork] = [
+            RefreshStepWork(name: "People", idempotent: true) { await self.loadUsers() },
+            RefreshStepWork(name: "Conversations", idempotent: true) { await self.loadConversations() },
+            RefreshStepWork(name: "Groups", idempotent: true) { await self.loadGroups() },
+            RefreshStepWork(name: "Events", idempotent: true) { await self.loadEvents() },
+            RefreshStepWork(name: "Locations", idempotent: true) { await self.loadLocations() },
+            RefreshStepWork(name: "New messages", idempotent: true) { await self.loadHouseRecentMessages() },
+            householdStep,
+            announcementsStep,
+            RefreshStepWork(name: "People & permissions", idempotent: true) { await self.loadFamilyPermissions() },
+            RefreshStepWork(name: "Chores", idempotent: true) { await self.loadChores() },
+            RefreshStepWork(name: "Games", idempotent: false) { await self.refreshGames() },
+            RefreshStepWork(name: "Photo wall", idempotent: true) { await self.refreshPhotoPosts() },
+        ]
         // Family settings runs alone first: its TLS self-heal can
         // rebuild `signedClient`, and every other loader captures
         // the client at entry and drops its result if the client
         // changed — running it concurrently would discard their
         // work. The heal therefore stays ordered before the rest.
-        await refreshStep("Family settings") { await self.refreshFamilyConfig() }
+        await refreshStep(familyStep.name, idempotent: familyStep.idempotent, familyStep.run)
         // The remaining steps publish disjoint state and run
         // concurrently. Announcements stays ordered after
         // Household members in one chain: it resolves announcer
         // member keys from the loaded household roster.
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await self.refreshStep("People") { await self.loadUsers() } }
-            group.addTask { await self.refreshStep("Conversations") { await self.loadConversations() } }
-            group.addTask { await self.refreshStep("Groups") { await self.loadGroups() } }
-            group.addTask { await self.refreshStep("Events") { await self.loadEvents() } }
-            group.addTask { await self.refreshStep("Locations") { await self.loadLocations() } }
-            group.addTask { await self.refreshStep("New messages") { await self.loadHouseRecentMessages() } }
-            group.addTask {
-                await self.refreshStep("Household members") { await self.loadHouseholdMembers() }
-                await self.refreshStep("Announcements") { await self.loadAnnouncements() }
+            for step in parallelSteps
+            where step.name != householdStep.name && step.name != announcementsStep.name {
+                group.addTask {
+                    await self.refreshStep(step.name, idempotent: step.idempotent, step.run)
+                }
             }
-            group.addTask { await self.refreshStep("People & permissions") { await self.loadFamilyPermissions() } }
-            group.addTask { await self.refreshStep("Chores") { await self.loadChores() } }
-            group.addTask { await self.refreshStep("Games") { await self.refreshGames() } }
-            group.addTask { await self.refreshStep("Photo wall") { await self.refreshPhotoPosts() } }
+            group.addTask {
+                await self.refreshStep(
+                    householdStep.name, idempotent: householdStep.idempotent, householdStep.run)
+                await self.refreshStep(
+                    announcementsStep.name,
+                    idempotent: announcementsStep.idempotent, announcementsStep.run)
+            }
+        }
+        // Post-pass: one more single attempt for each idempotent
+        // step that still has a recorded error, in the same
+        // relative order the steps ran (Family settings first,
+        // Household members before Announcements), before the
+        // banner is composed. Success clears the recorded error.
+        for step in [familyStep] + parallelSteps
+        where step.idempotent && refreshStepErrors[step.name] != nil {
+            await refreshStepOnce(step.name, step.run)
         }
         refreshHouseBadges()
         if !loaderErrors.isEmpty {
-            let names = loaderErrors.keys.sorted().joined(separator: ", ")
-            errorMessage = "Some things could not be loaded: \(names). Pull to refresh to try again."
+            let entries = loaderErrors.keys.sorted().map { name in
+                if let kind = loaderErrorKinds[name] {
+                    return "\(name) (\(kind))"
+                }
+                return name
+            }.joined(separator: ", ")
+            errorMessage = "Some things could not be loaded: \(entries). Pull to refresh to try again."
         } else {
             errorMessage = nil
         }
