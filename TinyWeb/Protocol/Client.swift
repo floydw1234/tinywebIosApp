@@ -250,6 +250,12 @@ public enum TinyWebClientError: Error, Equatable {
     case http(status: Int, body: String)
     /// The request never reached the node (DNS, TLS, offline...).
     case transport(String)
+    /// A transport failure whose underlying `URLError` code is in
+    /// `TransportRetry.retryableCodes`, preserved so the launch
+    /// refresh can classify it for retry. Other `URLError`s (and
+    /// non-URL transport failures) use `transport`, so a code that
+    /// was never preserved can never be retried by mistake.
+    case transportURLError(String, URLError.Code)
     /// A 2xx body did not decode as the expected shape.
     case decoding(String)
     /// A signed call was attempted without an identity.
@@ -268,10 +274,44 @@ public enum TinyWebClientError: Error, Equatable {
         case .node(_, let message): return message
         case .http(let status, let body): return body.isEmpty ? "HTTP \(status)" : body
         case .transport(let detail): return detail
+        case .transportURLError(let detail, _): return detail
         case .decoding(let detail): return detail
         case .missingIdentity: return "No enrolled identity loaded."
         case .invalidBaseURL(let value): return "Invalid node base URL: \(value)"
         }
+    }
+}
+
+/// Which failures the launch refresh may retry: transient
+/// transport failures only. HTTP status errors, decode errors,
+/// app-level errors and certificate/pin errors are never in this
+/// set, so they can never be retried by mistake.
+public enum TransportRetry {
+    public static let retryableCodes: Set<URLError.Code> = [
+        .timedOut, .networkConnectionLost, .notConnectedToInternet,
+        .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+        .internationalRoamingOff, .callIsActive, .dataNotAllowed,
+    ]
+
+    /// True only for a retryable transport failure, unwrapping
+    /// `TinyWebClientError.transportURLError` (the form the client
+    /// surfaces) as well as a raw `URLError` / `NSURLErrorDomain`
+    /// `NSError` that never went through the client.
+    public static func isRetryable(_ error: Error) -> Bool {
+        if let clientError = error as? TinyWebClientError {
+            if case .transportURLError(_, let code) = clientError {
+                return retryableCodes.contains(code)
+            }
+            return false
+        }
+        if let urlError = error as? URLError {
+            return retryableCodes.contains(urlError.code)
+        }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            return retryableCodes.contains(URLError.Code(rawValue: ns.code))
+        }
+        return false
     }
 }
 
@@ -702,10 +742,25 @@ public final class TinyWebClient {
         return Data(bytes)
     }
 
+    /// Session configuration for box clients: hold a request
+    /// through a brief connectivity loss instead of failing it
+    /// instantly, and give up on a stalled request after 30 s.
+    public static func makeBoxSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.default
+        configuration.waitsForConnectivity = true
+        configuration.timeoutIntervalForRequest = 30
+        return configuration
+    }
+
+    /// The plain (unpinned) box session used when the caller does
+    /// not inject one.
+    public static let defaultBoxSession = URLSession(
+        configuration: TinyWebClient.makeBoxSessionConfiguration())
+
     public init(
         configuration: TinyWebClientConfiguration,
         identity: TinyWebIdentity? = nil,
-        session: URLSession = .shared,
+        session: URLSession = TinyWebClient.defaultBoxSession,
         transport: Transport? = nil,
         now: @escaping () -> Date = Date.init,
         nonceProvider: @escaping () -> Data = TinyWebClient.generateRequestNonce
@@ -735,7 +790,7 @@ public final class TinyWebClient {
         identity: TinyWebIdentity? = nil,
         baseURLOverride: String? = nil,
         apiKeyOverride: String? = nil,
-        session: URLSession = .shared
+        session: URLSession = TinyWebClient.defaultBoxSession
     ) throws {
         let config = try TinyWebClientConfiguration.fromInfoPlist(
             baseURLOverride: baseURLOverride,
@@ -932,6 +987,20 @@ public final class TinyWebClient {
                 return .transport(TlsPinning.mismatchPlainMessage)
             }
         }
+        // Preserve the code of a retryable URLError so the launch
+        // refresh can classify it; every other failure keeps the
+        // plain wrapped form and is therefore never retried.
+        if let urlError = error as? URLError,
+           TransportRetry.retryableCodes.contains(urlError.code) {
+            return .transportURLError(error.localizedDescription, urlError.code)
+        }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            let code = URLError.Code(rawValue: ns.code)
+            if TransportRetry.retryableCodes.contains(code) {
+                return .transportURLError(error.localizedDescription, code)
+            }
+        }
         return .transport(error.localizedDescription)
     }
 
@@ -939,6 +1008,9 @@ public final class TinyWebClient {
     func mappedTransportError(from error: Error) -> TinyWebClientError {
         transportError(from: error)
     }
+
+    /// Test-facing view of the live session's configuration.
+    var activeSessionConfiguration: URLSessionConfiguration { session.configuration }
 }
 
 // MARK: - Endpoints (every entry in the spec HTTP list)

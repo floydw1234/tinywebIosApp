@@ -63,6 +63,32 @@ public struct NearbyJoiner: Identifiable, Equatable {
     }
 }
 
+/// One `refreshStep` attempt's reported failure: the underlying
+/// error (for retry classification) plus, when the failure came
+/// through the shared banner channel, the plain-words message
+/// `refreshStep` moves into `loaderErrors`. Written and read on
+/// the main actor, scoped to one step's task via
+/// `RefreshStepContext`, so concurrent steps never see each
+/// other's failures.
+final class RefreshStepCapture: @unchecked Sendable {
+    var error: Error?
+    var message: String?
+}
+
+/// Task-scoped hand-off from a loader to its enclosing
+/// `refreshStep`: loaders record the error they just surfaced so
+/// the step can classify it for retry, without changing how the
+/// failure is shown. Inert outside a refresh step.
+enum RefreshStepContext {
+    @TaskLocal static var capture: RefreshStepCapture?
+
+    static func record(error: Error, message: String?) {
+        guard let capture, capture.error == nil else { return }
+        capture.error = error
+        capture.message = message
+    }
+}
+
 /// App-wide state and flows for the plugin shell. All thrown
 /// errors land in `errorMessage`; warnings in `warningMessage`.
 /// Nothing is swallowed silently.
@@ -236,19 +262,45 @@ public final class AppModel: ObservableObject {
         isLoading = loadingCount > 0
     }
 
-    /// Runs one `refreshAll` step, moving any banner error it
-    /// raised into `loaderErrors` under its own name and clearing
-    /// the shared banner for the next step.
+    /// Backoff between `refreshStep` attempts (after the initial
+    /// attempt): up to 4 retries, tens of seconds of horizon.
+    static let refreshRetryBackoffs: [TimeInterval] = [2, 4, 8, 16]
+
+    /// How `refreshStep` waits between attempts. Injectable so
+    /// tests do not sleep real seconds.
+    var refreshStepSleep: (TimeInterval) async -> Void = { seconds in
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    /// The in-flight `refreshAll`, if any: a second call while one
+    /// is running awaits it instead of starting a competing chain.
+    private var inFlightRefresh: Task<Void, Never>?
+
+    /// Runs one `refreshAll` step with transport-only retry: the
+    /// step is re-run up to 4 times (2/4/8/16 s backoff) only when
+    /// it failed with a retryable transport error (see
+    /// `TransportRetry`); HTTP, decode, app-level and certificate
+    /// errors are attempted exactly once. The step reports its
+    /// failure through `RefreshStepContext` (loaders keep setting
+    /// the shared banner / their own error fields as before); a
+    /// failure that came through the banner channel is moved into
+    /// `loaderErrors` under the step's own name, exactly as the
+    /// serial version did.
     private func refreshStep(_ name: String, _ step: () async -> Void) async {
-        errorMessage = nil
-        warningMessage = nil
-        await step()
-        if let message = errorMessage {
-            loaderErrors[name] = message
-            errorMessage = nil
-        } else if let message = warningMessage {
-            loaderErrors[name] = message
-            warningMessage = nil
+        for attempt in 0...Self.refreshRetryBackoffs.count {
+            let capture = RefreshStepCapture()
+            await RefreshStepContext.$capture.withValue(capture) {
+                await step()
+            }
+            guard let error = capture.error else { return }
+            if attempt == Self.refreshRetryBackoffs.count
+                || !TransportRetry.isRetryable(error) {
+                if let message = capture.message {
+                    loaderErrors[name] = message
+                }
+                return
+            }
+            await refreshStepSleep(Self.refreshRetryBackoffs[attempt])
         }
     }
 
@@ -792,6 +844,7 @@ public final class AppModel: ObservableObject {
             // themselves surface their own errors on entry, so a
             // failed badge fetch is a warning, not an error.
             warningMessage = "Could not load new-message counts. \(FriendlyError.message(for: error))"
+            RefreshStepContext.record(error: error, message: warningMessage)
             refreshHouseBadges()
         }
         await refreshMissedNotes()
@@ -914,6 +967,7 @@ public final class AppModel: ObservableObject {
         } else {
             errorMessage = FriendlyError.message(for: error)
         }
+        RefreshStepContext.record(error: error, message: errorMessage)
     }
 
     /// Game set-out failures name the game and the failure in
@@ -955,6 +1009,7 @@ public final class AppModel: ObservableObject {
     static func isTransportOrTrustFailure(_ error: Error) -> Bool {
         if let clientError = error as? TinyWebClientError {
             if case .transport = clientError { return true }
+            if case .transportURLError = clientError { return true }
             return false
         }
         if error is URLError { return true }
@@ -1821,28 +1876,58 @@ public final class AppModel: ObservableObject {
 
     // MARK: Refresh
 
+    /// Refreshes every loader. A call while one is already in
+    /// flight awaits that refresh instead of starting a competing
+    /// chain (pull-to-refresh during the launch refresh).
     public func refreshAll() async {
+        if let inFlightRefresh {
+            await inFlightRefresh.value
+            return
+        }
+        let task = Task { await self.performRefreshAll() }
+        inFlightRefresh = task
+        await task.value
+        inFlightRefresh = nil
+    }
+
+    private func performRefreshAll() async {
         guard signedClient != nil else { return }
         beginLoading(); defer { endLoading() }
         loaderErrors = [:]
+        // Family settings runs alone first: its TLS self-heal can
+        // rebuild `signedClient`, and every other loader captures
+        // the client at entry and drops its result if the client
+        // changed — running it concurrently would discard their
+        // work. The heal therefore stays ordered before the rest.
         await refreshStep("Family settings") { await self.refreshFamilyConfig() }
-        await refreshStep("People") { await self.loadUsers() }
-        await refreshStep("Conversations") { await self.loadConversations() }
-        await refreshStep("Groups") { await self.loadGroups() }
-        await refreshStep("Events") { await self.loadEvents() }
-        await refreshStep("Locations") { await self.loadLocations() }
-        await refreshStep("New messages") { await self.loadHouseRecentMessages() }
-        await refreshStep("Household members") { await self.loadHouseholdMembers() }
-        await refreshStep("People & permissions") { await self.loadFamilyPermissions() }
-        await refreshStep("Announcements") { await self.loadAnnouncements() }
-        await refreshStep("Chores") { await self.loadChores() }
-        await refreshStep("Games") { await self.refreshGames() }
-        await refreshStep("Photo wall") { await self.refreshPhotoPosts() }
+        // The remaining steps publish disjoint state and run
+        // concurrently. Announcements stays ordered after
+        // Household members in one chain: it resolves announcer
+        // member keys from the loaded household roster.
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.refreshStep("People") { await self.loadUsers() } }
+            group.addTask { await self.refreshStep("Conversations") { await self.loadConversations() } }
+            group.addTask { await self.refreshStep("Groups") { await self.loadGroups() } }
+            group.addTask { await self.refreshStep("Events") { await self.loadEvents() } }
+            group.addTask { await self.refreshStep("Locations") { await self.loadLocations() } }
+            group.addTask { await self.refreshStep("New messages") { await self.loadHouseRecentMessages() } }
+            group.addTask {
+                await self.refreshStep("Household members") { await self.loadHouseholdMembers() }
+                await self.refreshStep("Announcements") { await self.loadAnnouncements() }
+            }
+            group.addTask { await self.refreshStep("People & permissions") { await self.loadFamilyPermissions() } }
+            group.addTask { await self.refreshStep("Chores") { await self.loadChores() } }
+            group.addTask { await self.refreshStep("Games") { await self.refreshGames() } }
+            group.addTask { await self.refreshStep("Photo wall") { await self.refreshPhotoPosts() } }
+        }
         refreshHouseBadges()
         if !loaderErrors.isEmpty {
             let names = loaderErrors.keys.sorted().joined(separator: ", ")
             errorMessage = "Some things could not be loaded: \(names). Pull to refresh to try again."
+        } else {
+            errorMessage = nil
         }
+        warningMessage = nil
     }
 
     /// Failure sets a warning and falls back to unrestricted —
@@ -1881,6 +1966,7 @@ public final class AppModel: ObservableObject {
                         guard generation == familyGeneration else { return }
                         familyConfig = .unrestricted
                         configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
+                        RefreshStepContext.record(error: error, message: nil)
                         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
                             selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
                         }
@@ -1890,6 +1976,7 @@ public final class AppModel: ObservableObject {
             }
             familyConfig = .unrestricted
             configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
+            RefreshStepContext.record(error: error, message: nil)
         }
         // Keep the selected tab valid under the new visibility.
         // The House reads `familyConfig` through FeatureRegistry's
@@ -1989,12 +2076,14 @@ public final class AppModel: ObservableObject {
         // stale by `familyPermissionsError` (views disable actions
         // while it is set).
         var firstError: String?
+        var firstErrorObject: Error?
         var fetchedRoles: [FamilyMemberRole]?
         var fetchedVisibility: [FamilyVisibilitySetting]?
         var fetchedVisibilityMonitoringEnabled: Bool?
         var fetchedMonitoring: FamilyMonitoring?
         do { fetchedRoles = try await client.getFamilyRoles() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
+            if firstErrorObject == nil { firstErrorObject = error }
         }
         do {
             // Admins list every setting; anyone else may only
@@ -2011,13 +2100,18 @@ public final class AppModel: ObservableObject {
             }
         } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
+            if firstErrorObject == nil { firstErrorObject = error }
         }
         do { fetchedMonitoring = try await client.getFamilyMonitoring() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
+            if firstErrorObject == nil { firstErrorObject = error }
         }
         guard isCurrentFamily(generation: generation, client: client) else { return }
         if let firstError {
             familyPermissionsError = firstError
+            if let firstErrorObject {
+                RefreshStepContext.record(error: firstErrorObject, message: nil)
+            }
             return
         }
         if let fetchedRoles, let fetchedVisibility, let fetchedMonitoring {
@@ -2402,6 +2496,7 @@ public final class AppModel: ObservableObject {
             locations = try await client.getLocations()
         } catch {
             warningMessage = "Could not load locations. \(FriendlyError.message(for: error))"
+            RefreshStepContext.record(error: error, message: warningMessage)
         }
     }
 
@@ -3181,6 +3276,7 @@ public final class AppModel: ObservableObject {
             // them on a transient failure flips parent gating and
             // breaks call diagnosis. Surface the failure instead.
             warningMessage = "Could not load household members. \(FriendlyError.message(for: error))"
+            RefreshStepContext.record(error: error, message: warningMessage)
         }
     }
 
@@ -3483,6 +3579,7 @@ public final class AppModel: ObservableObject {
             // Keep the last good list: a failed load must not
             // masquerade as "no announcements".
             warningMessage = "Could not load announcements. \(FriendlyError.message(for: firstError))"
+            RefreshStepContext.record(error: firstError, message: warningMessage)
             return
         }
         announcements = Announcements.merge(fromEndpoint, with: fromRecent)
@@ -3553,6 +3650,7 @@ public final class AppModel: ObservableObject {
         } catch {
             guard isCurrentFamily(generation: generation, client: client) else { return }
             choresError = FriendlyError.message(for: error)
+            RefreshStepContext.record(error: error, message: nil)
         }
     }
 
@@ -4488,6 +4586,7 @@ public final class AppModel: ObservableObject {
             guard isCurrentFamily(generation: generation, client: client) else { return }
             Self.callsLog.error("Photo wall fetch failed; keeping last known wall: \(error.localizedDescription, privacy: .public)")
             photoWallError = FriendlyError.message(for: error)
+            RefreshStepContext.record(error: error, message: nil)
         }
     }
 
@@ -4706,7 +4805,11 @@ public final class AppModel: ObservableObject {
             if !acted {
                 await maybePostGameFinish()
             }
-        } catch { /* the next poll retries */ }
+        } catch {
+            // The next poll retries; the enclosing refresh step
+            // still hears about it so launch can retry sooner.
+            RefreshStepContext.record(error: error, message: nil)
+        }
     }
 
     /// When the open game's board has decided a winner but no

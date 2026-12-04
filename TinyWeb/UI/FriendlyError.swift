@@ -63,6 +63,8 @@ public enum FriendlyError {
                 return "http status=\(status) body=\(trimmed(body))"
             case .transport(let detail):
                 return "transport \(trimmed(detail))"
+            case .transportURLError(let detail, let code):
+                return "transport urlError=\(code.rawValue) \(trimmed(detail))"
             case .decoding(let detail):
                 return "decoding \(trimmed(detail))"
             case .missingIdentity:
@@ -134,6 +136,13 @@ public enum FriendlyError {
         case .http(let status, let body):
             return classify(status: status, body: body)
         case .transport(let detail):
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == TlsPinning.mismatchPlainMessage
+                || trimmed == TlsPinning.unparsableCertificateMessage {
+                return trimmed
+            }
+            return cantReachBox
+        case .transportURLError(let detail, _):
             let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed == TlsPinning.mismatchPlainMessage
                 || trimmed == TlsPinning.unparsableCertificateMessage {

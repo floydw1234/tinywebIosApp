@@ -396,6 +396,8 @@ public final class PinnedURLSessionBox {
         let delegate = TlsPinningSessionDelegate(
             baseURL: baseURL, expectedFingerprint: expectedFingerprint)
         self.delegate = delegate
-        self.session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        self.session = URLSession(
+            configuration: TinyWebClient.makeBoxSessionConfiguration(),
+            delegate: delegate, delegateQueue: nil)
     }
 }
