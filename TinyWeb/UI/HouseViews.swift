@@ -92,6 +92,8 @@ struct HouseView: View {
                     PhotoDetailView(model: model, post: model.wallPosts.first { $0.blob_id == blobId } ?? NodePhotoPost(blob_id: blobId))
                 case .photoWall:
                     PhotoWallFeedView(model: model)
+                case .photoWallSlideshow:
+                    PhotoWallSlideshowView(model: model)
                 case .group(let groupId):
                     if let group = model.groups.first(where: { $0.group_id == groupId }) {
                         GroupThreadView(model: model, group: group)
@@ -314,6 +316,7 @@ struct LivingRoomView: View {
             if FeatureRegistry.isPhotoWallVisible(
                 config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
                 photoWallTile
+                photoWallSlideshowTile
             }
             if !model.houseLayout.otherGroups.isEmpty {
                 otherGroupsBar
@@ -359,6 +362,29 @@ struct LivingRoomView: View {
         .buttonStyle(.plain)
         .padding(.horizontal)
         .padding(.top, 10)
+    }
+
+    private var photoWallSlideshowTile: some View {
+        NavigationLink(value: HouseDestination.photoWallSlideshow) {
+            HStack(spacing: 8) {
+                Image(systemName: "play.rectangle.on.rectangle")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Photo Wall").bold()
+                    Text("Slideshow")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.top, 10)
+        .accessibilityLabel("Photo Wall slideshow")
     }
 
     private var otherGroupsBar: some View {
