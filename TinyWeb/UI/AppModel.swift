@@ -949,6 +949,19 @@ public final class AppModel: ObservableObject {
         generation == familyGeneration && client === signedClient
     }
 
+    /// Transport/trust failures are the ones a wrong pin can
+    /// cause: any `TinyWebClientError.transport`, plus direct
+    /// `URLError`s. Node/decoding errors never trigger a heal.
+    static func isTransportOrTrustFailure(_ error: Error) -> Bool {
+        if let clientError = error as? TinyWebClientError {
+            if case .transport = clientError { return true }
+            return false
+        }
+        if error is URLError { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain
+    }
+
     private static func joinApprovalMessage(_ error: ApproveJoinError) -> String {
         switch error {
         case .notEnrolled: return "You need to finish joining before you can approve someone else."
@@ -1844,6 +1857,37 @@ public final class AppModel: ObservableObject {
             configWarning = nil
         } catch {
             guard isCurrentFamily(generation: generation, client: client) else { return }
+            // Bounded self-heal: a transport/trust failure may be a
+            // wrong stored pin. At most one heal attempt per call;
+            // if it heals, rebuild the signed client and retry once.
+            var healed = false
+            if Self.isTransportOrTrustFailure(error) {
+                healed = await enrollmentManager.healTlsPinIfRejected()
+            }
+            if healed {
+                buildSignedClient()
+                if let retryClient = signedClient,
+                   isCurrentFamily(generation: generation, client: retryClient) {
+                    do {
+                        let retried = try await retryClient.fetchFamilyConfig()
+                        guard generation == familyGeneration else { return }
+                        familyConfig = retried
+                        configWarning = nil
+                        if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
+                            selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
+                        }
+                        return
+                    } catch {
+                        guard generation == familyGeneration else { return }
+                        familyConfig = .unrestricted
+                        configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
+                        if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
+                            selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
+                        }
+                        return
+                    }
+                }
+            }
             familyConfig = .unrestricted
             configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
         }

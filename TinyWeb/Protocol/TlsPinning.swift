@@ -114,53 +114,134 @@ public enum TlsPinning {
         normalizeFingerprint(presented) ?? normalizeFingerprint(published)
     }
 
-    /// True when a reply's `tls_cert_sha256` may be adopted:
-    /// only when no pin is established yet, or it equals the
-    /// established pin. A differing reply hash (e.g. the node's
-    /// own leaf behind a tunnel) never replaces a presented pin.
+    /// True only when a reply's `tls_cert_sha256` exactly matches
+    /// an already-established pin — a cross-check, never a pin
+    /// source. A reply hash is the node's self-asserted published
+    /// hash; it was never presented by the route, so it may never
+    /// create or replace a stored pin. With no established pin a
+    /// reply therefore never qualifies.
     public static func shouldAdoptReplyFingerprint(
         existing: String?, reply: String?
     ) -> Bool {
-        guard let reply = normalizeFingerprint(reply) else { return false }
-        guard let existing = normalizeFingerprint(existing) else { return true }
+        guard let reply = normalizeFingerprint(reply),
+              let existing = normalizeFingerprint(existing) else { return false }
         return existing == reply
     }
 
-    /// The pin after considering a reply hash: the reply value
-    /// when `shouldAdoptReplyFingerprint` allows it, otherwise
-    /// the established pin unchanged.
+    /// The pin after considering a reply hash: always the
+    /// established pin, unchanged. A reply hash never creates a
+    /// pin (nil stays nil) and never replaces one, even when it
+    /// differs; when it equals the established pin the same value
+    /// stands.
     public static func pinAfterReply(existing: String?, reply: String?) -> String? {
-        shouldAdoptReplyFingerprint(existing: existing, reply: reply)
-            ? normalizeFingerprint(reply)
-            : normalizeFingerprint(existing)
+        normalizeFingerprint(existing)
     }
 
-    /// Maps URLSession failures that likely mean a pin rejection.
+    /// True only for cert-specific `URLError`s. Plain network
+    /// failures (`.cancelled`, `.secureConnectionFailed`, stalls)
+    /// are NOT certificate failures on their own; a genuine pin
+    /// mismatch is proven by the rejection log (see
+    /// `TlsPinRejectionLog`), not by guessing from the error.
     public static func looksLikeCertificateFailure(_ error: Error) -> Bool {
+        isCertSpecificError(error)
+    }
+
+    /// Cert-specific URLError check used by `transportError`:
+    /// only `.serverCertificateUntrusted` and
+    /// `.clientCertificateRejected` count.
+    public static func isCertSpecificError(_ error: Error) -> Bool {
         if let urlError = error as? URLError {
             switch urlError.code {
-            case .serverCertificateUntrusted, .clientCertificateRejected,
-                 .secureConnectionFailed, .cancelled:
+            case .serverCertificateUntrusted, .clientCertificateRejected:
                 return true
             default:
-                break
+                return false
             }
         }
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             let code = URLError.Code(rawValue: ns.code)
             switch code {
-            case .serverCertificateUntrusted, .clientCertificateRejected,
-                 .secureConnectionFailed, .cancelled:
+            case .serverCertificateUntrusted, .clientCertificateRejected:
                 return true
             default:
-                break
+                return false
             }
         }
-        let text = error.localizedDescription.lowercased()
-        return text.contains("certificate") || text.contains("cert ")
-            || text.contains("trust")
+        return false
     }
+}
+
+// MARK: - Pin rejection log
+
+/// One recorded pin rejection: the pin that was expected, the
+/// leaf that was actually presented (nil when unparseable), when
+/// it happened, and the box it happened against.
+public struct TlsPinRejection: Equatable {
+    public var expected: String
+    public var actual: String?
+    public var date: Date
+    public var baseURL: URL
+
+    public init(expected: String, actual: String?, date: Date, baseURL: URL) {
+        self.expected = expected
+        self.actual = actual
+        self.date = date
+        self.baseURL = baseURL
+    }
+}
+
+/// Small thread-safe log of pin rejections, keyed by base URL.
+/// Only `TlsPinningSessionDelegate` records into the shared log;
+/// the presented-cert probe delegate never does. Readers use it
+/// to prove a genuine pin mismatch (self-heal, error wording)
+/// instead of guessing from a transport error.
+public final class TlsPinRejectionLog: @unchecked Sendable {
+    public static let shared = TlsPinRejectionLog()
+
+    private let lock = NSLock()
+    private var byBaseURL: [String: TlsPinRejection] = [:]
+
+    public init() {}
+
+    private static func key(for baseURL: URL) -> String {
+        baseURL.absoluteString
+    }
+
+    public func record(expected: String, actual: String?, baseURL: URL, date: Date = Date()) {
+        let rejection = TlsPinRejection(
+            expected: TlsPinning.normalizeFingerprint(expected) ?? expected,
+            actual: TlsPinning.normalizeFingerprint(actual) ?? actual,
+            date: date, baseURL: baseURL)
+        lock.lock()
+        byBaseURL[Self.key(for: baseURL)] = rejection
+        lock.unlock()
+    }
+
+    public func record(_ rejection: TlsPinRejection) {
+        record(expected: rejection.expected, actual: rejection.actual,
+               baseURL: rejection.baseURL, date: rejection.date)
+    }
+
+    /// The most recent rejection for `baseURL` if it happened
+    /// within `interval` of `now`, else nil.
+    public func recentRejection(for baseURL: URL, within interval: TimeInterval, now: Date = Date()) -> TlsPinRejection? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let rejection = byBaseURL[Self.key(for: baseURL)] else { return nil }
+        let age = now.timeIntervalSince(rejection.date)
+        guard age >= -5, age <= interval else { return nil }
+        return rejection
+    }
+
+    public func reset() {
+        lock.lock()
+        byBaseURL.removeAll()
+        lock.unlock()
+    }
+
+    /// Alias for `reset()`, for test isolation.
+    public func clear() { reset() }
 }
 
 // MARK: - Pinned URLSession
@@ -199,7 +280,13 @@ final class TlsPinningSessionDelegate: NSObject, URLSessionDelegate, @unchecked 
             } else {
                 completionHandler(.cancelAuthenticationChallenge, nil)
             }
-        case .rejectMismatch, .rejectUnparseable:
+        case .rejectMismatch(let expected, let actual):
+            TlsPinRejectionLog.shared.record(
+                expected: expected, actual: actual, baseURL: baseURL)
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        case .rejectUnparseable:
+            TlsPinRejectionLog.shared.record(
+                expected: expectedFingerprint, actual: nil, baseURL: baseURL)
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
     }

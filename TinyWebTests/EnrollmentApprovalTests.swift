@@ -13,6 +13,12 @@ final class EnrollmentApprovalTests: XCTestCase {
     override func setUp() {
         super.setUp()
         SodiumKit.initialize()
+        TlsPinRejectionLog.shared.reset()
+    }
+
+    override func tearDown() {
+        TlsPinRejectionLog.shared.reset()
+        super.tearDown()
     }
 
     // MARK: Fixtures
@@ -393,9 +399,9 @@ final class EnrollmentApprovalTests: XCTestCase {
             manager.client.configuration.tlsCertSha256, Self.edgeHash)
     }
 
-    /// `begin()` with no established pin still adopts the reply
-    /// hash (direct-route behavior unchanged).
-    func testBeginReplyHashAdoptedWhenNoPinEstablished() async throws {
+    /// `begin()` with no established pin must NOT adopt the reply
+    /// hash: a reply is a cross-check only, never a pin source.
+    func testBeginReplyHashNotAdoptedWhenNoPinEstablished() async throws {
         let store = InMemoryEnrollmentStore()
         let client = stubClient { request in
             if (request.url?.path ?? "").hasSuffix("/enroll/begin") {
@@ -417,6 +423,94 @@ final class EnrollmentApprovalTests: XCTestCase {
 
         _ = try await manager.begin()
 
+        XCTAssertNil(try manager.meta()?.tlsCertSha256)
+    }
+
+    /// William's scenario: founding under total learn failure.
+    /// The presented probe returns nil AND node/info throws, so
+    /// setup runs unpinned; the founder reply carries the node's
+    /// published hash, but the saved meta pin must be nil.
+    func testSetupFounderUnderTotalLearnFailureStoresNoPin() async throws {
+        let store = InMemoryEnrollmentStore()
+        let client = stubClient { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/node/info") {
+                return (500, Data(#"{"error":"info unavailable"}"#.utf8))
+            }
+            if path.hasSuffix("/setup/founder") {
+                return (200, Data("""
+                    {"member_pubkey":"aa","device_pubkey":"bb",\
+                    "tls_cert_sha256":"\(Self.nodeHash)"}
+                    """.utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in nil }
+
+        let outcome = try await manager.setupFounder(
+            displayName: "Founder Parent", deviceLabel: "Parent iPhone")
+
+        XCTAssertNil(outcome.meta.tlsCertSha256)
+        XCTAssertNil(try manager.meta()?.tlsCertSha256)
+        XCTAssertNotEqual(try manager.meta()?.tlsCertSha256, Self.nodeHash)
+    }
+
+    // MARK: Heal (Change 3)
+
+    private func healManager(
+        store: InMemoryEnrollmentStore, presented: String?
+    ) throws -> EnrollmentManager {
+        let client = stubClient { _ in
+            (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in presented }
+        _ = try manager.createIdentity(
+            displayName: "Alex", deviceLabel: "Kid iPhone")
+        try manager.rememberTlsCertSha256(Self.nodeHash)
+        return manager
+    }
+
+    func testHealReplacesWrongPinWithPresentedAfterRejection() async throws {
+        let store = InMemoryEnrollmentStore()
+        let manager = try healManager(store: store, presented: Self.edgeHash)
+        TlsPinRejectionLog.shared.record(
+            expected: Self.nodeHash, actual: Self.edgeHash,
+            baseURL: manager.client.configuration.baseURL)
+
+        let healed = await manager.healTlsPinIfRejected()
+
+        XCTAssertTrue(healed)
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.edgeHash)
+        XCTAssertEqual(
+            manager.client.configuration.tlsCertSha256, Self.edgeHash)
+        let reprobed = await manager.reprobePresentedPin()
+        XCTAssertEqual(reprobed, Self.edgeHash)
+    }
+
+    func testHealWithoutRejectionDoesNothing() async throws {
+        let store = InMemoryEnrollmentStore()
+        let manager = try healManager(store: store, presented: Self.edgeHash)
+
+        let healed = await manager.healTlsPinIfRejected()
+
+        XCTAssertFalse(healed)
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.nodeHash)
+    }
+
+    func testHealWithSamePresentedDoesNothing() async throws {
+        let store = InMemoryEnrollmentStore()
+        let manager = try healManager(store: store, presented: Self.nodeHash)
+        TlsPinRejectionLog.shared.record(
+            expected: Self.nodeHash, actual: Self.nodeHash,
+            baseURL: manager.client.configuration.baseURL)
+
+        let healed = await manager.healTlsPinIfRejected()
+
+        XCTAssertFalse(healed)
         XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.nodeHash)
     }
 

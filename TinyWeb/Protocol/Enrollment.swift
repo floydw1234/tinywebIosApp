@@ -319,6 +319,42 @@ public final class EnrollmentManager {
         return (probe.presentedFingerprint, info?.tls_cert_sha256)
     }
 
+    /// The presented leaf fingerprint from the existing probe
+    /// machinery, ignoring the node's published hash. Nil when
+    /// nothing was captured (including stub transports with no
+    /// handshake and no test seam).
+    public func reprobePresentedPin() async -> String? {
+        if let probeForTesting = presentedFingerprintProbeForTesting {
+            return TlsPinning.normalizeFingerprint(
+                await probeForTesting(client.configuration.baseURL))
+        }
+        if client.usesInjectedTransport { return nil }
+        guard let probed = await probeNodeInfo() else { return nil }
+        return TlsPinning.normalizeFingerprint(probed.presented)
+    }
+
+    /// Bounded self-heal for a wrong stored pin: only when a pin
+    /// rejection was recorded for this client's base URL within
+    /// the last 5 minutes, a stored pin exists, and a fresh probe
+    /// presents a DIFFERENT leaf. Then the presented leaf replaces
+    /// the stored pin via `rememberTlsCertSha256` (which also
+    /// refreshes the client pin) and true is returned. Otherwise
+    /// nothing changes and false is returned.
+    public func healTlsPinIfRejected() async -> Bool {
+        guard TlsPinRejectionLog.shared.recentRejection(
+            for: client.configuration.baseURL, within: 5 * 60) != nil else {
+            return false
+        }
+        let storedRaw: String?
+        do { storedRaw = try storedTlsPin() } catch { return false }
+        guard let stored = TlsPinning.normalizeFingerprint(storedRaw) else {
+            return false
+        }
+        guard let presented = await reprobePresentedPin(),
+              presented != stored else { return false }
+        return (try? rememberTlsCertSha256(presented)) == true
+    }
+
     /// Before the first pinned call, learn the fingerprint when
     /// it is not already in the meta. The pin learned here is
     /// the leaf the route actually PRESENTS (captured by
@@ -390,9 +426,11 @@ public final class EnrollmentManager {
     public func managerForFamily(
         store: EnrollmentStoring, nodeURL: URL
     ) -> EnrollmentManager {
-        EnrollmentManager(
+        let manager = EnrollmentManager(
             store: store, client: client.withBaseURL(nodeURL), now: nowProvider
         )
+        manager.presentedFingerprintProbeForTesting = presentedFingerprintProbeForTesting
+        return manager
     }
 
     // MARK: Stored state
@@ -516,9 +554,10 @@ public final class EnrollmentManager {
         )
         try store.saveMemberSeed(member.seed)
         try store.saveDeviceSeed(device.seed)
-        // A reply hash never overwrites an established
-        // (presented) pin with a differing value: adopt it only
-        // when no pin exists yet or it equals the current pin.
+        // A reply hash is a cross-check only: it never creates
+        // or replaces a pin. The founding pin is exactly
+        // `establishedTlsPin()` (presented, or published only
+        // when a pinned handshake already succeeded under it).
         let tlsPin = TlsPinning.pinAfterReply(
             existing: establishedTlsPin(), reply: founderResult.tls_cert_sha256)
         let meta = EnrollmentMeta(
@@ -578,9 +617,8 @@ public final class EnrollmentManager {
         updated.expiresAt = result.expires_at
         updated.deviceCertHex = certHex
         updated.inviteId = normalizedInvite
-        // A reply hash never overwrites an established
-        // (presented) pin with a differing value: adopt it only
-        // when no pin exists yet or it equals the current pin.
+        // A reply hash is a cross-check only: it never creates
+        // or replaces a pin.
         updated.tlsCertSha256 = TlsPinning.pinAfterReply(
             existing: TlsPinning.normalizeFingerprint(updated.tlsCertSha256)
                 ?? establishedTlsPin(),

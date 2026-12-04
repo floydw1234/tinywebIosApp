@@ -12,6 +12,12 @@ final class MultiFamilyTests: XCTestCase {
     override func setUp() {
         super.setUp()
         SodiumKit.initialize()
+        TlsPinRejectionLog.shared.reset()
+    }
+
+    override func tearDown() {
+        TlsPinRejectionLog.shared.reset()
+        super.tearDown()
     }
 
     // MARK: Fixtures
@@ -274,6 +280,136 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(model.signedClient?.identity?.memberPubkeyHex, metaA.memberPubkey)
         let usersBackOnA = model.users.map(\.username)
         XCTAssertEqual(usersBackOnA, ["Ay Person"])
+    }
+
+    // MARK: Cold relaunch + switch pin preservation (spec 4)
+
+    @MainActor
+    func testColdRelaunchAndSwitchPreservePerFamilyPins() async throws {
+        let presentedPin = String(repeating: "bb", count: 32)
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let memberA = try SodiumKit.generateSignKeyPair()
+        let deviceA = try SodiumKit.generateSignKeyPair()
+        let memberB = try SodiumKit.generateSignKeyPair()
+        let deviceB = try SodiumKit.generateSignKeyPair()
+        // Record from scenario (2): founding under total learn
+        // failure -> pin nil. Record from (3): presented pin.
+        let metaA = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "iPhone",
+            memberPubkey: memberA.publicKey.twHex,
+            devicePubkey: deviceA.publicKey.twHex, phase: .enrolled,
+            enrolledAt: 1_700_000_000, tlsCertSha256: nil)
+        let metaB = EnrollmentMeta(
+            displayName: "Bee Name", deviceLabel: "iPhone",
+            memberPubkey: memberB.publicKey.twHex,
+            devicePubkey: deviceB.publicKey.twHex, phase: .enrolled,
+            enrolledAt: 1_700_000_000, tlsCertSha256: presentedPin)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: metaA,
+            memberSeed: memberA.seed, deviceSeed: deviceA.seed)
+        let recordB = FamilyRecord(
+            nodeURLString: "https://node-b.test/api", meta: metaB,
+            memberSeed: memberB.seed, deviceSeed: deviceB.seed)
+        _ = try families.addFamily(recordA)
+        _ = try families.addFamily(recordB, makeActive: false)
+
+        // Cold relaunch: fresh managers over store(for:).
+        let client = multiBoxClient()
+        for (record, expectedPin) in [(recordA, nil as String?), (recordB, presentedPin as String?)] {
+            let fresh = EnrollmentManager(
+                store: families.store(for: record.id), client: client,
+                now: { 1_700_000_000 })
+            let signed = try fresh.signedClient(configuration:
+                TinyWebClientConfiguration(baseURL: record.nodeURL, apiKey: "unit-test-key"))
+            XCTAssertEqual(signed.configuration.tlsCertSha256, expectedPin,
+                           "fresh manager pin for \(record.nodeURLString)")
+            XCTAssertEqual(signed.configuration.baseURL, record.nodeURL)
+        }
+
+        // Switch away and back through the AppModel harness.
+        let managerA = EnrollmentManager(
+            store: families.store(for: recordA.id), client: client,
+            now: { 1_700_000_000 })
+        let model = makeModel(familyStore: families, manager: managerA, client: client)
+        await model.bootstrap()
+        XCTAssertEqual(model.activeFamilyId, recordA.id)
+        XCTAssertNil(model.signedClient?.configuration.tlsCertSha256)
+
+        await model.switchFamily(id: recordB.id)
+        XCTAssertEqual(model.activeFamilyId, recordB.id)
+        XCTAssertEqual(model.signedClient?.configuration.tlsCertSha256, presentedPin)
+
+        await model.switchFamily(id: recordA.id)
+        XCTAssertEqual(model.activeFamilyId, recordA.id)
+        XCTAssertNil(model.signedClient?.configuration.tlsCertSha256)
+
+        // Records unchanged, pins never crossed.
+        XCTAssertNil(families.record(id: recordA.id)?.meta.tlsCertSha256)
+        XCTAssertEqual(families.record(id: recordB.id)?.meta.tlsCertSha256, presentedPin)
+    }
+
+    // MARK: Heal on refresh (Change 3, AppModel)
+
+    @MainActor
+    func testRefreshFamilyConfigHealsWrongPinAndRetriesOnce() async throws {
+        let wrongPin = String(repeating: "aa", count: 32)
+        let presentedPin = String(repeating: "bb", count: 32)
+        final class AttemptBox: @unchecked Sendable { var configAttempts = 0 }
+        let box = AttemptBox()
+        let baseClient = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node-a.test/api")!, apiKey: "unit-test-key"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                func reply(_ status: Int, _ body: Data) -> (Data, URLResponse) {
+                    (body, HTTPURLResponse(url: request.url!, statusCode: status,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"])!)
+                }
+                if path.hasSuffix("/household/config") {
+                    box.configAttempts += 1
+                    if box.configAttempts == 1 { throw URLError(.cancelled) }
+                    return reply(200, Data(#"{"enabled_apps":["chat"]}"#.utf8))
+                }
+                if path.hasSuffix("/users") {
+                    return reply(200, Data(#"{"users":[]}"#.utf8))
+                }
+                if path.hasSuffix("/messages/conversations") { return reply(200, Data()) }
+                if path.hasSuffix("/groups") { return reply(200, Data(#"{"groups":[]}"#.utf8)) }
+                if path.hasSuffix("/events") { return reply(200, Data(#"{"events":[]}"#.utf8)) }
+                return reply(404, Data(#"{"error":"unexpected"}"#.utf8))
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let meta = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "iPhone",
+            memberPubkey: member.publicKey.twHex,
+            devicePubkey: device.publicKey.twHex, phase: .enrolled,
+            enrolledAt: 1_700_000_000, tlsCertSha256: wrongPin)
+        let record = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed)
+        _ = try families.addFamily(record)
+
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: baseClient,
+            now: { 1_700_000_000 })
+        manager.presentedFingerprintProbeForTesting = { _ in presentedPin }
+        TlsPinRejectionLog.shared.record(
+            expected: wrongPin, actual: presentedPin,
+            baseURL: URL(string: "https://node-a.test/api")!)
+
+        let model = makeModel(familyStore: families, manager: manager, client: baseClient)
+        await model.bootstrap()
+
+        XCTAssertEqual(box.configAttempts, 2, "one original attempt + one retry")
+        XCTAssertEqual(model.familyConfig.enabledApps, ["chat"])
+        XCTAssertNil(model.configWarning)
+        XCTAssertEqual(families.record(id: record.id)?.meta.tlsCertSha256, presentedPin)
+        XCTAssertEqual(model.signedClient?.configuration.tlsCertSha256, presentedPin)
     }
 
     // MARK: Store add / switch / remove

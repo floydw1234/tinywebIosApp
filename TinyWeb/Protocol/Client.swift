@@ -921,11 +921,23 @@ public final class TinyWebClient {
     private func protobufBody(_ data: Data) -> Data { data }
 
     private func transportError(from error: Error) -> TinyWebClientError {
-        if configuration.tlsCertSha256 != nil,
-           TlsPinning.looksLikeCertificateFailure(error) {
-            return .transport(TlsPinning.mismatchPlainMessage)
+        // Trust wording only on proven certificate failure: a pin
+        // rejection recorded for this base URL within 60s, or a
+        // cert-specific URLError. Plain cancellations/stalls keep
+        // the generic message even when a pin is configured.
+        if configuration.tlsCertSha256 != nil {
+            let hasRecentRejection = TlsPinRejectionLog.shared.recentRejection(
+                for: configuration.baseURL, within: 60) != nil
+            if hasRecentRejection || TlsPinning.isCertSpecificError(error) {
+                return .transport(TlsPinning.mismatchPlainMessage)
+            }
         }
         return .transport(error.localizedDescription)
+    }
+
+    /// Test-facing wrapper for the transport-error mapping.
+    func mappedTransportError(from error: Error) -> TinyWebClientError {
+        transportError(from: error)
     }
 }
 

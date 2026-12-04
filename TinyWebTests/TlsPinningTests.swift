@@ -2,6 +2,16 @@ import XCTest
 @testable import TinyWeb
 
 final class TlsPinningTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        TlsPinRejectionLog.shared.reset()
+    }
+
+    override func tearDown() {
+        TlsPinRejectionLog.shared.reset()
+        super.tearDown()
+    }
     func testNormalizeFingerprintAcceptsLowerHexAndStripsColons() {
         let bare = String(repeating: "ab", count: 32)
         XCTAssertEqual(TlsPinning.normalizeFingerprint(bare), bare)
@@ -132,16 +142,103 @@ final class TlsPinningTests: XCTestCase {
         XCTAssertEqual(
             TlsPinning.pinAfterReply(existing: presented, reply: presented),
             presented)
-        // No pin yet: the reply may establish one.
-        XCTAssertTrue(TlsPinning.shouldAdoptReplyFingerprint(
+        // No pin yet: a reply never creates one.
+        XCTAssertFalse(TlsPinning.shouldAdoptReplyFingerprint(
             existing: nil, reply: published))
-        XCTAssertEqual(
-            TlsPinning.pinAfterReply(existing: nil, reply: published),
-            published)
+        XCTAssertNil(TlsPinning.pinAfterReply(existing: nil, reply: published))
         // No reply: the established pin stands.
         XCTAssertEqual(
             TlsPinning.pinAfterReply(existing: presented, reply: nil),
             presented)
+    }
+
+    func testPinAfterReplySemantics() {
+        let presented = String(repeating: "bb", count: 32)
+        let published = String(repeating: "aa", count: 32)
+        XCTAssertNil(TlsPinning.pinAfterReply(existing: nil, reply: published))
+        XCTAssertEqual(
+            TlsPinning.pinAfterReply(existing: presented, reply: published),
+            presented)
+        XCTAssertEqual(
+            TlsPinning.pinAfterReply(existing: presented, reply: presented),
+            presented)
+        XCTAssertNil(TlsPinning.pinAfterReply(existing: nil, reply: nil))
+    }
+
+    // MARK: transportError mapping (Change 4)
+
+    private func pinnedClient(
+        throwing error: Error, base: URL
+    ) -> TinyWebClient {
+        TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: base, apiKey: "k",
+                tlsCertSha256: String(repeating: "aa", count: 32)),
+            transport: { _ in throw error })
+    }
+
+    func testTransportErrorCancelledWithoutRejectionIsGeneric() async {
+        let base = URL(string: "https://node.test/api")!
+        let client = pinnedClient(throwing: URLError(.cancelled), base: base)
+        do {
+            _ = try await client.health()
+            XCTFail("expected throw")
+        } catch let error as TinyWebClientError {
+            XCTAssertNotEqual(error.message, TlsPinning.mismatchPlainMessage)
+            if case .transport(let message) = error {
+                XCTAssertNotEqual(message, TlsPinning.mismatchPlainMessage)
+            } else { XCTFail("expected transport, got \(error)") }
+        } catch { XCTFail("unexpected \(error)") }
+        // Direct mapping agrees.
+        XCTAssertNotEqual(
+            client.mappedTransportError(from: URLError(.cancelled)).message,
+            TlsPinning.mismatchPlainMessage)
+    }
+
+    func testTransportErrorCancelledWithRejectionIsTrustMessage() async {
+        let base = URL(string: "https://node.test/api")!
+        TlsPinRejectionLog.shared.record(
+            expected: String(repeating: "aa", count: 32),
+            actual: String(repeating: "bb", count: 32), baseURL: base)
+        let client = pinnedClient(throwing: URLError(.cancelled), base: base)
+        do {
+            _ = try await client.health()
+            XCTFail("expected throw")
+        } catch let error as TinyWebClientError {
+            XCTAssertEqual(error.message, TlsPinning.mismatchPlainMessage)
+        } catch { XCTFail("unexpected \(error)") }
+    }
+
+    func testTransportErrorServerCertificateUntrustedIsTrustMessage() async {
+        let base = URL(string: "https://node.test/api")!
+        let client = pinnedClient(
+            throwing: URLError(.serverCertificateUntrusted), base: base)
+        do {
+            _ = try await client.health()
+            XCTFail("expected throw")
+        } catch let error as TinyWebClientError {
+            XCTAssertEqual(error.message, TlsPinning.mismatchPlainMessage)
+        } catch { XCTFail("unexpected \(error)") }
+        XCTAssertEqual(
+            client.mappedTransportError(
+                from: URLError(.serverCertificateUntrusted)).message,
+            TlsPinning.mismatchPlainMessage)
+        XCTAssertEqual(
+            client.mappedTransportError(
+                from: URLError(.clientCertificateRejected)).message,
+            TlsPinning.mismatchPlainMessage)
+    }
+
+    func testRejectionLogLookupRespectsWindowAndBaseURL() {
+        let base = URL(string: "https://node.test/api")!
+        let other = URL(string: "https://other.test/api")!
+        let old = Date().addingTimeInterval(-120)
+        TlsPinRejectionLog.shared.record(
+            expected: String(repeating: "aa", count: 32), actual: nil,
+            baseURL: base, date: old)
+        XCTAssertNil(TlsPinRejectionLog.shared.recentRejection(for: base, within: 60))
+        XCTAssertNotNil(TlsPinRejectionLog.shared.recentRejection(for: base, within: 300))
+        XCTAssertNil(TlsPinRejectionLog.shared.recentRejection(for: other, within: 300))
     }
 
     func testFriendlyErrorSurfacesPinMismatchVerbatim() {
