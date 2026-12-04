@@ -287,6 +287,169 @@ final class EnrollmentApprovalTests: XCTestCase {
         }
     }
 
+    // MARK: Setup TLS pin: presented leaf, reply-hash guard
+
+    private static let nodeHash = String(repeating: "aa", count: 32)
+    private static let edgeHash = String(repeating: "bb", count: 32)
+
+    /// (a) Tunnel case: the node publishes H_node but the route
+    /// presents H_edge != H_node. The learn step must succeed
+    /// and store H_edge, never H_node.
+    func testEnsureBoxTlsFingerprintTunnelPinsPresentedLeaf() async throws {
+        let store = InMemoryEnrollmentStore()
+        let client = stubClient { request in
+            if (request.url?.path ?? "").hasSuffix("/node/info") {
+                return (200, Data(
+                    "{\"tls_cert_sha256\":\"\(Self.nodeHash)\"}".utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in Self.edgeHash }
+        _ = try manager.createIdentity(
+            displayName: "Alex", deviceLabel: "Kid iPhone")
+
+        await manager.ensureBoxTlsFingerprint()
+
+        let meta = try XCTUnwrap(try manager.meta())
+        XCTAssertEqual(meta.tlsCertSha256, Self.edgeHash)
+        XCTAssertEqual(
+            manager.client.configuration.tlsCertSha256, Self.edgeHash)
+    }
+
+    /// Direct route: presented == published, so the same pin is
+    /// learned either way.
+    func testEnsureBoxTlsFingerprintDirectPinsPresentedLeaf() async throws {
+        let store = InMemoryEnrollmentStore()
+        let client = stubClient { request in
+            if (request.url?.path ?? "").hasSuffix("/node/info") {
+                return (200, Data(
+                    "{\"tls_cert_sha256\":\"\(Self.nodeHash)\"}".utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in Self.nodeHash }
+        _ = try manager.createIdentity(
+            displayName: "Alex", deviceLabel: "Kid iPhone")
+
+        await manager.ensureBoxTlsFingerprint()
+
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.nodeHash)
+    }
+
+    /// (b) With a pin already stored, the learn step does not
+    /// replace it — neither with a differing published hash nor
+    /// with a differing presented fingerprint.
+    func testEnsureBoxTlsFingerprintKeepsEstablishedPin() async throws {
+        let store = InMemoryEnrollmentStore()
+        let client = stubClient { request in
+            if (request.url?.path ?? "").hasSuffix("/node/info") {
+                return (200, Data(
+                    "{\"tls_cert_sha256\":\"\(Self.nodeHash)\"}".utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in Self.nodeHash }
+        _ = try manager.createIdentity(
+            displayName: "Alex", deviceLabel: "Kid iPhone")
+        try manager.rememberTlsCertSha256(Self.edgeHash)
+
+        await manager.ensureBoxTlsFingerprint()
+
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.edgeHash)
+        XCTAssertEqual(
+            manager.client.configuration.tlsCertSha256, Self.edgeHash)
+    }
+
+    /// (b) `begin()`: a reply `tls_cert_sha256` differing from
+    /// the established presented pin must not replace it.
+    func testBeginReplyHashDoesNotOverwriteEstablishedPin() async throws {
+        let store = InMemoryEnrollmentStore()
+        let client = stubClient { request in
+            if (request.url?.path ?? "").hasSuffix("/enroll/begin") {
+                return (200, Data("""
+                    {"status":"pending","code":"code42","expires_at":1700000600,\
+                    "member_pubkey":"aa","device_pubkey":"bb",\
+                    "tls_cert_sha256":"\(Self.nodeHash)"}
+                    """.utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        _ = try manager.createIdentity(
+            displayName: "Alex", deviceLabel: "Kid iPhone")
+        try manager.rememberTlsCertSha256(Self.edgeHash)
+
+        _ = try await manager.begin()
+
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.edgeHash)
+        XCTAssertEqual(
+            manager.client.configuration.tlsCertSha256, Self.edgeHash)
+    }
+
+    /// `begin()` with no established pin still adopts the reply
+    /// hash (direct-route behavior unchanged).
+    func testBeginReplyHashAdoptedWhenNoPinEstablished() async throws {
+        let store = InMemoryEnrollmentStore()
+        let client = stubClient { request in
+            if (request.url?.path ?? "").hasSuffix("/enroll/begin") {
+                return (200, Data("""
+                    {"status":"pending","code":"code42","expires_at":1700000600,\
+                    "member_pubkey":"aa","device_pubkey":"bb",\
+                    "tls_cert_sha256":"\(Self.nodeHash)"}
+                    """.utf8))
+            }
+            if (request.url?.path ?? "").hasSuffix("/node/info") {
+                return (404, Data(#"{"error":"no info"}"#.utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        _ = try manager.createIdentity(
+            displayName: "Alex", deviceLabel: "Kid iPhone")
+
+        _ = try await manager.begin()
+
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.nodeHash)
+    }
+
+    /// (a)+(3) Founder setup behind a tunnel: the probe learns
+    /// H_edge, and the founder reply's H_node must not overwrite
+    /// it in the enrolled meta.
+    func testSetupFounderReplyHashDoesNotOverwritePresentedPin() async throws {
+        let store = InMemoryEnrollmentStore()
+        let client = stubClient { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/node/info") {
+                return (200, Data(
+                    "{\"tls_cert_sha256\":\"\(Self.nodeHash)\"}".utf8))
+            }
+            if path.hasSuffix("/setup/founder") {
+                return (200, Data("""
+                    {"member_pubkey":"aa","device_pubkey":"bb",\
+                    "tls_cert_sha256":"\(Self.nodeHash)"}
+                    """.utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in Self.edgeHash }
+
+        let outcome = try await manager.setupFounder(
+            displayName: "Founder Parent", deviceLabel: "Parent iPhone")
+
+        XCTAssertEqual(outcome.meta.tlsCertSha256, Self.edgeHash)
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.edgeHash)
+    }
+
     func testJoinApprovalSuperUserNotSelectableForNonFounder() {
         XCTAssertEqual(
             FamilyPermissions.joinApprovalOfferedRoles,

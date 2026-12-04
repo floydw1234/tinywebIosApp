@@ -73,6 +73,68 @@ public enum TlsPinning {
             : .rejectMismatch(expected: expected, actual: actual)
     }
 
+    // MARK: Presented-cert capture + setup pin decisions
+
+    public enum PresentedCaptureDecision: Equatable {
+        case notApplicable
+        case accept(fingerprint: String)
+        case reject
+    }
+
+    /// Pure capture decision used by the presented-cert probe
+    /// delegate and tests. Only a box-host challenge whose trust
+    /// passed system evaluation may be recorded; anything else
+    /// (not the box, system evaluation failed, no fingerprint)
+    /// records nothing.
+    public static func evaluatePresentedCapture(
+        requestHost: String,
+        baseURL: URL,
+        systemTrustPassed: Bool,
+        presentedFingerprint: String?
+    ) -> PresentedCaptureDecision {
+        guard isBoxHost(requestHost: requestHost, baseURL: baseURL) else {
+            return .notApplicable
+        }
+        guard systemTrustPassed,
+              let fingerprint = normalizeFingerprint(presentedFingerprint) else {
+            return .reject
+        }
+        return .accept(fingerprint: fingerprint)
+    }
+
+    /// The pin learned at setup: the leaf the route actually
+    /// PRESENTED, never the node's self-published hash when a
+    /// presented fingerprint was captured. The published hash is
+    /// only a cross-check and a fallback when nothing was
+    /// captured: presented == published is a direct route,
+    /// presented != published is a tunnel/proxied route — either
+    /// way the presented leaf is pinned and the difference alone
+    /// never fails setup.
+    public static func learnedSetupPin(presented: String?, published: String?) -> String? {
+        normalizeFingerprint(presented) ?? normalizeFingerprint(published)
+    }
+
+    /// True when a reply's `tls_cert_sha256` may be adopted:
+    /// only when no pin is established yet, or it equals the
+    /// established pin. A differing reply hash (e.g. the node's
+    /// own leaf behind a tunnel) never replaces a presented pin.
+    public static func shouldAdoptReplyFingerprint(
+        existing: String?, reply: String?
+    ) -> Bool {
+        guard let reply = normalizeFingerprint(reply) else { return false }
+        guard let existing = normalizeFingerprint(existing) else { return true }
+        return existing == reply
+    }
+
+    /// The pin after considering a reply hash: the reply value
+    /// when `shouldAdoptReplyFingerprint` allows it, otherwise
+    /// the established pin unchanged.
+    public static func pinAfterReply(existing: String?, reply: String?) -> String? {
+        shouldAdoptReplyFingerprint(existing: existing, reply: reply)
+            ? normalizeFingerprint(reply)
+            : normalizeFingerprint(existing)
+    }
+
     /// Maps URLSession failures that likely mean a pin rejection.
     public static func looksLikeCertificateFailure(_ error: Error) -> Bool {
         if let urlError = error as? URLError {
@@ -140,6 +202,101 @@ final class TlsPinningSessionDelegate: NSObject, URLSessionDelegate, @unchecked 
         case .rejectMismatch, .rejectUnparseable:
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
+    }
+}
+
+// MARK: - Presented-certificate capture probe
+
+/// URLSession delegate that captures the leaf fingerprint the
+/// box route actually presents. For the box host it records
+/// `leafCertificateFingerprintHex(serverTrust:)` and accepts the
+/// connection ONLY when the trust passes system evaluation
+/// (`SecTrustEvaluateWithError`); a self-signed or otherwise
+/// untrusted MITM certificate fails the probe and is never
+/// recorded. Non-box hosts keep default handling.
+public final class PresentedCertificateCapture: NSObject, URLSessionDelegate, @unchecked Sendable {
+    public let baseURL: URL
+    private let lock = NSLock()
+    private var capturedFingerprint: String?
+
+    public init(baseURL: URL) {
+        self.baseURL = baseURL
+    }
+
+    /// The presented leaf fingerprint, once a box-host challenge
+    /// has passed system evaluation; nil before that.
+    public var presentedFingerprint: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedFingerprint
+    }
+
+    private func record(_ fingerprint: String) {
+        lock.lock()
+        capturedFingerprint = fingerprint
+        lock.unlock()
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod
+            == NSURLAuthenticationMethodServerTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard TlsPinning.isBoxHost(
+            requestHost: challenge.protectionSpace.host, baseURL: baseURL) else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        var trustError: CFError?
+        let systemTrustPassed = SecTrustEvaluateWithError(trust, &trustError)
+        let decision = TlsPinning.evaluatePresentedCapture(
+            requestHost: challenge.protectionSpace.host,
+            baseURL: baseURL,
+            systemTrustPassed: systemTrustPassed,
+            presentedFingerprint: systemTrustPassed
+                ? TlsPinning.leafCertificateFingerprintHex(serverTrust: trust)
+                : nil
+        )
+        switch decision {
+        case .accept(let fingerprint):
+            record(fingerprint)
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        case .reject:
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        case .notApplicable:
+            // Unreachable for a box host; fail to default handling.
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+}
+
+/// Retains the capture delegate for the lifetime of a probing
+/// session: fetch the box base URL through `session`, then read
+/// `presentedFingerprint`.
+public final class PresentedCertificateProbe {
+    public let session: URLSession
+    private let capture: PresentedCertificateCapture
+
+    public init(baseURL: URL) {
+        let capture = PresentedCertificateCapture(baseURL: baseURL)
+        self.capture = capture
+        self.session = URLSession(
+            configuration: .default, delegate: capture, delegateQueue: nil)
+    }
+
+    public var presentedFingerprint: String? { capture.presentedFingerprint }
+
+    public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await session.data(for: request)
     }
 }
 

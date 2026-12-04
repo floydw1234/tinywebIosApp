@@ -71,6 +71,79 @@ final class TlsPinningTests: XCTestCase {
         )
     }
 
+    // MARK: Presented-cert capture + setup pin choice
+
+    func testPresentedCaptureAcceptsOnlySystemTrustedBoxLeaf() throws {
+        let base = URL(string: "https://home.tinyweb.win")!
+        let edge = String(repeating: "f5", count: 32)
+        XCTAssertEqual(
+            TlsPinning.evaluatePresentedCapture(
+                requestHost: "home.tinyweb.win", baseURL: base,
+                systemTrustPassed: true, presentedFingerprint: edge),
+            .accept(fingerprint: edge))
+        // A self-signed/random MITM cert fails system evaluation:
+        // the probe must reject it and record nothing.
+        XCTAssertEqual(
+            TlsPinning.evaluatePresentedCapture(
+                requestHost: "home.tinyweb.win", baseURL: base,
+                systemTrustPassed: false, presentedFingerprint: edge),
+            .reject)
+        XCTAssertEqual(
+            TlsPinning.evaluatePresentedCapture(
+                requestHost: "home.tinyweb.win", baseURL: base,
+                systemTrustPassed: true, presentedFingerprint: nil),
+            .reject)
+        XCTAssertEqual(
+            TlsPinning.evaluatePresentedCapture(
+                requestHost: "other.test", baseURL: base,
+                systemTrustPassed: true, presentedFingerprint: edge),
+            .notApplicable)
+    }
+
+    func testLearnedSetupPinPrefersPresentedOverPublished() {
+        let nodeHash = String(repeating: "aa", count: 32)
+        let edgeHash = String(repeating: "bb", count: 32)
+        // Tunnel route: presented != published -> pin presented.
+        XCTAssertEqual(
+            TlsPinning.learnedSetupPin(presented: edgeHash, published: nodeHash),
+            edgeHash)
+        // Direct route: presented == published -> same pin.
+        XCTAssertEqual(
+            TlsPinning.learnedSetupPin(presented: nodeHash, published: nodeHash),
+            nodeHash)
+        // Nothing captured: published is the fallback; none at all -> nil.
+        XCTAssertEqual(
+            TlsPinning.learnedSetupPin(presented: nil, published: nodeHash),
+            nodeHash)
+        XCTAssertNil(TlsPinning.learnedSetupPin(presented: nil, published: nil))
+        XCTAssertNil(TlsPinning.learnedSetupPin(presented: "bad", published: nil))
+    }
+
+    func testReplyHashNeverOverwritesEstablishedPin() {
+        let presented = String(repeating: "bb", count: 32)
+        let published = String(repeating: "aa", count: 32)
+        XCTAssertFalse(TlsPinning.shouldAdoptReplyFingerprint(
+            existing: presented, reply: published))
+        XCTAssertEqual(
+            TlsPinning.pinAfterReply(existing: presented, reply: published),
+            presented)
+        XCTAssertTrue(TlsPinning.shouldAdoptReplyFingerprint(
+            existing: presented, reply: presented))
+        XCTAssertEqual(
+            TlsPinning.pinAfterReply(existing: presented, reply: presented),
+            presented)
+        // No pin yet: the reply may establish one.
+        XCTAssertTrue(TlsPinning.shouldAdoptReplyFingerprint(
+            existing: nil, reply: published))
+        XCTAssertEqual(
+            TlsPinning.pinAfterReply(existing: nil, reply: published),
+            published)
+        // No reply: the established pin stands.
+        XCTAssertEqual(
+            TlsPinning.pinAfterReply(existing: presented, reply: nil),
+            presented)
+    }
+
     func testFriendlyErrorSurfacesPinMismatchVerbatim() {
         let message = FriendlyError.message(
             for: TinyWebClientError.transport(TlsPinning.mismatchPlainMessage))

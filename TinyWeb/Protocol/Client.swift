@@ -780,6 +780,11 @@ public final class TinyWebClient {
         )
     }
 
+    /// True when calls go through an injected transport (tests):
+    /// no real TLS handshake happens, so a presented-cert probe
+    /// cannot capture anything from this client.
+    var usesInjectedTransport: Bool { transportOverride != nil }
+
     public var baseURLString: String {
         var value = configuration.baseURL.absoluteString
         while value.hasSuffix("/") { value.removeLast() }

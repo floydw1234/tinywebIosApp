@@ -278,8 +278,58 @@ public final class EnrollmentManager {
         client = client.withConfiguration(config)
     }
 
-    /// Before the first pinned call, learn the fingerprint from
-    /// `GET /node/info` when it is not already in the meta.
+    /// Test seam for the presented-cert probe: when set, it
+    /// supplies the presented leaf fingerprint for a base URL
+    /// instead of a real TLS probe (stub transports perform no
+    /// handshake to capture from).
+    var presentedFingerprintProbeForTesting: (@Sendable (URL) async -> String?)?
+
+    /// The established pin: the stored meta pin when present,
+    /// else the pin the client already carries.
+    private func establishedTlsPin() -> String? {
+        do {
+            if let stored = TlsPinning.normalizeFingerprint(try storedTlsPin()) {
+                return stored
+            }
+        } catch {
+            // Fall through to the client's pin.
+        }
+        return TlsPinning.normalizeFingerprint(client.configuration.tlsCertSha256)
+    }
+
+    /// One `GET /node/info` through the capturing probe session:
+    /// the presented leaf fingerprint plus the node's published
+    /// hash from the same fetch. Nil when the probe fetch fails
+    /// (including a trust that fails system evaluation).
+    private func probeNodeInfo() async -> (presented: String?, published: String?)? {
+        let probe = PresentedCertificateProbe(baseURL: client.configuration.baseURL)
+        guard let url = URL(string: client.baseURLString + "/node/info") else {
+            return nil
+        }
+        var request = URLRequest(url: url)
+        if !client.configuration.apiKey.isEmpty {
+            request.setValue(client.configuration.apiKey, forHTTPHeaderField: "X-Api-Key")
+        }
+        guard let (data, response) = try? await probe.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        let info = try? JSONDecoder().decode(NodeInfo.self, from: data)
+        return (probe.presentedFingerprint, info?.tls_cert_sha256)
+    }
+
+    /// Before the first pinned call, learn the fingerprint when
+    /// it is not already in the meta. The pin learned here is
+    /// the leaf the route actually PRESENTS (captured by
+    /// `PresentedCertificateProbe` on first connection): behind
+    /// a tunnel that is the edge certificate, on a direct route
+    /// it is the node's own. The node's self-published
+    /// `tls_cert_sha256` from `GET /node/info` is a cross-check
+    /// only — equal means a direct route, different means a
+    /// tunnel route, and the difference never fails setup; the
+    /// presented leaf is pinned either way. It is only a
+    /// fallback pin when no presented fingerprint was captured.
     /// Best-effort: older boxes and test stubs may omit
     /// `/node/info`; enrollment replies can still supply the pin.
     public func ensureBoxTlsFingerprint() async {
@@ -296,13 +346,30 @@ public final class EnrollmentManager {
         if TlsPinning.normalizeFingerprint(client.configuration.tlsCertSha256) != nil {
             return
         }
-        guard let info = try? await client.nodeInfo() else { return }
-        if (try? rememberTlsCertSha256(info.tls_cert_sha256)) == true { return }
-        if let normalized = TlsPinning.normalizeFingerprint(info.tls_cert_sha256) {
-            var config = client.configuration
-            config.tlsCertSha256 = normalized
-            client = client.withConfiguration(config)
+        let presented: String?
+        let published: String?
+        if let probeForTesting = presentedFingerprintProbeForTesting {
+            presented = await probeForTesting(client.configuration.baseURL)
+            published = (try? await client.nodeInfo())?.tls_cert_sha256
+        } else if client.usesInjectedTransport {
+            // Stub transport: no handshake to capture from.
+            presented = nil
+            published = (try? await client.nodeInfo())?.tls_cert_sha256
+        } else if let probed = await probeNodeInfo() {
+            presented = probed.presented
+            published = probed.published
+        } else {
+            // Probe failed (e.g. untrusted cert): fall back to
+            // the plain fetch for the published hash, as before.
+            presented = nil
+            published = (try? await client.nodeInfo())?.tls_cert_sha256
         }
+        guard let learned = TlsPinning.learnedSetupPin(
+            presented: presented, published: published) else { return }
+        if (try? rememberTlsCertSha256(learned)) == true { return }
+        var config = client.configuration
+        config.tlsCertSha256 = learned
+        client = client.withConfiguration(config)
     }
 
     /// This manager's client re-pointed at another family box,
@@ -449,8 +516,11 @@ public final class EnrollmentManager {
         )
         try store.saveMemberSeed(member.seed)
         try store.saveDeviceSeed(device.seed)
-        let tlsPin = TlsPinning.normalizeFingerprint(founderResult.tls_cert_sha256)
-            ?? TlsPinning.normalizeFingerprint(client.configuration.tlsCertSha256)
+        // A reply hash never overwrites an established
+        // (presented) pin with a differing value: adopt it only
+        // when no pin exists yet or it equals the current pin.
+        let tlsPin = TlsPinning.pinAfterReply(
+            existing: establishedTlsPin(), reply: founderResult.tls_cert_sha256)
         let meta = EnrollmentMeta(
             displayName: displayName,
             deviceLabel: deviceLabel,
@@ -508,9 +578,13 @@ public final class EnrollmentManager {
         updated.expiresAt = result.expires_at
         updated.deviceCertHex = certHex
         updated.inviteId = normalizedInvite
-        if let fromReply = TlsPinning.normalizeFingerprint(result.tls_cert_sha256) {
-            updated.tlsCertSha256 = fromReply
-        }
+        // A reply hash never overwrites an established
+        // (presented) pin with a differing value: adopt it only
+        // when no pin exists yet or it equals the current pin.
+        updated.tlsCertSha256 = TlsPinning.pinAfterReply(
+            existing: TlsPinning.normalizeFingerprint(updated.tlsCertSha256)
+                ?? establishedTlsPin(),
+            reply: result.tls_cert_sha256)
         try store.saveMeta(updated)
         try refreshClientTlsPin()
         return result
