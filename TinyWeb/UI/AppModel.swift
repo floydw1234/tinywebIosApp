@@ -1159,6 +1159,13 @@ public final class AppModel: ObservableObject {
 
     public func bootstrap() async {
         _ = SodiumKit.initialize()
+        #if DEBUG
+        if let documentsDirectory = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask).first {
+            _ = SimSeedImporter.importIfPresent(
+                documentsDirectory: documentsDirectory, familyStore: familyStore)
+        }
+        #endif
         // VoIP registry early in the lifecycle: a wake can be
         // what launched the app, so this precedes enrollment.
         voIPPushManager.isAppActive =
