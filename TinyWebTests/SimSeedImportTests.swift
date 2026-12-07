@@ -23,9 +23,11 @@ final class SimSeedImportTests: XCTestCase {
     }
 
     private func fixtureData(
-        memberPubkey: String? = nil, devicePubkey: String? = nil
+        memberPubkey: String? = nil, devicePubkey: String? = nil,
+        tlsCertSha256: String? = nil
     ) throws -> Data {
         let derived = try derivedPubkeys()
+        let tlsField = tlsCertSha256.map { ",\n              \"tlsCertSha256\": \"\($0)\"" } ?? ""
         let json = """
             {
               "username": "sim-iphone-a",
@@ -33,7 +35,7 @@ final class SimSeedImportTests: XCTestCase {
               "deviceSeedHex": "\(deviceSeedHex)",
               "memberPubkey": "\(memberPubkey ?? derived.member)",
               "devicePubkey": "\(devicePubkey ?? derived.device)",
-              "nodeURLString": "https://100.122.205.122:8443"
+              "nodeURLString": "https://100.122.205.122:8443"\(tlsField)
             }
             """
         return Data(json.utf8)
@@ -58,6 +60,23 @@ final class SimSeedImportTests: XCTestCase {
         let decoded = try JSONDecoder().decode(FamilyPersistedState.self, from: data)
         XCTAssertEqual(decoded, state)
         XCTAssertEqual(decoded.families.first, record)
+    }
+
+    func testRecordFromFixtureWithTlsPinCarriesNormalizedPin() throws {
+        // Colon-separated uppercase fingerprint, as published by the node.
+        let rawPin = "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:"
+            + "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89"
+        let normalizedPin = "abcdef0123456789abcdef0123456789"
+            + "abcdef0123456789abcdef0123456789"
+        let record = try SimSeedImporter.record(
+            fromJSONData: try fixtureData(tlsCertSha256: rawPin))
+        XCTAssertEqual(record.meta.tlsCertSha256, normalizedPin)
+        XCTAssertEqual(
+            record.meta.tlsCertSha256, TlsPinning.normalizeFingerprint(rawPin))
+
+        // Fixtures without the field keep the pin unset.
+        let unpinned = try SimSeedImporter.record(fromJSONData: try fixtureData())
+        XCTAssertNil(unpinned.meta.tlsCertSha256)
     }
 
     func testMismatchedMemberPubkeyFixtureIsRefused() throws {

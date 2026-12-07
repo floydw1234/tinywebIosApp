@@ -12,6 +12,7 @@ public struct SimSeedImportFile: Codable, Equatable {
     public var memberPubkey: String
     public var devicePubkey: String
     public var nodeURLString: String
+    public var tlsCertSha256: String?
 
     public init(
         username: String,
@@ -19,7 +20,8 @@ public struct SimSeedImportFile: Codable, Equatable {
         deviceSeedHex: String,
         memberPubkey: String,
         devicePubkey: String,
-        nodeURLString: String
+        nodeURLString: String,
+        tlsCertSha256: String? = nil
     ) {
         self.username = username
         self.memberSeedHex = memberSeedHex
@@ -27,6 +29,7 @@ public struct SimSeedImportFile: Codable, Equatable {
         self.memberPubkey = memberPubkey
         self.devicePubkey = devicePubkey
         self.nodeURLString = nodeURLString
+        self.tlsCertSha256 = tlsCertSha256
     }
 }
 
@@ -88,7 +91,8 @@ public enum SimSeedImporter {
             deviceLabel: "simulator",
             memberPubkey: derivedMember,
             devicePubkey: derivedDevice,
-            phase: .enrolled
+            phase: .enrolled,
+            tlsCertSha256: TlsPinning.normalizeFingerprint(file.tlsCertSha256)
         )
         return FamilyRecord(
             nodeURLString: file.nodeURLString,
