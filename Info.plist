@@ -26,5 +26,7 @@
 	<string>$(TW_API_KEY)</string>
 	<key>TWNodeBase</key>
 	<string>$(TW_NODE_BASE)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>
