@@ -1,6 +1,7 @@
 import AVKit
 import Combine
 import SwiftUI
+import UIKit
 
 // MARK: - Watch Together (living-room TV)
 
@@ -24,15 +25,7 @@ struct TVLibraryPicker: View {
                     onPick(item)
                     dismiss()
                 } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.headline)
-                            Text(item.kind == "episode" ? "\(item.show_title) · S\(item.season) E\(item.episode)" : "Movie")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "play.circle")
-                    }
+                    TVLibraryRow(model: model, item: item)
                 }
                 .buttonStyle(.plain)
             }
@@ -40,6 +33,49 @@ struct TVLibraryPicker: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .task { if model.watchItems.isEmpty { await model.loadWatch() } }
         }
+    }
+}
+
+/// One picker row: poster (via the model's existing poster path),
+/// title, progress bar + remaining time, and a Watched mark, all
+/// from the model's loaded progress.
+private struct TVLibraryRow: View {
+    @ObservedObject var model: AppModel
+    var item: NodeWatchItem
+    @State private var posterData: Data?
+
+    var body: some View {
+        let progress = model.watchProgress(for: item)
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.secondary.opacity(0.15))
+                .frame(width: 44, height: 66)
+                .overlay {
+                    if let posterData, let image = UIImage(data: posterData) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: item.kind == "episode" ? "tv" : "film")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).font(.headline).lineLimit(2)
+                Text(item.kind == "episode" ? "\(item.show_title) · S\(item.season) E\(item.episode)" : "Movie")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let progress, progress.watched {
+                    Label("Watched", systemImage: "checkmark.circle.fill")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if let progress, progress.position_seconds > 0, item.runtime_seconds > 0 {
+                    ProgressView(value: Watch.progressFraction(item: item, progress: progress))
+                    Text("\(formatTVPosition(item.runtime_seconds - min(progress.position_seconds, item.runtime_seconds))) left")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Image(systemName: "play.circle")
+        }
+        .task(id: item.poster_blob_id) { posterData = await model.posterData(for: item) }
     }
 }
 
@@ -191,10 +227,155 @@ struct CouchChatStrip: View {
     }
 }
 
+// MARK: - Player surface (no system chrome)
+
+/// AVPlayer-backed surface with NO system playback controls:
+/// an AVPlayerViewController with showsPlaybackControls = false.
+/// Aspect-fit, black, edge-to-edge; the same AVPlayer instance
+/// drives it, so all existing sync logic is untouched.
+private struct TVPlayerSurface: UIViewControllerRepresentable {
+    var player: AVPlayer
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.showsPlaybackControls = false
+        controller.videoGravity = .resizeAspect
+        controller.view.backgroundColor = .black
+        controller.player = player
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.player !== player { controller.player = player }
+        controller.showsPlaybackControls = false
+    }
+}
+
+// MARK: - Gesture surface (video area only)
+
+enum TVGesturePhase { case began, changed, ended, cancelled }
+
+/// Transparent UIKit gesture layer over the video (SwiftUI sits
+/// above it, so chrome controls keep their own hits). Reports:
+/// single/double tap (with x fraction), horizontal scrub and
+/// vertical level pans (with normalized deltas), two-finger tap,
+/// and long-press. All interpretation stays in the view.
+private struct TVGestureSurface: UIViewRepresentable {
+    var onSingleTap: () -> Void
+    var onDoubleTap: (CGFloat) -> Void // x fraction 0...1
+    var onScrub: (TVGesturePhase, Double) -> Void // phase, target seconds
+    var onVerticalPan: (TVGesturePhase, Bool, CGFloat) -> Void // phase, isRightHalf, deltaFraction (+ = up)
+    var onTwoFingerTap: () -> Void
+    var onLongPress: () -> Void
+    /// Reads the scrub start position / runtime at pan start.
+    var scrubStartSeconds: () -> Double
+    var scrubRuntimeSeconds: () -> Double
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let coordinator = context.coordinator
+        coordinator.host = self
+
+        let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        let singleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.require(toFail: doubleTap)
+        let twoFinger = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTwoFingerTap(_:)))
+        twoFinger.numberOfTouchesRequired = 2
+        let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
+        let longPress = UILongPressGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.8
+        for recognizer in [singleTap, doubleTap, twoFinger, pan, longPress] as [UIGestureRecognizer] {
+            recognizer.delegate = coordinator
+            view.addGestureRecognizer(recognizer)
+        }
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.host = self
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var host: TVGestureSurface?
+        private var scrubStart: Double = 0
+        private var scrubRuntime: Double = 0
+        private var panIsHorizontal: Bool?
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        @objc func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended else { return }
+            host?.onSingleTap()
+        }
+
+        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, let view = recognizer.view, view.bounds.width > 0 else { return }
+            host?.onDoubleTap(recognizer.location(in: view).x / view.bounds.width)
+        }
+
+        @objc func handleTwoFingerTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended else { return }
+            host?.onTwoFingerTap()
+        }
+
+        @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began else { return }
+            host?.onLongPress()
+        }
+
+        @objc func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            guard let view = recognizer.view, view.bounds.width > 0, view.bounds.height > 0 else { return }
+            let translation = recognizer.translation(in: view)
+            switch recognizer.state {
+            case .began:
+                panIsHorizontal = nil
+                scrubStart = host?.scrubStartSeconds() ?? 0
+                scrubRuntime = host?.scrubRuntimeSeconds() ?? 0
+            case .changed:
+                // Lock the axis once the drag has a clear direction.
+                if panIsHorizontal == nil, max(abs(translation.x), abs(translation.y)) > 8 {
+                    panIsHorizontal = abs(translation.x) >= abs(translation.y)
+                    reportPan(recognizer, phase: .began, translation: translation)
+                } else if panIsHorizontal != nil {
+                    reportPan(recognizer, phase: .changed, translation: translation)
+                }
+            case .ended:
+                if panIsHorizontal != nil { reportPan(recognizer, phase: .ended, translation: translation) }
+                panIsHorizontal = nil
+            case .cancelled, .failed:
+                if panIsHorizontal != nil { reportPan(recognizer, phase: .cancelled, translation: translation) }
+                panIsHorizontal = nil
+            default:
+                break
+            }
+        }
+
+        private func reportPan(_ recognizer: UIPanGestureRecognizer, phase: TVGesturePhase, translation: CGPoint) {
+            guard let view = recognizer.view, let host else { return }
+            if panIsHorizontal == true {
+                let target = PlayerSeekMath.clampedSkip(
+                    current: scrubStart, delta: Double(translation.x / view.bounds.width) * max(scrubRuntime, 0),
+                    runtime: scrubRuntime)
+                host.onScrub(phase, target)
+            } else {
+                let isRightHalf = recognizer.location(in: view).x >= view.bounds.width / 2
+                host.onVerticalPan(phase, isRightHalf, -translation.y / view.bounds.height)
+            }
+        }
+    }
+}
+
 /// Synced TV player: mirrors the TV state, resyncs on version
 /// change or >2s drift, seats you on the couch, and (for the
 /// remote holder) publishes transport. Also saves personal
-/// progress like solo watching.
+/// progress like solo watching. Chrome is custom SwiftUI over a
+/// control-less AVPlayer surface (Jellyfin-style); all transport
+/// still goes through the existing AppModel TV funnels.
 struct TVPlayerView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -209,33 +390,44 @@ struct TVPlayerView: View {
     @State private var timeObserver: Any?
     @State private var statusObserver: AnyCancellable?
     @State private var endObserver: NSObjectProtocol?
+    // Jellyfin chrome state
+    @State private var chrome = PlayerChromeState()
+    @State private var isScrubbing = false
+    @State private var bufferedSeconds: Double = 0
+    @State private var skipFlash: SkipFlash?
+    @State private var levelIndicator: LevelIndicator?
+    @State private var levelStartValue: Double = 0
+    @State private var showUnlockedLabel = false
+    @State private var trackTick = 0
+
+    private struct SkipFlash: Equatable { var forward: Bool; var text: String }
+    private struct LevelIndicator: Equatable { var label: String; var value: Double }
 
     private var item: NodeWatchItem? { model.tvItem }
+    private var runtimeSeconds: Double { Double(max(item?.runtime_seconds ?? 3600, 1)) }
+    private var isStandingBy: Bool { model.tvIsStandingBy() }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VStack(spacing: 0) {
-                playerArea
-                controls
+            playerArea
+            gestureLayer
+            chromeOverlay
+            if chrome.isLocked { lockedOverlay }
+            if let skipFlash { skipFlashOverlay(skipFlash) }
+            if let levelIndicator { levelOverlay(levelIndicator) }
+            if showUnlockedLabel {
+                Text("Gestures unlocked")
+                    .font(.caption).bold().foregroundStyle(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .glassEffect(.regular, in: Capsule())
             }
-            VStack {
-                HStack {
-                    Spacer()
-                    Button {
-                        saveNow()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.white)
-                    }
-                }
-                Spacer()
-            }
-            .padding()
+            if chrome.isChatOpen { chatOverlay }
         }
         .task { await setUp() }
         .task { await pollLoop() }
         .task { await seatHeartbeatLoop() }
+        .task(id: autoHideKey) { await autoHideLoop() }
         .onChange(of: model.tvState?.updated_at) { _, _ in resync() }
         .onChange(of: model.tvState?.session_id) { _, _ in Task { await reloadIfItemChanged() } }
         .onChange(of: model.tvState?.item_id) { _, _ in Task { await reloadIfItemChanged() } }
@@ -251,25 +443,239 @@ struct TVPlayerView: View {
         }
     }
 
+    /// Restarts whenever an interaction or state change must
+    /// restart the 4s auto-hide clock.
+    private var autoHideKey: String {
+        "\(chrome.isChromeVisible)|\(chrome.isLocked)|\(chrome.isChatOpen)|\(isSeeking)|\(isScrubbing)|\(model.tvState?.status ?? "")|\(isStandingBy)|\(chrome.lastInteraction.timeIntervalSince1970)"
+    }
+
+    private func autoHideLoop() async {
+        while !Task.isCancelled {
+            let playing = model.tvState?.status == "playing" && !isStandingBy
+            if chrome.shouldAutoHide(isPlaying: playing, isSeeking: isSeeking || isScrubbing, now: Date()) {
+                withAnimation(.easeOut(duration: 0.3)) { chrome.isChromeVisible = false }
+                return
+            }
+            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+        }
+    }
+
+    private func noteInteraction() {
+        chrome.noteInteraction()
+    }
+
+    // MARK: Video + gestures
+
     @ViewBuilder
     private var playerArea: some View {
         if let player {
-            VideoPlayer(player: player)
-                .frame(maxHeight: .infinity)
+            TVPlayerSurface(player: player)
+                .ignoresSafeArea()
         } else if let errorText {
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.white)
                 Text(errorText).foregroundStyle(.white).multilineTextAlignment(.center)
             }
             .padding()
-            .frame(maxHeight: .infinity)
         } else {
-            ProgressView().tint(.white).frame(maxHeight: .infinity)
+            ProgressView().tint(.white)
         }
     }
 
+    private var gestureLayer: some View {
+        TVGestureSurface(
+            onSingleTap: {
+                guard !chrome.isLocked else { return }
+                withAnimation(.easeOut(duration: 0.2)) { chrome.toggleChrome() }
+            },
+            onDoubleTap: { xFraction in
+                guard !chrome.isLocked else { return }
+                noteInteraction()
+                if xFraction < 1.0 / 3.0 {
+                    skipBy(delta: -10, flashForward: false)
+                } else if xFraction > 2.0 / 3.0 {
+                    skipBy(delta: 30, flashForward: true)
+                }
+            },
+            onScrub: { phase, target in
+                guard !chrome.isLocked else { return }
+                handleScrub(phase: phase, target: target)
+            },
+            onVerticalPan: { phase, isRightHalf, delta in
+                guard !chrome.isLocked else { return }
+                handleVerticalPan(phase: phase, isRightHalf: isRightHalf, delta: delta)
+            },
+            onTwoFingerTap: {
+                guard !chrome.isLocked else { return }
+                noteInteraction()
+                guard model.iHoldTVRemote, let state = model.tvState else { return }
+                let playing = state.status != "playing"
+                Task { await model.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tvLivePosition()), 0))) }
+            },
+            onLongPress: {
+                guard chrome.isLocked else { return }
+                chrome.setLocked(false)
+                showUnlockedLabel = true
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    showUnlockedLabel = false
+                }
+            },
+            scrubStartSeconds: { seekValue },
+            scrubRuntimeSeconds: { runtimeSeconds }
+        )
+        .ignoresSafeArea()
+    }
+
+    private func handleScrub(phase: TVGesturePhase, target: Double) {
+        noteInteraction()
+        guard model.iHoldTVRemote else { return }
+        switch phase {
+        case .began:
+            isScrubbing = true
+            seekValue = target
+        case .changed:
+            seekValue = target
+        case .ended:
+            isScrubbing = false
+            seekValue = target
+            player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+            Task { await model.seekTV(to: UInt64(target)) }
+        case .cancelled:
+            isScrubbing = false
+        }
+    }
+
+    private func handleVerticalPan(phase: TVGesturePhase, isRightHalf: Bool, delta: CGFloat) {
+        // Per-device only: this device's volume (right half) or
+        // screen brightness (left half). Never published.
+        switch phase {
+        case .began:
+            levelStartValue = isRightHalf ? Double(player?.volume ?? 0) : Double(UIScreen.main.brightness)
+            levelIndicator = LevelIndicator(label: isRightHalf ? "Volume" : "Brightness", value: levelStartValue)
+        case .changed, .ended:
+            let value = min(max(levelStartValue + Double(delta), 0), 1)
+            if isRightHalf { player?.volume = Float(value) } else { UIScreen.main.brightness = CGFloat(value) }
+            levelIndicator = LevelIndicator(label: isRightHalf ? "Volume" : "Brightness", value: value)
+            if phase == .ended {
+                Task {
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                    levelIndicator = nil
+                }
+            }
+        case .cancelled:
+            levelIndicator = nil
+        }
+    }
+
+    private func skipBy(delta: Double, flashForward: Bool) {
+        guard model.iHoldTVRemote else {
+            // One-shot toast via the existing notice channel.
+            model.tvNotice = "Ask for the remote to control playback."
+            return
+        }
+        let current = player?.currentTime().seconds ?? seekValue
+        let target = PlayerSeekMath.clampedSkip(current: current.isFinite ? current : seekValue, delta: delta, runtime: runtimeSeconds)
+        player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        seekValue = target
+        skipFlash = SkipFlash(forward: flashForward, text: flashForward ? "+30s" : "−10s")
+        Task { await model.seekTV(to: UInt64(target)) }
+        Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            skipFlash = nil
+        }
+    }
+
+    // MARK: Chrome overlay
+
     @ViewBuilder
-    private var controls: some View {
+    private var chromeOverlay: some View {
+        if chrome.isChromeVisible, !chrome.isLocked {
+            VStack(spacing: 0) {
+                topBar
+                if let request = model.pendingRemoteRequest {
+                    pendingBanner(request)
+                        .padding(.horizontal, 14).padding(.top, 8)
+                }
+                Spacer()
+                bottomChrome
+            }
+            .transition(.opacity)
+            .simultaneousGesture(TapGesture().onEnded { noteInteraction() })
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                saveNow()
+                dismiss()
+            } label: {
+                Image(systemName: "xmark").font(.body).bold()
+                    .frame(width: 36, height: 36)
+                    .glassEffect(.regular, in: Circle())
+            }
+            .buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item?.title ?? "On TV").font(.subheadline).bold().foregroundStyle(.white).lineLimit(1)
+                if let item, item.kind == "episode" {
+                    Text("\(item.show_title) · S\(item.season) · E\(item.episode)")
+                        .font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                }
+                TimelineView(.periodic(from: Date(), by: 1)) { context in
+                    if let standby = model.tvStandingByText(now: context.date) {
+                        Text(standby).font(.caption).bold().foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                    } else {
+                        Text(model.tvState?.status == "playing" ? "Playing" : "Paused")
+                            .font(.caption).foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+            }
+            Spacer()
+            Button {
+                noteInteraction()
+                withAnimation { chrome.isChatOpen.toggle() }
+            } label: {
+                Image(systemName: "bubble.left.and.bubble.right").font(.body)
+                    .frame(width: 36, height: 36)
+                    .glassEffect(.regular, in: Circle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                chrome.setLocked(true)
+            } label: {
+                Image(systemName: "lock.open").font(.body)
+                    .frame(width: 36, height: 36)
+                    .glassEffect(.regular, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Lock gestures")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .background(LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom))
+    }
+
+    private func pendingBanner(_ request: NodeCouchChatLine) -> some View {
+        HStack(spacing: 8) {
+            Text("\(model.userName(forPubkeyHex: request.member_pubkey)) asked for the remote")
+                .font(.caption).foregroundStyle(.white)
+            Spacer()
+            Button("Pass") {
+                noteInteraction()
+                Task { await model.passTVRemote(toMemberHex: request.member_pubkey) }
+            }
+            .buttonStyle(.glassProminent)
+            .font(.caption)
+        }
+        .padding(10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder
+    private var bottomChrome: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let notice = model.tvNotice {
                 Text(notice).font(.caption).foregroundStyle(.orange)
@@ -278,103 +684,302 @@ struct TVPlayerView: View {
                         if model.tvNotice == notice { model.tvNotice = nil }
                     }
             }
-            if let request = model.pendingRemoteRequest {
-                HStack(spacing: 8) {
-                    Text("\(model.userName(forPubkeyHex: request.member_pubkey)) asked for the remote")
-                        .font(.caption).foregroundStyle(.white)
-                    Spacer()
-                    Button("Pass") {
-                        Task { await model.passTVRemote(toMemberHex: request.member_pubkey) }
-                    }
-                    .buttonStyle(.glassProminent)
-                    .font(.caption)
-                }
-                .padding(10)
-                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-            }
             if let state = model.tvState, model.tvIsOn {
-                HStack(spacing: 6) {
-                    Text(item?.title ?? "On TV").font(.subheadline).bold().foregroundStyle(.white).lineLimit(1)
-                    Spacer()
-                    TimelineView(.periodic(from: Date(), by: 1)) { context in
-                        HStack(spacing: 6) {
-                            if let standby = model.tvStandingByText(now: context.date) {
-                                Text(standby).font(.caption).bold().foregroundStyle(.white.opacity(0.7))
-                            } else {
-                                Text(state.status == "playing" ? "Playing" : "Paused").font(.caption).foregroundStyle(.white.opacity(0.7))
-                            }
-                            Text(formatTVPosition(model.tvDisplayPosition(now: context.date))).font(.caption).foregroundStyle(.white.opacity(0.7))
-                        }
-                    }
+                if isStandingBy {
+                    standbyRow
                 }
-                if model.iHoldTVRemote {
-                    HStack(spacing: 12) {
-                        Button {
-                            let playing = state.status != "playing"
-                            Task { await model.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tvLivePosition()), 0))) }
-                        } label: {
-                            Image(systemName: state.status == "playing" ? "pause.fill" : "play.fill").font(.title2)
-                        }
-                        Slider(value: $seekValue, in: 0...Double(max(item?.runtime_seconds ?? 3600, 1)), onEditingChanged: { editing in
-                            isSeeking = editing
-                            if !editing {
-                                player?.seek(to: CMTime(seconds: seekValue, preferredTimescale: 600))
-                                Task { await model.seekTV(to: UInt64(seekValue)) }
-                            }
-                        })
-                        Menu {
-                            Button("Change what's on") { showPicker = true }
-                            Button("Turn TV off", role: .destructive) {
-                                Task { await model.turnOffTV(); dismiss() }
-                            }
-                        } label: { Image(systemName: "ellipsis.circle").font(.title3) }
-                    }
-                    .foregroundStyle(.white)
-                } else {
-                    HStack(spacing: 10) {
-                        Button { Task { await model.askForTVRemote() } } label: {
-                            Label("Ask for the remote", systemImage: "hand.raised")
-                        }
-                        .buttonStyle(.glass)
-                        Menu {
-                            Button("Take the remote") { Task { await model.takeTVRemote() } }
-                        } label: { Image(systemName: "ellipsis.circle").font(.title3) }
-                        Spacer()
-                        Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
-                            .font(.caption).foregroundStyle(.white.opacity(0.7))
-                    }
-                    .foregroundStyle(.white)
-                }
-                couchList(state: state)
+                seekRow(state: state)
+                transportRow(state: state)
+                couchRow(state: state)
             }
-            CouchChatStrip(model: model)
         }
         .padding(14)
-        .background(Color.black.opacity(0.85))
+        .background(LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+    }
+
+    private var standbyRow: some View {
+        HStack(spacing: 10) {
+            Text(model.tvStandingByText() ?? "Standing by")
+                .font(.subheadline).bold().foregroundStyle(.white).lineLimit(2)
+            Spacer()
+            if model.iHoldTVRemote {
+                Button {
+                    noteInteraction()
+                    // Replay: local seek to 0 and publish playing at 0.
+                    // A playing state stamped at 0 is back under the
+                    // runtime, so standby (and its auto-off) clears.
+                    player?.seek(to: CMTime(seconds: 0, preferredTimescale: 600))
+                    seekValue = 0
+                    Task { await model.setTVPlaying(true, positionSeconds: 0) }
+                } label: {
+                    Label("Replay", systemImage: "arrow.counterclockwise")
+                }
+                .buttonStyle(.glassProminent)
+                .font(.caption)
+            }
+        }
+    }
+
+    private func seekRow(state: NodeTVState) -> some View {
+        let showTarget = isSeeking || isScrubbing
+        return VStack(spacing: 4) {
+            if showTarget {
+                HStack {
+                    Spacer()
+                    Text(formatTVPosition(UInt64(max(seekValue, 0))))
+                        .font(.caption).bold().foregroundStyle(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .glassEffect(.regular, in: Capsule())
+                    Spacer()
+                }
+            }
+            HStack(spacing: 10) {
+                Text(formatTVPosition(UInt64(max(seekValue, 0))))
+                    .font(.caption).foregroundStyle(.white).monospacedDigit()
+                    .frame(width: 52, alignment: .leading)
+                ZStack {
+                    // Buffered range behind the capsule slider.
+                    GeometryReader { geo in
+                        Capsule().fill(Color.white.opacity(0.18))
+                            .frame(height: 6)
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.4))
+                                    .frame(width: geo.size.width * CGFloat(min(max(bufferedSeconds / runtimeSeconds, 0), 1)), height: 6)
+                            }
+                            .frame(maxHeight: .infinity, alignment: .center)
+                    }
+                    .frame(height: 6)
+                    Slider(value: $seekValue, in: 0...runtimeSeconds, onEditingChanged: { editing in
+                        noteInteraction()
+                        isSeeking = editing
+                        if !editing {
+                            player?.seek(to: CMTime(seconds: seekValue, preferredTimescale: 600))
+                            Task { await model.seekTV(to: UInt64(seekValue)) }
+                        }
+                    })
+                    .tint(.white)
+                    .disabled(!model.iHoldTVRemote)
+                }
+                Text("-\(formatTVPosition(UInt64(max(runtimeSeconds - seekValue, 0))))")
+                    .font(.caption).foregroundStyle(.white).monospacedDigit()
+                    .frame(width: 52, alignment: .trailing)
+            }
+        }
     }
 
     @ViewBuilder
-    private func couchList(state: NodeTVState) -> some View {
+    private func transportRow(state: NodeTVState) -> some View {
+        if model.iHoldTVRemote {
+            HStack(spacing: 18) {
+                Button {
+                    noteInteraction()
+                    skipBy(delta: -10, flashForward: false)
+                } label: { Image(systemName: "gobackward.10").font(.title2) }
+                Button {
+                    noteInteraction()
+                    let playing = state.status != "playing"
+                    Task { await model.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tvLivePosition()), 0))) }
+                } label: {
+                    Image(systemName: state.status == "playing" ? "pause.fill" : "play.fill").font(.title)
+                        .frame(width: 52, height: 52)
+                        .glassEffect(.regular, in: Circle())
+                }
+                Button {
+                    noteInteraction()
+                    skipBy(delta: 30, flashForward: true)
+                } label: { Image(systemName: "goforward.30").font(.title2) }
+                Spacer()
+                trackMenus
+                Button {
+                    noteInteraction()
+                    showPicker = true
+                } label: { Image(systemName: "rectangle.stack").font(.title3) }
+                .accessibilityLabel("Change what's on")
+                Menu {
+                    Button("Change what's on") { showPicker = true }
+                    Button("Turn TV off", role: .destructive) {
+                        Task { await model.turnOffTV(); dismiss() }
+                    }
+                } label: { Image(systemName: "ellipsis.circle").font(.title3) }
+            }
+            .foregroundStyle(.white)
+        } else {
+            HStack(spacing: 10) {
+                Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
+                    .font(.caption).foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                Button {
+                    noteInteraction()
+                    Task { await model.askForTVRemote() }
+                } label: {
+                    Label("Ask for the remote", systemImage: "hand.raised")
+                }
+                .buttonStyle(.glass)
+                .font(.caption)
+                Menu {
+                    Button("Take the remote") { Task { await model.takeTVRemote() } }
+                } label: { Image(systemName: "ellipsis.circle").font(.title3) }
+            }
+            .foregroundStyle(.white)
+        }
+    }
+
+    /// Compact couch row inside the chrome: names, holder badged,
+    /// Pass remote per seated member for the holder.
+    @ViewBuilder
+    private func couchRow(state: NodeTVState) -> some View {
         if !model.couchSeats.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("On the couch").font(.caption).bold().foregroundStyle(.white.opacity(0.8))
-                ForEach(model.couchSeats) { seat in
-                    HStack {
-                        Text(model.userName(forPubkeyHex: seat.member_pubkey)).font(.caption).foregroundStyle(.white)
-                        if seat.member_pubkey == state.remote_member_pubkey {
-                            Text("· remote").font(.caption).foregroundStyle(.white.opacity(0.6))
-                        }
-                        Spacer()
-                        if model.iHoldTVRemote && seat.member_pubkey != model.myPubkeyHex {
-                            Button("Pass remote") {
-                                Task { await model.passTVRemote(toMemberHex: seat.member_pubkey) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(model.couchSeats) { seat in
+                        HStack(spacing: 5) {
+                            Text(model.userName(forPubkeyHex: seat.member_pubkey))
+                                .font(.caption).foregroundStyle(.white)
+                            if seat.member_pubkey == state.remote_member_pubkey {
+                                Image(systemName: "crown.fill")
+                                    .font(.caption2).foregroundStyle(.white.opacity(0.7))
+                                    .accessibilityLabel("holds the remote")
+                                Text("remote").font(.caption2).foregroundStyle(.white.opacity(0.6))
                             }
-                            .font(.caption)
+                            if model.iHoldTVRemote && seat.member_pubkey != model.myPubkeyHex {
+                                Button("Pass") {
+                                    noteInteraction()
+                                    Task { await model.passTVRemote(toMemberHex: seat.member_pubkey) }
+                                }
+                                .font(.caption2).bold()
+                            }
                         }
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .glassEffect(.regular, in: Capsule())
                     }
                 }
             }
         }
+    }
+
+    private var chatOverlay: some View {
+        VStack {
+            Spacer()
+            CouchChatStrip(model: model)
+                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+                .frame(maxHeight: 320)
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private var lockedOverlay: some View {
+        VStack {
+            HStack {
+                Spacer()
+                Image(systemName: "lock.fill")
+                    .font(.caption).foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .glassEffect(.regular, in: Circle())
+            }
+            Spacer()
+        }
+        .padding(14)
+        .allowsHitTesting(false)
+    }
+
+    private func skipFlashOverlay(_ flash: SkipFlash) -> some View {
+        HStack {
+            if flash.forward { Spacer() }
+            VStack(spacing: 4) {
+                Image(systemName: flash.forward ? "goforward.30" : "gobackward.10").font(.title)
+                Text(flash.text).font(.caption).bold()
+            }
+            .foregroundStyle(.white)
+            .frame(width: 84, height: 84)
+            .glassEffect(.regular, in: Circle())
+            if !flash.forward { Spacer() }
+        }
+        .padding(.horizontal, 36)
+        .allowsHitTesting(false)
+    }
+
+    private func levelOverlay(_ level: LevelIndicator) -> some View {
+        VStack {
+            HStack(spacing: 8) {
+                Text(level.label).font(.caption2).bold().foregroundStyle(.white)
+                GeometryReader { geo in
+                    Capsule().fill(Color.white.opacity(0.25))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(Color.white)
+                                .frame(width: geo.size.width * CGFloat(level.value))
+                        }
+                }
+                .frame(width: 110, height: 5)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .glassEffect(.regular, in: Capsule())
+            Spacer()
+        }
+        .padding(.top, 64)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: Track menus (per-viewer, local)
+
+    /// Current item's legible/audible groups; empty when the item
+    /// has none (button hidden). Selection is local only.
+    private var legibleGroup: AVMediaSelectionGroup? {
+        _ = trackTick
+        return player?.currentItem?.asset.mediaSelectionGroup(forMediaCharacteristic: .legible)
+    }
+
+    private var audibleGroup: AVMediaSelectionGroup? {
+        _ = trackTick
+        return player?.currentItem?.asset.mediaSelectionGroup(forMediaCharacteristic: .audible)
+    }
+
+    @ViewBuilder
+    private var trackMenus: some View {
+        if let group = legibleGroup, !group.options.isEmpty {
+            Menu {
+                ForEach(trackEntries(kind: .captions, group: group)) { entry in
+                    Button {
+                        noteInteraction()
+                        applyTrackSelection(entry: entry, group: group)
+                    } label: {
+                        if entry.isSelected { Label(entry.title, systemImage: "checkmark") } else { Text(entry.title) }
+                    }
+                }
+            } label: { Image(systemName: "captions.bubble").font(.title3) }
+            .accessibilityLabel("Captions")
+        }
+        if let group = audibleGroup, !group.options.isEmpty {
+            Menu {
+                ForEach(trackEntries(kind: .audio, group: group)) { entry in
+                    Button {
+                        noteInteraction()
+                        applyTrackSelection(entry: entry, group: group)
+                    } label: {
+                        if entry.isSelected { Label(entry.title, systemImage: "checkmark") } else { Text(entry.title) }
+                    }
+                }
+            } label: { Image(systemName: "speaker.wave.2").font(.title3) }
+            .accessibilityLabel("Audio")
+        }
+    }
+
+    private func trackEntries(kind: TrackMenuKind, group: AVMediaSelectionGroup) -> [TrackMenuEntry] {
+        let selected = player?.currentItem?.selectedMediaOption(in: group)
+        let selectedIndex = selected.flatMap { group.options.firstIndex(of: $0) }
+        return TrackMenuModel.entries(
+            kind: kind, optionNames: group.options.map(\.displayName), selectedIndex: selectedIndex)
+    }
+
+    private func applyTrackSelection(entry: TrackMenuEntry, group: AVMediaSelectionGroup) {
+        guard let playerItem = player?.currentItem else { return }
+        if let index = TrackMenuModel.selection(for: entry), group.options.indices.contains(index) {
+            playerItem.select(group.options[index], in: group)
+        } else {
+            playerItem.select(nil, in: group)
+        }
+        trackTick += 1
     }
 
     // MARK: Playback sync
@@ -408,13 +1013,22 @@ struct TVPlayerView: View {
             }
             statusObserver = playerItem.publisher(for: \.status)
                 .sink { status in
-                    if status == .readyToPlay { Task { @MainActor in seekToLiveAndMatch() } }
+                    if status == .readyToPlay {
+                        Task { @MainActor in
+                            trackTick += 1
+                            seekToLiveAndMatch()
+                        }
+                    }
                     else if status == .failed { Task { @MainActor in errorText = "Could not start playback." } }
                 }
             let interval = CMTime(seconds: 1, preferredTimescale: 600)
             timeObserver = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
                 Task { @MainActor in
-                    if !isSeeking { seekValue = time.seconds.isFinite ? time.seconds : 0 }
+                    if !isSeeking && !isScrubbing { seekValue = time.seconds.isFinite ? time.seconds : 0 }
+                    if let range = newPlayer.currentItem?.loadedTimeRanges.first?.timeRangeValue {
+                        let end = CMTimeGetSeconds(CMTimeAdd(range.start, range.duration))
+                        if end.isFinite { bufferedSeconds = end }
+                    }
                     if Date().timeIntervalSince(lastSavedAt) >= 15 { saveNow() }
                 }
             }
@@ -509,3 +1123,4 @@ struct TVPlayerView: View {
 
     private func tearDown() { tearDownPlayerOnly() }
 }
+
