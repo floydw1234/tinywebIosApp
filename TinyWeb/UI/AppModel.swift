@@ -3012,13 +3012,22 @@ public final class AppModel: ObservableObject {
         (try? SodiumKit.randomBytes(count: 16)) ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
     }
 
-    /// Turns the TV on with `item`, playing from 0, fresh
-    /// session, me as remote. Deliberate: only from a tap.
+    /// Where the TV should start `item` for the acting member:
+    /// their saved resume position when a valid one exists, via
+    /// the Watch data layer's exact helper (`Watch.resumePositionSeconds`
+    /// over the loaded progress rows — no second resume rule).
+    public func tvStartPositionSeconds(for item: NodeWatchItem) -> UInt64 {
+        Watch.resumePositionSeconds(progress: watchProgress(for: item))
+    }
+
+    /// Turns the TV on with `item`, playing from my saved resume
+    /// position for it (0 when none), fresh session, me as remote.
+    /// Deliberate: only from a tap.
     public func turnOnTV(item: NodeWatchItem) async {
         guard let me = try? enrollmentManager.identity() else { tvNotice = "Not enrolled."; return }
         couchChatLines = []; couchChatCursor = 0
         await publishTVState(
-            itemId: hexData(item.item_id), status: "playing", positionSeconds: 0,
+            itemId: hexData(item.item_id), status: "playing", positionSeconds: tvStartPositionSeconds(for: item),
             remoteMember: me.member.publicKey, remoteDevice: me.device.publicKey,
             sessionId: freshSessionId()
         )
@@ -3063,13 +3072,14 @@ public final class AppModel: ObservableObject {
         )
     }
 
-    /// Change what's on: new item, fresh session, playing, me
-    /// as remote (holder only; server enforces).
+    /// Change what's on: new item, fresh session, playing from my
+    /// saved resume position for it, me as remote (holder only;
+    /// server enforces).
     public func changeTVItem(item: NodeWatchItem) async {
         guard let me = try? enrollmentManager.identity() else { tvNotice = "Not enrolled."; return }
         couchChatLines = []; couchChatCursor = 0
         await publishTVState(
-            itemId: hexData(item.item_id), status: "playing", positionSeconds: 0,
+            itemId: hexData(item.item_id), status: "playing", positionSeconds: tvStartPositionSeconds(for: item),
             remoteMember: me.member.publicKey, remoteDevice: me.device.publicKey,
             sessionId: freshSessionId()
         )
