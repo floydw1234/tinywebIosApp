@@ -24,12 +24,14 @@ final class EnrollmentApprovalTests: XCTestCase {
     // MARK: Fixtures
 
     private func stubClient(
+        tlsCertSha256: String? = nil,
         handler: @escaping (URLRequest) -> (status: Int, body: Data)
     ) -> TinyWebClient {
         TinyWebClient(
             configuration: TinyWebClientConfiguration(
                 baseURL: URL(string: "https://node.test/api")!,
-                apiKey: "unit-test-key"
+                apiKey: "unit-test-key",
+                tlsCertSha256: tlsCertSha256
             ),
             transport: { request in
                 let reply = handler(request)
@@ -372,6 +374,114 @@ final class EnrollmentApprovalTests: XCTestCase {
             manager.client.configuration.tlsCertSha256, Self.edgeHash)
     }
 
+    /// Addendum 2 (1): a stored pin that was never applied to
+    /// the client (manager rebuilt from an unpinned template)
+    /// is applied by `ensureBoxTlsFingerprint()`.
+    func testEnsureBoxTlsFingerprintAppliesStoredPinToUnpinnedClient() async throws {
+        let store = InMemoryEnrollmentStore()
+        try store.saveMeta(EnrollmentMeta(
+            displayName: "Alex", deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            phase: .enrolled, tlsCertSha256: Self.edgeHash))
+        let client = stubClient { request in
+            if (request.url?.path ?? "").hasSuffix("/node/info") {
+                return (200, Data(
+                    "{\"tls_cert_sha256\":\"\(Self.nodeHash)\"}".utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in Self.nodeHash }
+        XCTAssertNil(manager.client.configuration.tlsCertSha256)
+
+        await manager.ensureBoxTlsFingerprint()
+
+        XCTAssertEqual(
+            manager.client.configuration.tlsCertSha256, Self.edgeHash)
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.edgeHash)
+    }
+
+    /// Addendum 2 (2): when the client already carries the
+    /// stored pin, `ensureBoxTlsFingerprint()` changes nothing.
+    func testEnsureBoxTlsFingerprintLeavesMatchingClientPinUnchanged() async throws {
+        let store = InMemoryEnrollmentStore()
+        try store.saveMeta(EnrollmentMeta(
+            displayName: "Alex", deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            phase: .enrolled, tlsCertSha256: Self.edgeHash))
+        let client = stubClient(tlsCertSha256: Self.edgeHash) { request in
+            if (request.url?.path ?? "").hasSuffix("/node/info") {
+                return (200, Data(
+                    "{\"tls_cert_sha256\":\"\(Self.nodeHash)\"}".utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in Self.nodeHash }
+        let configurationBefore = manager.client.configuration
+
+        await manager.ensureBoxTlsFingerprint()
+
+        XCTAssertEqual(manager.client.configuration, configurationBefore)
+        XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.edgeHash)
+    }
+
+    /// Addendum 2 (3): a Keychain load failure still fails
+    /// closed — no pin is learned and the client's existing
+    /// pin is not downgraded away.
+    func testEnsureBoxTlsFingerprintKeychainFailureFailsClosed() async throws {
+        let store = LoadMetaFailingEnrollmentStore()
+        let client = stubClient(tlsCertSha256: Self.edgeHash) { request in
+            if (request.url?.path ?? "").hasSuffix("/node/info") {
+                return (200, Data(
+                    "{\"tls_cert_sha256\":\"\(Self.nodeHash)\"}".utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let manager = EnrollmentManager(
+            store: store, client: client, now: { self.fixedNow })
+        manager.presentedFingerprintProbeForTesting = { _ in Self.nodeHash }
+        let configurationBefore = manager.client.configuration
+
+        await manager.ensureBoxTlsFingerprint()
+
+        XCTAssertEqual(manager.client.configuration, configurationBefore)
+        XCTAssertEqual(
+            manager.client.configuration.tlsCertSha256, Self.edgeHash)
+    }
+
+    /// Addendum 2, second spot: `managerForFamily` builds the
+    /// per-family client from the template, so the family's
+    /// own stored pin must be applied at construction.
+    func testManagerForFamilyAppliesTargetFamilyStoredPin() throws {
+        let targetStore = InMemoryEnrollmentStore()
+        try targetStore.saveMeta(EnrollmentMeta(
+            displayName: "Bee", deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            phase: .enrolled, tlsCertSha256: Self.edgeHash))
+        let templateClient = stubClient(tlsCertSha256: Self.nodeHash) { _ in
+            (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let template = EnrollmentManager(
+            store: InMemoryEnrollmentStore(), client: templateClient,
+            now: { self.fixedNow })
+
+        let familyManager = template.managerForFamily(
+            store: targetStore,
+            nodeURL: URL(string: "https://node-b.test/api")!)
+
+        XCTAssertEqual(
+            familyManager.client.configuration.baseURL,
+            URL(string: "https://node-b.test/api")!)
+        XCTAssertEqual(
+            familyManager.client.configuration.tlsCertSha256, Self.edgeHash)
+    }
+
     /// (b) `begin()`: a reply `tls_cert_sha256` differing from
     /// the established presented pin must not replace it.
     func testBeginReplyHashDoesNotOverwriteEstablishedPin() async throws {
@@ -559,4 +669,30 @@ final class EnrollmentApprovalTests: XCTestCase {
                 .contains(.superUser))
     }
 
+}
+
+/// An `EnrollmentStoring` whose every load fails, standing in
+/// for a Keychain error in the fail-closed tests.
+private final class LoadMetaFailingEnrollmentStore: EnrollmentStoring {
+    func saveMemberSeed(_ seed: Data) throws {
+        throw KeychainStoreError.osStatus(-1)
+    }
+    func loadMemberSeed() throws -> Data? {
+        throw KeychainStoreError.osStatus(-1)
+    }
+    func saveDeviceSeed(_ seed: Data) throws {
+        throw KeychainStoreError.osStatus(-1)
+    }
+    func loadDeviceSeed() throws -> Data? {
+        throw KeychainStoreError.osStatus(-1)
+    }
+    func saveMeta(_ meta: EnrollmentMeta) throws {
+        throw KeychainStoreError.osStatus(-1)
+    }
+    func loadMeta() throws -> EnrollmentMeta? {
+        throw KeychainStoreError.osStatus(-1)
+    }
+    func resetEnrollment() throws {
+        throw KeychainStoreError.osStatus(-1)
+    }
 }

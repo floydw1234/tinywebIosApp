@@ -378,7 +378,19 @@ public final class EnrollmentManager {
         } catch {
             return
         }
-        if existingPin != nil { return }
+        if let existingPin {
+            // A stored pin that was never pushed into this
+            // client (e.g. a manager rebuilt from an unpinned
+            // template via `managerForFamily`) must be applied,
+            // not just left in the meta. On a refresh failure
+            // keep the client's current pin (fail closed).
+            if TlsPinning.normalizeFingerprint(existingPin)
+                != TlsPinning.normalizeFingerprint(
+                    client.configuration.tlsCertSha256) {
+                _ = try? refreshClientTlsPin()
+            }
+            return
+        }
         if TlsPinning.normalizeFingerprint(client.configuration.tlsCertSha256) != nil {
             return
         }
@@ -430,6 +442,16 @@ public final class EnrollmentManager {
             store: store, client: client.withBaseURL(nodeURL), now: nowProvider
         )
         manager.presentedFingerprintProbeForTesting = presentedFingerprintProbeForTesting
+        // `withBaseURL` copies the TEMPLATE client's pin, not
+        // this family's: apply the family's own stored pin when
+        // it exists and differs. No stored pin (or a load
+        // failure) keeps the template's pin, never a downgrade.
+        if let storedPin = try? store.loadMeta()?.tlsCertSha256,
+           TlsPinning.normalizeFingerprint(storedPin)
+            != TlsPinning.normalizeFingerprint(
+                manager.client.configuration.tlsCertSha256) {
+            _ = try? manager.refreshClientTlsPin()
+        }
         return manager
     }
 
