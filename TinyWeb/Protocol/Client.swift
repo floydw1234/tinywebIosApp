@@ -618,6 +618,39 @@ public struct ShareRecipientSet: Codable, Equatable {
     public var metadata_parents: [String]
     /// Non-member parents at "full": their devices are in `devices`.
     public var full_parents: [String]
+    /// Hex reader pubkeys of household boxes that receive a share
+    /// addressed member=device=reader pubkey (server S5).
+    public var box_reader_pubkeys: [String]
+
+    public init(
+        group_id: String,
+        devices: [ShareRecipientDevice],
+        metadata_parents: [String],
+        full_parents: [String],
+        box_reader_pubkeys: [String] = []
+    ) {
+        self.group_id = group_id
+        self.devices = devices
+        self.metadata_parents = metadata_parents
+        self.full_parents = full_parents
+        self.box_reader_pubkeys = box_reader_pubkeys
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case group_id, devices, metadata_parents, full_parents, box_reader_pubkeys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        group_id = try c.decode(String.self, forKey: .group_id)
+        devices = try c.decode([ShareRecipientDevice].self, forKey: .devices)
+        metadata_parents = try c.decode([String].self, forKey: .metadata_parents)
+        full_parents = try c.decode([String].self, forKey: .full_parents)
+        // Older boxes omit `box_reader_pubkeys` entirely. Absence
+        // means no box readers -- but a present, wrong-typed value
+        // is corruption and must still fail the decode.
+        box_reader_pubkeys = try c.decodeIfPresent([String].self, forKey: .box_reader_pubkeys) ?? []
+    }
 }
 
 public struct FetchedEnvelope: Codable, Equatable {

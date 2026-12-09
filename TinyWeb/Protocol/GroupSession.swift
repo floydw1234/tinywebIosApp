@@ -273,6 +273,7 @@ public final class GroupSessionManager {
         groupIdHex: String,
         devices: [ShareRecipientDevice],
         metadataParents: [String] = [],
+        boxReaderPubkeys: [String] = [],
         now: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) throws -> (sessionId: String, envelopes: [Data], warnings: [String]) {
         let identity = try identity()
@@ -319,7 +320,25 @@ public final class GroupSessionManager {
                 warnings.append("share to device \(TinyWebHex.short(device.device_pubkey)) failed: \(error.localizedDescription)")
             }
         }
-        if !devices.isEmpty && warnings.count == devices.count {
+        for readerPubkey in boxReaderPubkeys {
+            do {
+                let reader = try TinyWebHex.decode(readerPubkey)
+                let envelope = try buildShareEnvelope(
+                    recipientMember: reader,
+                    recipientDevice: reader,
+                    groupId: groupId,
+                    sessionId: sessionId,
+                    rootKey: rootKey,
+                    createdAt: now,
+                    identity: identity
+                )
+                envelopes.append(envelope.encoded())
+            } catch {
+                warnings.append("share to box reader \(TinyWebHex.short(readerPubkey)) failed: \(error.localizedDescription)")
+            }
+        }
+        let attempted = devices.count + boxReaderPubkeys.count
+        if attempted > 0 && warnings.count == attempted {
             throw GroupSessionError.malformed("Could not hand out the group key to any device: \(warnings.joined(separator: "; "))")
         }
         return (sessionIdHex, envelopes, warnings)
@@ -700,7 +719,8 @@ public final class GroupSessionManager {
         let started = try startSession(
             groupIdHex: groupIdHex,
             devices: recipients.devices,
-            metadataParents: recipients.metadata_parents
+            metadataParents: recipients.metadata_parents,
+            boxReaderPubkeys: recipients.box_reader_pubkeys
         )
         var warnings = started.warnings
         for envelopeBytes in started.envelopes {
@@ -710,8 +730,9 @@ public final class GroupSessionManager {
                 warnings.append("share submit failed: \(error.localizedDescription)")
             }
         }
-        // As on the page: if every device's share failed, fail loudly.
-        if !recipients.devices.isEmpty && warnings.count == recipients.devices.count {
+        // As on the page: if every attempted share failed, fail loudly.
+        let attempted = recipients.devices.count + recipients.box_reader_pubkeys.count
+        if attempted > 0 && warnings.count == attempted {
             throw GroupSessionError.malformed("Could not hand out the group key to any device: \(warnings.joined(separator: "; "))")
         }
         return (started.sessionId, warnings)
