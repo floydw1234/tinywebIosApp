@@ -2266,6 +2266,68 @@ public extension TinyWebClient {
         ))
     }
 
+    // Remote invites (link + 3 words; server branch, not yet live)
+
+    /// GET /family/remote-add (signed, founder only).
+    func getRemoteAdd() async throws -> RemoteAddState {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/family/remote-add", signed: true
+        ))
+    }
+
+    /// PUT /family/remote-add (signed, founder only) `{enabled}`.
+    func setRemoteAdd(enabled: Bool) async throws {
+        _ = try await perform(makeRequest(
+            method: "PUT", nodePath: "/family/remote-add",
+            body: jsonBody(["enabled": enabled]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST /enroll/remote-invite (signed).
+    func issueRemoteInvite(_ body: RemoteInviteIssueBody) async throws {
+        let data = try JSONEncoder().encode(body)
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/enroll/remote-invite",
+            body: data, contentType: "application/json", signed: true
+        ))
+    }
+
+    /// GET /enroll/remote-invite (signed): the outstanding invite.
+    func getRemoteInviteStatus() async throws -> RemoteInviteStatus {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/enroll/remote-invite", signed: true
+        ))
+    }
+
+    /// POST /enroll/remote-invite/cancel (signed) `{invite_id}`.
+    func cancelRemoteInvite(inviteId: String) async throws {
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/enroll/remote-invite/cancel",
+            body: jsonBody(["invite_id": inviteId]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST /enroll/remote-redeem (UNauthenticated).
+    func remoteRedeem(
+        inviteId: String, wordKeyHex: String, memberPubkey: String,
+        devicePubkey: String, displayName: String, deviceCertHex: String
+    ) async throws -> RemoteRedeemResult {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/enroll/remote-redeem",
+            body: jsonBody([
+                "invite_id": inviteId,
+                "word_key": wordKeyHex,
+                "member_pubkey": memberPubkey,
+                "device_pubkey": devicePubkey,
+                "display_name": displayName,
+                "device_cert": deviceCertHex,
+            ]),
+            contentType: "application/json", signed: false
+        ))
+    }
+
     // Sync
 
     /// GET /sync/status (signed).

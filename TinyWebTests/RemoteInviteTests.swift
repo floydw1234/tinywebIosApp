@@ -1,0 +1,179 @@
+import CryptoKit
+import XCTest
+@testable import TinyWeb
+
+final class RemoteInviteTests: XCTestCase {
+    override func setUp() { super.setUp(); SodiumKit.initialize() }
+
+    // Independent vectors computed with python3 hashlib (see REPORT).
+    func testWordKeyAndVerifierVectors() throws {
+        let invite = try TinyWebHex.decode("000102030405060708090a0b0c0d0e0f")
+        let key = RemoteInviteCrypto.wordKey(
+            inviteId: invite, normalizedWords: "apple banana cherry")
+        XCTAssertEqual(key.twHex,
+            "5b66c78d72f400ddd4e95f1deef86a1d12f189a911bda044a1b5e93ca034b732")
+        XCTAssertEqual(RemoteInviteCrypto.verifierHash(wordKey: key).twHex,
+            "11b8ce271c5cb9b26a5252c10a546289a750cf09667eeb9ed17522f635ba1cc1")
+        // Words path must agree with raw path after normalization.
+        let viaWords = try RemoteInviteCrypto.wordKey(
+            inviteIdHex: "000102030405060708090a0b0c0d0e0f",
+            words: [" Apple ", "BANANA", "cherry"])
+        XCTAssertEqual(viaWords, key)
+    }
+
+    func testFounderDigestVector() throws {
+        let invite = try TinyWebHex.decode("000102030405060708090a0b0c0d0e0f")
+        let verifier = try TinyWebHex.decode(
+            "11b8ce271c5cb9b26a5252c10a546289a750cf09667eeb9ed17522f635ba1cc1")
+        let digest = try RemoteInviteCrypto.founderDigest(
+            inviteId: invite, role: .user,
+            sponsorPubkey: Data(repeating: 0xAA, count: 32),
+            kind: .resident, householdId: "household-test",
+            expiresAt: 1_700_086_400, verifierHash: verifier)
+        XCTAssertEqual(digest.twHex,
+            "f98373546827d48cf0f00d31dec5c83f8eb0b0285103cb89b60e87f5bbf8ded7")
+        // Role/kind bytes are bound into the digest.
+        let other = try RemoteInviteCrypto.founderDigest(
+            inviteId: invite, role: .fledgling,
+            sponsorPubkey: Data(repeating: 0xAA, count: 32),
+            kind: .helper, householdId: "household-test",
+            expiresAt: 1_700_086_400, verifierHash: verifier)
+        XCTAssertNotEqual(other, digest)
+    }
+
+    func testNormalization() {
+        XCTAssertEqual(RemoteInviteWords.normalize("  Apple   BANANA \n cherry "),
+                       "apple banana cherry")
+        XCTAssertEqual(RemoteInviteWords.normalize(words: [" One", "TWO ", " three "]),
+                       "one two three")
+        XCTAssertEqual(RemoteInviteWords.normalize(""), "")
+    }
+
+    func testWordListResource() {
+        let list = RemoteInviteWords.wordList
+        XCTAssertEqual(list.count, 2048, "embedded list must have exactly 2048 words")
+        XCTAssertEqual(Set(list).count, 2048)
+        for word in list {
+            XCTAssertTrue(word.range(of: #"^[a-z]{3,8}$"#, options: .regularExpression) != nil,
+                          "bad word: \(word)")
+        }
+        let picked = RemoteInviteWords.pick(from: list, indices: [0, 1, 2])
+        XCTAssertEqual(picked.count, 3)
+    }
+
+    func testSealUnsealRoundTripIVPrepended() throws {
+        let invite = try TinyWebHex.decode("000102030405060708090a0b0c0d0e0f")
+        let key = RemoteInviteCrypto.wordKey(inviteId: invite, normalizedWords: "apple banana cherry")
+        let payload = RemoteSealedPayload(
+            invite_id: invite.twHex, household_id: "household-test",
+            role: "user", membership_kind: "resident",
+            sponsor: String(repeating: "a", count: 64),
+            issuer: String(repeating: "b", count: 64),
+            expires_at: 1_700_086_400, signature: String(repeating: "c", count: 128))
+        let iv = Data(repeating: 0x07, count: 12)
+        let sealed = try RemoteInviteCrypto.seal(payload: payload, wordKey: key, iv: iv)
+        XCTAssertFalse(sealed.contains("="))
+        XCTAssertFalse(sealed.contains("+")); XCTAssertFalse(sealed.contains("/"))
+        let wire = try XCTUnwrap(RemoteInviteCrypto.base64URLDecode(sealed))
+        XCTAssertEqual(Data(wire.prefix(12)), iv, "wire must start with the 12-byte IV")
+        XCTAssertGreaterThan(wire.count, 12 + 16)
+        let opened = try RemoteInviteCrypto.unseal(sealedPayload: sealed, wordKey: key)
+        XCTAssertEqual(opened, payload)
+        let wrong = RemoteInviteCrypto.wordKey(inviteId: invite, normalizedWords: "wrong words here")
+        XCTAssertThrowsError(try RemoteInviteCrypto.unseal(sealedPayload: sealed, wordKey: wrong)) {
+            XCTAssertEqual($0 as? RemoteInviteError, .unsealFailed)
+        }
+    }
+
+    func testLinkBuildParse() throws {
+        let link = RemoteInviteLinkCodec.buildLink(
+            nodeBase: "https://box.example/api/",
+            inviteId: "000102030405060708090a0b0c0d0e0f",
+            sealedPayload: "abc_DEF-123")
+        XCTAssertEqual(link,
+            "https://box.example/api#/remote/000102030405060708090a0b0c0d0e0f/abc_DEF-123")
+        let parsed = try RemoteInviteLinkCodec.parse(link)
+        XCTAssertEqual(parsed.nodeBase, "https://box.example/api")
+        XCTAssertEqual(parsed.inviteId, "000102030405060708090a0b0c0d0e0f")
+        XCTAssertEqual(parsed.sealedPayload, "abc_DEF-123")
+        // Pasted link with surrounding whitespace parses the same.
+        XCTAssertEqual(try RemoteInviteLinkCodec.parse("  \(link)  "), parsed)
+        XCTAssertThrowsError(try RemoteInviteLinkCodec.parse("https://example.com/hello"))
+        XCTAssertThrowsError(try RemoteInviteLinkCodec.parse(""))
+        XCTAssertThrowsError(try RemoteInviteLinkCodec.parse(
+            "https://box.example/api#/remote/nothex/abc"))
+    }
+
+    // MARK: Client wire (mock transport, same style as other tests)
+
+    private func stubClient(
+        handler: @escaping (URLRequest) -> (status: Int, body: Data)
+    ) -> TinyWebClient {
+        TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node.test/api")!, apiKey: "unit-test-key"),
+            transport: { request in
+                let reply = handler(request)
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+    }
+
+    func testRemoteAddAndStatusRequests() async throws {
+        var seen: [(String, String, Data?)] = []
+        let client = stubClient { request in
+            seen.append((request.httpMethod ?? "", request.url?.path ?? "", request.httpBody))
+            if request.url?.path.hasSuffix("/family/remote-add") == true {
+                return (200, Data(#"{"enabled":true}"#.utf8))
+            }
+            return (200, Data(#"{"invite_id":"000102030405060708090a0b0c0d0e0f","role":"user","membership_kind":"resident","expires_at":1700086400,"failed_attempts":2,"failed_attempts_max":5}"#.utf8))
+        }
+        // Signed endpoints need an identity.
+        let identity = TinyWebIdentity(
+            member: try SodiumKit.generateSignKeyPair(),
+            device: try SodiumKit.generateSignKeyPair())
+        let signed = client.withIdentity(identity)
+        let state = try await signed.getRemoteAdd()
+        XCTAssertTrue(state.enabled)
+        let status = try await signed.getRemoteInviteStatus()
+        XCTAssertEqual(status.failed_attempts, 2)
+        XCTAssertEqual(status.failed_attempts_max, 5)
+        XCTAssertEqual(status.invite_id, "000102030405060708090a0b0c0d0e0f")
+        XCTAssertTrue(seen.allSatisfy { $0.0 == "GET" })
+    }
+
+    func testRedeemRequestIsUnsigned() async throws {
+        var captured: URLRequest?
+        let client = stubClient { request in
+            captured = request
+            return (200, Data(#"{"status":"ok","role":"user","membership_kind":"resident","household_id":"h1"}"#.utf8))
+        }
+        let result = try await client.remoteRedeem(
+            inviteId: "000102030405060708090a0b0c0d0e0f", wordKeyHex: "ab",
+            memberPubkey: "cd", devicePubkey: "ef",
+            displayName: "Alex", deviceCertHex: "1234")
+        XCTAssertEqual(result.household_id, "h1")
+        XCTAssertEqual(result.role, "user")
+        let body = try XCTUnwrap(captured?.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(json["invite_id"] as? String, "000102030405060708090a0b0c0d0e0f")
+        XCTAssertEqual(json["display_name"] as? String, "Alex")
+        XCTAssertNotNil(json["device_cert"])
+        XCTAssertNil(captured?.value(forHTTPHeaderField: "X-Signature"),
+                     "redeem must be unauthenticated")
+    }
+
+    func testIssueBodyEncodingOmitsSponsorForNonFledgling() throws {
+        let body = RemoteInviteIssueBody(
+            invite_id: "00", role: "user", membership_kind: "resident",
+            expires_at: 1, signature: "aa", household_id: "h",
+            verifier_hash: "bb", sealed_payload: "cc")
+        let data = try JSONEncoder().encode(body)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(json["fledgling_sponsor_member_pubkey"])
+        XCTAssertEqual(json["sealed_payload"] as? String, "cc")
+    }
+}

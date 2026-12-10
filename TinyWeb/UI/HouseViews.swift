@@ -825,6 +825,9 @@ struct FrontDoorView: View {
                     ErrorBanner(model: model)
                     familiesCard
                     joinOrSetUpCard
+                    if model.isFamilyFounder {
+                        RemoteInviteFounderCard(model: model)
+                    }
                     ApproveJoinCard(model: model)
                     if model.isPending {
                         PendingCard(model: model)
