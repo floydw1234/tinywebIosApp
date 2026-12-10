@@ -279,13 +279,16 @@ private struct TVGestureSurface: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.host = self
 
+        let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
         let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
+        doubleTap.require(toFail: pan)
         let singleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
         singleTap.require(toFail: doubleTap)
+        singleTap.require(toFail: pan)
         let twoFinger = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTwoFingerTap(_:)))
         twoFinger.numberOfTouchesRequired = 2
-        let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
+        twoFinger.require(toFail: pan)
         let longPress = UILongPressGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleLongPress(_:)))
         longPress.minimumPressDuration = 0.8
         for recognizer in [singleTap, doubleTap, twoFinger, pan, longPress] as [UIGestureRecognizer] {

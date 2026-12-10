@@ -23,9 +23,13 @@ struct PlayerChromeState: Equatable {
         if !isLocked { isChromeVisible = true }
     }
 
-    mutating func toggleChrome() {
+    mutating func toggleChrome(now: Date = Date()) {
         guard !isLocked else { return }
         isChromeVisible.toggle()
+        // A tap that shows the chrome is an interaction: restart
+        // the auto-hide clock, or the (already stale) clock would
+        // re-hide the chrome on the auto-hide loop's next tick.
+        if isChromeVisible { lastInteraction = now }
     }
 
     mutating func setLocked(_ locked: Bool, now: Date = Date()) {

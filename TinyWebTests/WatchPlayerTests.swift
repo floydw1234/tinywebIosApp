@@ -77,6 +77,25 @@ final class WatchPlayerTests: XCTestCase {
         XCTAssertFalse(chrome.shouldAutoHide(isPlaying: true, isSeeking: false, now: t0.addingTimeInterval(500)))
     }
 
+    func testTapToggleShowsChromeAndRestartsAutoHideClock() {
+        let t0 = Date(timeIntervalSince1970: 3_000)
+        var chrome = PlayerChromeState(now: t0)
+        // Chrome auto-hides after 4s of playback; the clock is now stale.
+        chrome.isChromeVisible = false
+        let tapAt = t0.addingTimeInterval(100)
+        XCTAssertFalse(chrome.shouldAutoHide(isPlaying: true, isSeeking: false, now: tapAt)) // already hidden
+        chrome.toggleChrome(now: tapAt) // single tap on the video
+        XCTAssertTrue(chrome.isChromeVisible)
+        // The tap must restart the clock, or the auto-hide loop
+        // re-hides the chrome immediately (William's Dec 9 verdict).
+        XCTAssertEqual(chrome.lastInteraction, tapAt)
+        XCTAssertFalse(chrome.shouldAutoHide(isPlaying: true, isSeeking: false, now: tapAt.addingTimeInterval(3.9)))
+        XCTAssertTrue(chrome.shouldAutoHide(isPlaying: true, isSeeking: false, now: tapAt.addingTimeInterval(4)))
+        // Tap again hides; while locked a tap is a no-op (see lock test).
+        chrome.toggleChrome(now: tapAt.addingTimeInterval(1))
+        XCTAssertFalse(chrome.isChromeVisible)
+    }
+
     func testLockHidesChromeAndBlocksToggleUntilUnlock() {
         let t0 = Date(timeIntervalSince1970: 2_000)
         var chrome = PlayerChromeState(now: t0)
