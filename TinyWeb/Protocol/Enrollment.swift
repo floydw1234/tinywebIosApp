@@ -1022,6 +1022,17 @@ public final class EnrollmentManager {
         return client.withConfiguration(config).withIdentity(try identity())
     }
 
+    /// Marks a keys-phase identity as enrolled after a successful
+    /// remote redeem (the box has already enrolled this member).
+    public func markEnrolledAfterRemoteRedeem() throws {
+        guard var meta = try store.loadMeta() else { throw EnrollmentError.noIdentity }
+        meta.phase = .enrolled
+        meta.code = nil
+        meta.expiresAt = nil
+        meta.enrolledAt = nowProvider()
+        try store.saveMeta(meta)
+    }
+
     /// Forgets the enrollment identity (`resetEnrollment`):
     /// member + device seeds and the meta only. The node-side
     /// enrollment is deliberately NOT changed.

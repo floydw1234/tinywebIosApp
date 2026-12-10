@@ -223,6 +223,21 @@ public final class AppModel: ObservableObject {
     /// writes are serialized so quick flips cannot race.
     @Published public private(set) var isChangingFamilyMonitoring: Bool = false
 
+    // Remote invites (link + 3 words)
+    @Published public private(set) var remoteAddEnabled: Bool?
+    @Published public private(set) var remoteInviteStatus: RemoteInviteStatus?
+    /// The 3 words for a just-created invite. Cleared when the
+    /// founder leaves the create screen or hides them; never stored.
+    @Published public var remoteInviteWords: [String]?
+    @Published public private(set) var remoteInviteLink: String?
+    @Published public private(set) var remoteInviteError: String?
+    @Published public private(set) var isRemoteInviteBusy: Bool = false
+    /// Joiner side: the parsed link waiting for words.
+    @Published public var remoteJoinLink: RemoteInviteLink?
+    @Published public var remoteJoinError: String?
+    @Published public private(set) var remoteJoinPreview: RemoteSealedPayload?
+    @Published public private(set) var remoteJoinPreviewFailed: Bool = false
+
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
     @Published public private(set) var conversations: [ConversationSummary] = []
@@ -2425,6 +2440,228 @@ public final class AppModel: ObservableObject {
             return
         }
         await loadFamilyPermissions()
+    }
+
+    // MARK: Remote invites
+
+    /// Box refusal text verbatim when it is a node error, else plain words.
+    static func remoteBoxMessage(for error: Error) -> String {
+        if let clientError = error as? TinyWebClientError {
+            if case .node(_, let message) = clientError {
+                let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+            if let status = clientError.status, status == 409 {
+                return FriendlyError.message(for: error)
+            }
+        }
+        return FriendlyError.message(for: error)
+    }
+
+    public func loadRemoteInviteState() async {
+        guard isFamilyFounder, let client = signedClient else { return }
+        isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
+        remoteInviteError = nil
+        do { remoteAddEnabled = try await client.getRemoteAdd().enabled }
+        catch { remoteInviteError = Self.remoteBoxMessage(for: error); return }
+        await refreshRemoteInviteStatus()
+    }
+
+    public func refreshRemoteInviteStatus() async {
+        guard let client = signedClient else { return }
+        do {
+            let status = try await client.getRemoteInviteStatus()
+            remoteInviteStatus = status.hasInvite ? status : nil
+            if let status = remoteInviteStatus, let sealed = status.sealed_payload,
+               let inviteId = status.invite_id {
+                remoteInviteLink = RemoteInviteLinkCodec.buildLink(
+                    nodeBase: configuration.baseURL.absoluteString,
+                    inviteId: inviteId, sealedPayload: sealed)
+            }
+        } catch let error as TinyWebClientError where error.status == 404 {
+            remoteInviteStatus = nil
+        } catch {
+            // A status refresh failure keeps the last known card.
+            if remoteInviteStatus == nil {
+                remoteInviteError = Self.remoteBoxMessage(for: error)
+            }
+        }
+    }
+
+    public func setRemoteAdd(enabled: Bool) async {
+        guard let client = signedClient else { return }
+        isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
+        remoteInviteError = nil
+        do {
+            try await client.setRemoteAdd(enabled: enabled)
+            remoteAddEnabled = enabled
+        } catch { remoteInviteError = Self.remoteBoxMessage(for: error) }
+    }
+
+    public func createRemoteInvite(
+        role: FamilyRole, kind: RemoteInviteKind, sponsorHex: String?
+    ) async {
+        guard let client = signedClient, let me = myPubkeyHex else { return }
+        if role == .fledgling, (sponsorHex ?? "").isEmpty {
+            remoteInviteError = "Pick a sponsor for the fledgling first."
+            return
+        }
+        isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
+        remoteInviteError = nil
+        do {
+            let identity = try enrollmentManager.identity()
+            let inviteId = try RemoteInviteCrypto.makeInviteId()
+            let inviteIdHex = inviteId.twHex
+            let words = RemoteInviteWords.pickThree()
+            guard words.count == 3 else {
+                remoteInviteError = "The word list is missing. Reinstall the app and try again."
+                return
+            }
+            let normalized = RemoteInviteWords.normalize(words: words)
+            let wordKey = RemoteInviteCrypto.wordKey(inviteId: inviteId, normalizedWords: normalized)
+            let verifier = RemoteInviteCrypto.verifierHash(wordKey: wordKey)
+            let householdId = activeFamilyId ?? me
+            let sponsor = role == .fledgling ? (sponsorHex ?? "") : me
+            guard let sponsorData = try? TinyWebHex.decode(sponsor), sponsorData.count == 32 else {
+                remoteInviteError = "The sponsor is not valid. Pick a sponsor from the list."
+                return
+            }
+            let expiresAt = UInt64(Date().timeIntervalSince1970) + RemoteInviteCrypto.expirySeconds
+            let digest = try RemoteInviteCrypto.founderDigest(
+                inviteId: inviteId, role: role, sponsorPubkey: sponsorData,
+                kind: kind, householdId: householdId,
+                expiresAt: expiresAt, verifierHash: verifier)
+            let signature = try SodiumKit.signDetached(
+                message: digest, secretKey: identity.member.secretKey)
+            let payload = RemoteSealedPayload(
+                invite_id: inviteIdHex, household_id: householdId,
+                role: role.rawValue, membership_kind: kind.rawValue,
+                sponsor: sponsor, issuer: me,
+                expires_at: expiresAt, signature: signature.twHex)
+            let sealed = try RemoteInviteCrypto.seal(payload: payload, wordKey: wordKey)
+            let body = RemoteInviteIssueBody(
+                invite_id: inviteIdHex, role: role.rawValue,
+                membership_kind: kind.rawValue,
+                fledgling_sponsor_member_pubkey: role == .fledgling ? sponsor : nil,
+                expires_at: expiresAt, signature: signature.twHex,
+                household_id: householdId, verifier_hash: verifier.twHex,
+                sealed_payload: sealed)
+            try await client.issueRemoteInvite(body)
+            remoteInviteWords = words
+            remoteInviteLink = RemoteInviteLinkCodec.buildLink(
+                nodeBase: configuration.baseURL.absoluteString,
+                inviteId: inviteIdHex, sealedPayload: sealed)
+            remoteInviteStatus = RemoteInviteStatus(
+                invite_id: inviteIdHex, role: role.rawValue,
+                membership_kind: kind.rawValue, sponsor: sponsor, issuer: me,
+                household_id: householdId, expires_at: expiresAt,
+                failed_attempts: 0, failed_attempts_max: 5,
+                sealed_payload: sealed)
+        } catch let error as TinyWebClientError where error.status == 409 {
+            remoteInviteError = Self.remoteBoxMessage(for: error)
+            await refreshRemoteInviteStatus()
+        } catch {
+            remoteInviteError = Self.remoteBoxMessage(for: error)
+        }
+    }
+
+    public func cancelRemoteInvite() async {
+        guard let client = signedClient,
+              let inviteId = remoteInviteStatus?.invite_id else { return }
+        isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
+        remoteInviteError = nil
+        do {
+            try await client.cancelRemoteInvite(inviteId: inviteId)
+            remoteInviteStatus = nil
+            remoteInviteLink = nil
+            remoteInviteWords = nil
+        } catch { remoteInviteError = Self.remoteBoxMessage(for: error) }
+    }
+
+    public func hideRemoteInviteWords() { remoteInviteWords = nil }
+
+    // MARK: Joiner remote redeem
+
+    public func handleRemoteInviteURL(_ url: URL) {
+        handleRemoteInviteText(url.absoluteString)
+    }
+
+    public func handleRemoteInviteText(_ raw: String) {
+        remoteJoinError = nil
+        remoteJoinPreview = nil
+        remoteJoinPreviewFailed = false
+        do {
+            remoteJoinLink = try RemoteInviteLinkCodec.parse(raw)
+        } catch {
+            remoteJoinLink = nil
+            remoteJoinError = "That link is not a complete invite link. Paste the whole link and try again."
+        }
+    }
+
+    public func clearRemoteJoin() {
+        remoteJoinLink = nil
+        remoteJoinError = nil
+        remoteJoinPreview = nil
+        remoteJoinPreviewFailed = false
+    }
+
+    /// Local unseal preview. Failure sets `remoteJoinPreviewFailed`
+    /// but never blocks the redeem (the box counts the attempt).
+    public func previewRemoteJoin(words: [String]) {
+        guard let link = remoteJoinLink else { return }
+        remoteJoinPreview = nil
+        remoteJoinPreviewFailed = false
+        do {
+            let key = try RemoteInviteCrypto.wordKey(inviteIdHex: link.inviteId, words: words)
+            remoteJoinPreview = try RemoteInviteCrypto.unseal(
+                sealedPayload: link.sealedPayload, wordKey: key)
+        } catch {
+            remoteJoinPreviewFailed = true
+        }
+    }
+
+    public func submitRemoteRedeem(words: [String], displayName: String) async {
+        guard let link = remoteJoinLink else { return }
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { remoteJoinError = "Enter your name."; return }
+        let trimmedWords = words.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard trimmedWords.count == 3, trimmedWords.allSatisfy({ !$0.isEmpty }) else {
+            remoteJoinError = "Enter all three words."
+            return
+        }
+        guard let nodeBase = link.nodeBase, let nodeURL = URL(string: nodeBase),
+              nodeURL.scheme == "http" || nodeURL.scheme == "https" else {
+            remoteJoinError = "That link does not say where the family box is. Paste the whole link and try again."
+            return
+        }
+        beginLoading(); defer { endLoading() }
+        remoteJoinError = nil
+        let label = Self.currentDeviceLabel()
+        let tempStore = InMemoryEnrollmentStore()
+        let tempManager = enrollmentManager.managerForFamily(store: tempStore, nodeURL: nodeURL)
+        do {
+            let wordKey = try RemoteInviteCrypto.wordKey(inviteIdHex: link.inviteId, words: trimmedWords)
+            _ = try tempManager.createIdentity(displayName: name, deviceLabel: label)
+            let cert = try tempManager.buildDeviceCertificate()
+            guard let meta = try tempStore.loadMeta() else { throw EnrollmentError.noIdentity }
+            let result = try await tempManager.client.remoteRedeem(
+                inviteId: link.inviteId, wordKeyHex: wordKey.twHex,
+                memberPubkey: meta.memberPubkey, devicePubkey: meta.devicePubkey,
+                displayName: name, deviceCertHex: cert.encoded().twHex)
+            _ = result
+            try tempManager.markEnrolledAfterRemoteRedeem()
+            let record = try newFamilyRecord(nodeURL: nodeURL, tempStore: tempStore)
+            try familyStore.addFamily(record, makeActive: false)
+            await switchFamily(id: record.id)
+            if familyStore.activeFamilyId == record.id {
+                clearRemoteJoin()
+                displayNameDraft = ""
+            }
+        } catch {
+            // Box refusal text is shown verbatim (expired, used,
+            // cancelled, burned, wrong words).
+            remoteJoinError = Self.remoteBoxMessage(for: error)
+        }
     }
 
     // MARK: Parent monitoring (brief A2)

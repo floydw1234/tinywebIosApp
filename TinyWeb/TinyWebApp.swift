@@ -37,6 +37,7 @@ struct AppShell: View {
         .sheet(item: $model.voiceNoteOffer) { offer in
             VoiceNoteOfferSheet(model: model, offer: offer)
         }
+        .onOpenURL { url in model.handleRemoteInviteURL(url) }
         .onAppear { model.setAppActive(scenePhase == .active) }
         .onChange(of: scenePhase) { _, phase in
             model.setAppActive(phase == .active)
