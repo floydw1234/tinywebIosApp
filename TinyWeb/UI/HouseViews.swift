@@ -411,15 +411,13 @@ struct LivingRoomView: View {
 }
 
 /// One person's bedroom: honest presence header, call buttons,
-/// a Chat button that opens the 1:1 conversation full-screen,
-/// and a Give action that opens the send flow for that person.
+/// and a Chat button that opens the 1:1 conversation full-screen.
 /// The conversation is not embedded here: a half-screen chat is
 /// hidden by the keyboard, while the full-screen presentation
 /// keeps it visible above the keyboard like Messages.
 struct BedroomView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
-    @State private var showGive = false
     @State private var showChat = false
 
     private var door: BedroomDoor? {
@@ -437,9 +435,6 @@ struct BedroomView: View {
         .background(AppBackground())
         .navigationTitle(door?.name ?? model.userName(forPubkeyHex: partnerHex))
         .onAppear { model.enterHouseRoom(.bedroom(partnerHex)) }
-        .sheet(isPresented: $showGive) {
-            GiveSheet(model: model, partnerHex: partnerHex)
-        }
         .fullScreenCover(isPresented: $showChat) {
             NavigationStack {
                 DirectThreadView(model: model, partnerHex: partnerHex)
@@ -520,13 +515,6 @@ struct BedroomView: View {
                 }
                 .buttonStyle(.glass)
                 .disabled(door?.isYou == true || model.callPhase.isActive)
-                Button {
-                    showGive = true
-                } label: {
-                    Label("Give", systemImage: "paperplane")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
             }
         }
         .padding(14)
@@ -534,45 +522,6 @@ struct BedroomView: View {
         .padding(.horizontal)
         .padding(.top, 10)
         .padding(.bottom, 6)
-    }
-}
-
-/// The Give composer for one person: reuses the existing direct
-/// send flow (`AppModel.sendDirectMessage`).
-struct GiveSheet: View {
-    @ObservedObject var model: AppModel
-    let partnerHex: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var draft = ""
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Message for \(model.userName(forPubkeyHex: partnerHex))") {
-                    TextField("Message", text: $draft, axis: .vertical)
-                        .lineLimit(2...6)
-                }
-                if let error = model.errorMessage {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                }
-            }
-            .navigationTitle("Give")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
-                        let text = draft
-                        Task {
-                            await model.sendDirectMessage(to: partnerHex, text: text)
-                            if model.errorMessage == nil { dismiss() }
-                        }
-                    }
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
     }
 }
 
