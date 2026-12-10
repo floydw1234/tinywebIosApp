@@ -397,7 +397,10 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(out.wasOwner)
         XCTAssertFalse(out.isLast)
         XCTAssertNil(out.promotedId)
-        XCTAssertTrue(ownership.register("pair-b"))
+        // Rejoining while pair-a still lives queues behind it:
+        // register returns true only for the (one) owner.
+        XCTAssertFalse(ownership.register("pair-b"))
+        XCTAssertEqual(ownership.ownerId, "pair-a")
         // The owner leaving promotes the next live engine.
         out = ownership.unregister("pair-a")
         XCTAssertTrue(out.wasOwner)
