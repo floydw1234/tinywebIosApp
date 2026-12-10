@@ -80,7 +80,7 @@ public final class LobbyAudioEngine: NSObject {
             log.error("Lobby cannot claim the audio session while a call is live")
             return false
         }
-        let voiceConfig = CallAudioSessionConfig.forCall(video: false)
+        let voiceConfig = CallAudioSessionConfig.forLobby()
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.useManualAudio = true
         rtcSession.lockForConfiguration()
@@ -88,7 +88,14 @@ public final class LobbyAudioEngine: NSObject {
             try rtcSession.setConfiguration(voiceConfig.rtcConfiguration, active: true)
             rtcSession.audioSessionDidActivate(rtcSession.session)
             rtcSession.isAudioEnabled = true
-            log.info("Lobby audio session active (voice chat, no CallKit; claimed once per join)")
+            // Lobby default is speakerphone: the phone sits on
+            // the table while people play. `.defaultToSpeaker`
+            // covers the no-device case; the explicit override
+            // makes the default immediate on join (mirrors the
+            // video-call speaker path in CallEngine). A later
+            // AVRoutePickerView pick replaces this route.
+            try rtcSession.overrideOutputAudioPort(.speaker)
+            log.info("Lobby audio session active (voice chat, speaker default, no CallKit; claimed once per join)")
         } catch {
             // The claim is logical ownership, not hardware
             // success: still hold it (and release it on leave)
@@ -109,6 +116,15 @@ public final class LobbyAudioEngine: NSObject {
         sessionClaimed = false
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.isAudioEnabled = false
+        // Drop the lobby's speaker override so a later 1:1 call
+        // does not inherit the lobby's route.
+        rtcSession.lockForConfiguration()
+        do {
+            try rtcSession.overrideOutputAudioPort(.none)
+        } catch {
+            log.error("Lobby speaker override clear failed: \(error.localizedDescription, privacy: .public)")
+        }
+        rtcSession.unlockForConfiguration()
         rtcSession.audioSessionDidDeactivate(rtcSession.session)
         log.info("Lobby audio session released; audio unit disabled")
     }

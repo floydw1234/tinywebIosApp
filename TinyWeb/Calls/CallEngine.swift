@@ -18,6 +18,18 @@ public struct CallAudioSessionConfig: Equatable {
         )
     }
 
+    /// Lobby variant: voice chat that defaults to the speaker
+    /// (the phone sits on the table mid-game) while still
+    /// allowing Bluetooth. Kept separate from `forCall` so
+    /// the 1:1 voice-call handset default is unchanged.
+    public static func forLobby() -> CallAudioSessionConfig {
+        CallAudioSessionConfig(
+            category: .playAndRecord,
+            mode: .voiceChat,
+            options: [.allowBluetooth, .defaultToSpeaker]
+        )
+    }
+
     /// WebRTC's own defaults with our category/mode/options on top.
     var rtcConfiguration: RTCAudioSessionConfiguration {
         let configuration = RTCAudioSessionConfiguration.webRTC()

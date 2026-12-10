@@ -212,6 +212,29 @@ final class LobbyTests: XCTestCase {
         XCTAssertEqual(occupants[0].last_seen, 1_700_000_002)
     }
 
+    // MARK: Lobby audio session (speaker default, lobby-only)
+
+    func testLobbyAudioSessionConfigDefaultsToSpeaker() {
+        let config = CallAudioSessionConfig.forLobby()
+        XCTAssertEqual(config.category, .playAndRecord)
+        XCTAssertEqual(config.mode, .voiceChat)
+        XCTAssertTrue(config.options.contains(.allowBluetooth))
+        XCTAssertTrue(config.options.contains(.defaultToSpeaker))
+    }
+
+    func testLobbyAudioSessionConfigDoesNotChangeVoiceCallDefault() {
+        // The lobby speaker default must not leak into 1:1 calls:
+        // a voice call keeps the handset default, video keeps
+        // its existing speaker default.
+        let voice = CallAudioSessionConfig.forCall(video: false)
+        XCTAssertFalse(voice.options.contains(.defaultToSpeaker))
+        XCTAssertFalse(CallAudioSessionConfig.forLobby() == voice)
+        let video = CallAudioSessionConfig.forCall(video: true)
+        XCTAssertTrue(video.options.contains(.defaultToSpeaker))
+        XCTAssertEqual(CallAudioSessionConfig.forLobby().mode, .voiceChat)
+        XCTAssertNotEqual(CallAudioSessionConfig.forLobby().mode, video.mode)
+    }
+
     func testLobbyOccupantMapsBoxTsToLastSeen() throws {
         let occupant = try JSONDecoder().decode(NodeLobbyOccupant.self, from: Data(#"{"member_pubkey":"mm","device_pubkey":"dd","action":"heartbeat","ts":42}"#.utf8))
         XCTAssertEqual(occupant.last_seen, 42)
