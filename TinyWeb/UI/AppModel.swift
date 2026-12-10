@@ -5832,6 +5832,47 @@ public final class AppModel: ObservableObject {
             payload: Trivia.encodeClose(round: t.round))
     }
 
+    // MARK: - Yahtzee
+
+    /// Yahtzee seats 2–6 — me plus the picked players,
+    /// in pick order. Dice arrive in the records; this
+    /// phone only claims rolls and categories.
+    public func setOutYahtzee(opponents: [NodeUser]) async {
+        guard opponents.count + 1 >= 2,
+              opponents.count + 1 <= 6 else { return }
+        guard let client = signedClient else { return }
+        do {
+            let identity = try enrollmentManager.identity()
+            let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
+            var players = [identity.member.publicKey]
+            for opponent in opponents {
+                players.append(try TinyWebHex.decode(opponent.pubkey))
+            }
+            let record = GameRecord(
+                gameId: gameId, seq: 0, kind: "setout", gameKind: Yahtzee.gameKind,
+                players: players)
+            try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
+            openGameIdHex = gameId.twHex
+            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            startGamePolling()
+            await refreshGames()
+        } catch { surfaceSetOutError(error, gameName: gameKindTitle(Yahtzee.gameKind)) }
+    }
+
+    public func rollYahtzee(game: FoldedGame, dice: [Int], holdMask: Int) async {
+        guard let y = game.yahtzee, y.status == .playing,
+              let payload = Yahtzee.encodeRoll(dice: dice, holdMask: holdMask)
+        else { return }
+        await postGameRecord(game: game, kind: "move", payload: payload)
+    }
+
+    public func scoreYahtzee(game: FoldedGame, category: Int) async {
+        guard let y = game.yahtzee, y.status == .playing,
+              let payload = Yahtzee.encodeScore(category: category)
+        else { return }
+        await postGameRecord(game: game, kind: "move", payload: payload)
+    }
+
     // MARK: - Tournament
 
     /// Start a family cup: the setout names the bracket

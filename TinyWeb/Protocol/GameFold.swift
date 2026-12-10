@@ -23,6 +23,7 @@ public struct FoldedGame: Equatable {
     public var telephone: TelephoneState? // telephone only; nil for other kinds
     public var trivia: TriviaState? // trivia only; nil for other kinds
     public var promptGame: PromptGameState? // pictionary + charades only
+    public var yahtzee: YahtzeeState? // yahtzee only; nil for other kinds
     public var createdAt: UInt64 // the setout's time; orders games across chains
     public var tournamentKind: String? // tournament only: the bracket's game kind
 
@@ -38,6 +39,7 @@ public struct FoldedGame: Equatable {
         telephone: TelephoneState? = nil,
         trivia: TriviaState? = nil,
         promptGame: PromptGameState? = nil,
+        yahtzee: YahtzeeState? = nil,
         createdAt: UInt64 = 0,
         tournamentKind: String? = nil
     ) {
@@ -61,6 +63,7 @@ public struct FoldedGame: Equatable {
         self.telephone = telephone
         self.trivia = trivia
         self.promptGame = promptGame
+        self.yahtzee = yahtzee
         self.createdAt = createdAt
         self.tournamentKind = tournamentKind
     }
@@ -104,6 +107,9 @@ public enum GameFold {
                     picks: Trivia.questionCount),
                 openedAt: setout.created_at)
         }
+        var yahtzee: YahtzeeState? = setout.game_kind == Yahtzee.gameKind
+            ? YahtzeeState(playerCount: players.count)
+            : nil
         var promptGame: PromptGameState? = nil
         if setout.game_kind == "pictionary" || setout.game_kind == "charades",
            let gid = try? TinyWebHex.decode(gameIdHex) {
@@ -142,7 +148,20 @@ public enum GameFold {
             if rec.seq != expected { gap = true; break }
             expected += 1
             lastSeq = rec.seq
-            if finished { continue }
+            if finished {
+                // The bench fold still notes a move after
+                // the game is finished in its reasons.
+                if rec.kind == "move", var y = yahtzee {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    _ = y.applyMove(
+                        payload: (try? TinyWebHex.decode(rec.payload)) ?? Data(),
+                        seat: actorSeat, seq: rec.seq)
+                    yahtzee = y
+                }
+                continue
+            }
             switch rec.kind {
             case "move":
                 if var c = chess, players.count == 2 {
@@ -316,6 +335,16 @@ public enum GameFold {
                         telephone = t
                         lastMoveActorHex = rec.actor_member_pubkey
                     }
+                } else if var y = yahtzee {
+                    let actorSeat = players.firstIndex {
+                        $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
+                    }
+                    let payloadData = (try? TinyWebHex.decode(rec.payload)) ?? Data()
+                    if y.applyMove(payload: payloadData, seat: actorSeat, seq: rec.seq) {
+                        lastMoveActorHex = rec.actor_member_pubkey
+                    }
+                    yahtzee = y
+                    if let current = y.currentSeat { seatToMove = current }
                 } else if var pg = promptGame {
                     let actorSeat = players.firstIndex {
                         $0.caseInsensitiveCompare(rec.actor_member_pubkey) == .orderedSame
@@ -360,6 +389,10 @@ public enum GameFold {
                     seatToMove = 1 - seatToMove
                 }
             case "resign":
+                if var y = yahtzee {
+                    y.applyResign(actorHex: rec.actor_member_pubkey)
+                    yahtzee = y
+                }
                 finished = true
                 winnerHex = players.count == 2
                     ? players.first {
@@ -367,6 +400,10 @@ public enum GameFold {
                     }
                     : nil
             case "finish":
+                if var y = yahtzee {
+                    y.applyFinish()
+                    yahtzee = y
+                }
                 finished = true
                 let payload = (try? TinyWebHex.decode(rec.payload)) ?? Data()
                 winnerHex = payload.count == 32 ? payload.twHex : nil
@@ -417,6 +454,14 @@ public enum GameFold {
                     decided = players[0]
                 } else if bs.hitsScored(by: 1) >= Battleship.totalHits {
                     decided = players[1]
+                }
+            } else if let y = yahtzee {
+                if y.status == .finished {
+                    if y.winnerSeats.count == 1, let seat = y.winnerSeats.first {
+                        decided = players[seat]
+                    } else {
+                        decidedDraw = true
+                    }
                 }
             } else if let pg = promptGame {
                 if pg.isOver {
@@ -483,6 +528,7 @@ public enum GameFold {
             telephone: telephone,
             trivia: trivia,
             promptGame: promptGame,
+            yahtzee: yahtzee,
             createdAt: setout.created_at,
             tournamentKind: setout.game_kind == "tournament"
                 ? (try? TinyWebHex.decode(setout.payload))

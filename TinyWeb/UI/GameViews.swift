@@ -15,6 +15,7 @@ struct GameRoomView: View {
     @State private var tournamentPicks: Set<String> = []
     @State private var triviaPicks: Set<String> = []
     @State private var promptPicks: Set<String> = []
+    @State private var yahtzeePicks: Set<String> = []
 
     var body: some View {
         ScrollView {
@@ -61,6 +62,7 @@ struct GameRoomView: View {
         case "trivia": return "questionmark.circle"
         case "pictionary": return "pencil.and.scribble"
         case "charades": return "theatermasks"
+        case "yahtzee": return "dice.fill"
         default: return "checkerboard.rectangle"
         }
     }
@@ -122,6 +124,7 @@ struct GameRoomView: View {
             ("crazyeights", "Crazy Eights", "2–5 players · 10 min", "rectangle.stack.fill"),
             ("telephone", "Drawing Telephone", "4+ players · 15 min", "scribble.variable"),
             ("pictionary", "Pictionary", "4+ players · 15 min", "pencil.and.scribble"),
+            ("yahtzee", "Yahtzee", "2–6 players · 20 min", "dice.fill"),
         ]
     }
 
@@ -273,6 +276,37 @@ struct GameRoomView: View {
                     .buttonStyle(.glassProminent)
                     .disabled(triviaPicks.isEmpty)
                     Button("Cancel") { pickingFor = nil; triviaPicks = [] }
+                } else if kind == "yahtzee" {
+                    Text("Who's rolling? Pick at least one other player — up to six can sit at the table.").font(.headline)
+                    ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
+                        Button {
+                            if yahtzeePicks.contains(user.pubkey) {
+                                yahtzeePicks.remove(user.pubkey)
+                            } else if yahtzeePicks.count < 5 {
+                                yahtzeePicks.insert(user.pubkey)
+                            }
+                        } label: {
+                            HStack {
+                                Text(user.username).frame(maxWidth: .infinity)
+                                if yahtzeePicks.contains(user.pubkey) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                }
+                            }
+                        }
+                        .buttonStyle(.glass)
+                    }
+                    Button {
+                        let chosen = model.users.filter { yahtzeePicks.contains($0.pubkey) }
+                        pickingFor = nil
+                        yahtzeePicks = []
+                        Task { await model.setOutYahtzee(opponents: chosen) }
+                    } label: {
+                        Label("Start Yahtzee", systemImage: "dice.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(yahtzeePicks.isEmpty)
+                    Button("Cancel") { pickingFor = nil; yahtzeePicks = [] }
                 } else if kind == "pictionary" || kind == "charades" {
                     Text(kind == "pictionary"
                          ? "Who's drawing? The game needs at least three players."
@@ -610,6 +644,7 @@ func gameKindTitle(_ gameKind: String) -> String {
     case "trivia": return "Trivia Night"
     case "pictionary": return "Pictionary"
     case "charades": return "Charades"
+    case "yahtzee": return "Yahtzee"
     default: return gameKind.capitalized
     }
 }
@@ -678,6 +713,8 @@ struct GameMatchView: View {
                         TournamentBracketView(model: model, game: game)
                     } else if game.gameKind == "trivia" {
                         TriviaBoardView(model: model, game: game)
+                    } else if game.gameKind == "yahtzee" {
+                        YahtzeeBoardView(model: model, game: game)
                     } else if game.gameKind == "pictionary" || game.gameKind == "charades" {
                         PromptGameBoardView(model: model, game: game)
                     } else {
