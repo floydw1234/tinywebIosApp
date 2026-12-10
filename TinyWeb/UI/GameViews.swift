@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 
 /// The game room: a table with the family's games on it, a
@@ -551,6 +552,23 @@ struct GameRoomVoiceLobbySection: View {
     }
 }
 
+/// System audio-route picker for the lobby bar, in the
+/// style of a phone call's route list: tapping it offers
+/// speaker / handset / Bluetooth devices. This is the one
+/// lobby route control; the call screens keep their Speaker
+/// toggle (no AVRoutePickerView existed before this).
+struct LobbyAudioRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.prioritizesVideoDevices = false
+        view.tintColor = .label
+        view.activeTintColor = .systemGreen
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
 /// While you are in the lobby, quick mute and leave — no call UI.
 struct LobbyBarView: View {
     @ObservedObject var model: AppModel
@@ -560,6 +578,10 @@ struct LobbyBarView: View {
             Image(systemName: "person.3.fill").foregroundStyle(.green)
             Text("In the voice lobby").font(.subheadline).bold()
             Spacer()
+            LobbyAudioRoutePicker()
+                .frame(width: 30, height: 30)
+                .accessibilityIdentifier("gamelobby.routePicker")
+                .accessibilityLabel("Audio route")
             Button(model.gameRoomLobbyMuted ? "Unmute" : "Mute") { model.toggleGameRoomLobbyMute() }
                 .buttonStyle(.glass)
             Button("Leave", role: .destructive) {
