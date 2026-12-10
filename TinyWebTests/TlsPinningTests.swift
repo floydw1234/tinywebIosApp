@@ -246,4 +246,27 @@ final class TlsPinningTests: XCTestCase {
             for: TinyWebClientError.transport(TlsPinning.mismatchPlainMessage))
         XCTAssertEqual(message, TlsPinning.mismatchPlainMessage)
     }
+
+    func testNWTransportParseContentLengthReply() throws {
+        let url = URL(string: "https://box.test/users")!
+        let raw = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}EXTRA".utf8)
+        let (body, response) = try PinnedNWTransport.parse(raw, url: url)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), "{\"a\":1}")
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
+    func testNWTransportParseChunkedReply() throws {
+        let url = URL(string: "https://box.test/users")!
+        let raw = Data("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"a\":1}\r\n0\r\n\r\n".utf8)
+        let (body, response) = try PinnedNWTransport.parse(raw, url: url)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), "{\"a\":1}")
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
+    func testNWTransportParseSurfacesErrorStatus() throws {
+        let url = URL(string: "https://box.test/users")!
+        let raw = Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nforbidden".utf8)
+        let (_, response) = try PinnedNWTransport.parse(raw, url: url)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 403)
+    }
 }

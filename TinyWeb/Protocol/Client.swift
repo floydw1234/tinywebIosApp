@@ -977,6 +977,11 @@ public final class TinyWebClient {
         do {
             if let transportOverride {
                 (data, response) = try await transportOverride(request)
+            } else if let pin = TlsPinning.normalizeFingerprint(
+                configuration.tlsCertSha256) {
+                (data, response) = try await PinnedNWTransport.perform(
+                    request, expectedFingerprint: pin,
+                    baseURL: configuration.baseURL)
             } else {
                 (data, response) = try await session.data(for: request)
             }

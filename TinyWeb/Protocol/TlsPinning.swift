@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Security
 
 /// TLS certificate pinning for the family box: the box publishes
@@ -384,6 +385,174 @@ public final class PresentedCertificateProbe {
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         try await session.data(for: request)
+    }
+}
+
+/// HTTP/1.1 over a Network-framework TLS connection whose trust
+/// decision is the pinned leaf fingerprint alone. URLSession's
+/// delegate-credential override no longer survives CFNetwork's own
+/// re-evaluation for a self-signed box leaf with no IP SAN (the
+/// connection dies with -9802 after a pin accept), so pinned box
+/// traffic goes through `sec_protocol_options_set_verify_block`,
+/// which is honored exactly. Fails closed on any mismatch.
+public enum PinnedNWTransport {
+    public static func perform(
+        _ request: URLRequest, expectedFingerprint: String, baseURL: URL
+    ) async throws -> (Data, URLResponse) {
+        guard let url = request.url, let host = url.host, !host.isEmpty else {
+            throw URLError(.badURL)
+        }
+        let pin = TlsPinning.normalizeFingerprint(expectedFingerprint)
+            ?? expectedFingerprint
+        let tlsOptions = NWProtocolTLS.Options()
+        sec_protocol_options_set_verify_block(
+            tlsOptions.securityProtocolOptions, { _, secTrust, complete in
+                let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
+                let actual = TlsPinning.leafCertificateFingerprintHex(
+                    serverTrust: trust)
+                if let actual, TlsPinning.fingerprintsMatch(
+                    expected: pin, actual: actual) {
+                    complete(true)
+                } else {
+                    TlsPinRejectionLog.shared.record(
+                        expected: pin, actual: actual, baseURL: baseURL)
+                    complete(false)
+                }
+            }, DispatchQueue.global(qos: .userInitiated))
+        sec_protocol_options_add_tls_application_protocol(
+            tlsOptions.securityProtocolOptions, "http/1.1")
+        let parameters = NWParameters(
+            tls: tlsOptions, tcp: NWProtocolTCP.Options())
+        let port = NWEndpoint.Port(rawValue: UInt16(url.port ?? 443)) ?? .https
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
+        let wire = serialize(request, url: url, host: host)
+        let raw: Data = try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask { try await exchange(connection: connection, wire: wire) }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 30_000_000_000)
+                connection.cancel()
+                throw URLError(.timedOut)
+            }
+            let first = try await group.next()!
+            group.cancelAll()
+            return first
+        }
+        return try parse(raw, url: url)
+    }
+
+    private static func serialize(_ request: URLRequest, url: URL, host: String) -> Data {
+        let method = request.httpMethod ?? "GET"
+        var path = url.path.isEmpty ? "/" : url.path
+        if let query = url.query, !query.isEmpty { path += "?\(query)" }
+        var head = "\(method) \(path) HTTP/1.1\r\n"
+        head += "Host: \(host):\(url.port ?? 443)\r\n"
+        var fields = request.allHTTPHeaderFields ?? [:]
+        for key in Array(fields.keys)
+        where ["host", "content-length", "connection"].contains(key.lowercased()) {
+            fields.removeValue(forKey: key)
+        }
+        for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
+            head += "\(key): \(value)\r\n"
+        }
+        let body = request.httpBody ?? Data()
+        head += "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        return Data(head.utf8) + body
+    }
+
+    private static func exchange(connection: NWConnection, wire: Data) async throws -> Data {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+            var resumed = false
+            let resume = { (result: Result<Data, Error>) in
+                guard !resumed else { return }
+                resumed = true
+                cont.resume(with: result)
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    connection.send(content: wire, completion: .contentProcessed { error in
+                        if let error { resume(.failure(URLError(.networkConnectionLost))); return }
+                        func pump(_ acc: Data) {
+                            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+                                if let error { resume(.failure(URLError(.networkConnectionLost))); return }
+                                let next = acc + (data ?? Data())
+                                if isComplete { resume(.success(next)) } else { pump(next) }
+                            }
+                        }
+                        pump(Data())
+                    })
+                case .failed(let error):
+                    if error == NWError.tls(-9802) || "\(error)".contains("tls") {
+                        resume(.failure(URLError(.secureConnectionFailed)))
+                    } else {
+                        resume(.failure(URLError(.cannotConnectToHost)))
+                    }
+                case .cancelled:
+                    resume(.failure(URLError(.cancelled)))
+                default: break
+                }
+            }
+            connection.start(queue: .global(qos: .userInitiated))
+        }
+    }
+
+    /// Splits a raw `Connection: close` HTTP/1.1 reply into body +
+    /// response, decoding chunked bodies. Internal for tests.
+    static func parse(_ raw: Data, url: URL) throws -> (Data, URLResponse) {
+        guard let split = raw.range(of: Data("\r\n\r\n".utf8)) else {
+            throw URLError(.badServerResponse)
+        }
+        let headData = raw[..<split.lowerBound]
+        var body = Data(raw[split.upperBound...])
+        let head = String(decoding: headData, as: UTF8.self)
+        let lines = head.components(separatedBy: "\r\n")
+        guard let statusLine = lines.first else { throw URLError(.badServerResponse) }
+        let parts = statusLine.split(separator: " ")
+        guard parts.count >= 2, let status = Int(parts[1]) else {
+            throw URLError(.badServerResponse)
+        }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
+            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            headers[key] = value
+        }
+        let lower = Dictionary(uniqueKeysWithValues: headers.map {
+            ($0.key.lowercased(), $0.value)
+        })
+        if (lower["transfer-encoding"] ?? "").lowercased().contains("chunked") {
+            body = try decodeChunked(body)
+        } else if let lengthText = lower["content-length"], let length = Int(lengthText) {
+            body = Data(body.prefix(length))
+        }
+        guard let response = HTTPURLResponse(
+            url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers) else {
+            throw URLError(.badServerResponse)
+        }
+        return (body, response)
+    }
+
+    private static func decodeChunked(_ data: Data) throws -> Data {
+        var out = Data()
+        var rest = data
+        while true {
+            guard let lineEnd = rest.range(of: Data("\r\n".utf8)) else {
+                throw URLError(.badServerResponse)
+            }
+            let sizeText = String(decoding: rest[..<lineEnd.lowerBound], as: UTF8.self)
+                .trimmingCharacters(in: .whitespaces)
+            guard let size = Int(sizeText, radix: 16) else {
+                throw URLError(.badServerResponse)
+            }
+            rest = Data(rest[lineEnd.upperBound...])
+            if size == 0 { break }
+            guard rest.count >= size else { throw URLError(.badServerResponse) }
+            out += rest.prefix(size)
+            rest = Data(rest.dropFirst(size))
+            if rest.starts(with: Data("\r\n".utf8)) { rest = Data(rest.dropFirst(2)) }
+        }
+        return out
     }
 }
 
