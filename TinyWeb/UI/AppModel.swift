@@ -519,6 +519,25 @@ public final class AppModel: ObservableObject {
     /// one second from `callCursor` (see `Calls.pollSince`), so
     /// re-delivered signals from that second are skipped here.
     private var handledCallSignals = CallSignalHandledSet()
+    /// Call id whose answer is already in flight. Claimed
+    /// synchronously at the top of `answerCall` (before any
+    /// await), so a second tap — or a CallKit answer racing an
+    /// in-app answer — can never post a second accept or create
+    /// a second peer connection for the same call. Cleared when
+    /// the call is torn down, or when answering is abandoned
+    /// before the call leaves the ringing phase (e.g. a denied
+    /// microphone permission, where a retry must stay possible).
+    private var answeringCallIdHex: String?
+    /// True while an outgoing call is being set up. `startCall`
+    /// only leaves `.idle` after permission and device lookups,
+    /// so without this claim a double-tap in that window would
+    /// post two invites under two different call ids.
+    private var isStartingOutgoingCall = false
+    /// Test seams (nil in production): a counting factory lets
+    /// tests assert exactly one peer connection is created, and
+    /// a permission stub avoids the system permission prompt.
+    var callEngineFactory: (() -> CallEngine)?
+    var mediaPermissionRequester: ((AVMediaType) async -> Bool)?
     private var activeCallIdHex: String?
     private var activePeerMemberHex: String?
     private var activePeerDeviceHex: String?
@@ -3430,6 +3449,10 @@ public final class AppModel: ObservableObject {
             VoIPPushManager.log.error("CallKit answer for call \(callId, privacy: .public) found no matching incoming call")
             return
         }
+        if answeringCallIdHex == callId {
+            Self.callsLog.info("CallKit answer for call \(String(callId.prefix(8)), privacy: .public) arrived while an answer is already in flight; the in-flight answer wins")
+            return
+        }
         Task { await answerCall(via: .callKit) }
     }
 
@@ -4139,9 +4162,22 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    private func requestMediaPermission(_ type: AVMediaType) async -> Bool {
+        if let mediaPermissionRequester { return await mediaPermissionRequester(type) }
+        return await AVCaptureDevice.requestAccess(for: type)
+    }
+
     /// Knock to call: from a person's room or your chat with them.
     public func startCall(partnerHex: String, media: CallMedia) async {
-        guard callPhase == .idle else { return }
+        // Claim synchronously: the phase stays `.idle` across the
+        // permission and device lookups below, so a double-tap in
+        // that window must not start a second call. The claim is
+        // held for the whole setup and released on return, by
+        // which point the phase itself (`outgoing` onwards) or
+        // teardown (back to `.idle` after a failure) is the guard.
+        guard callPhase == .idle, !isStartingOutgoingCall else { return }
+        isStartingOutgoingCall = true
+        defer { isStartingOutgoingCall = false }
         // The lobby owns the shared audio session while joined
         // (H19); a call must not stomp that claim.
         guard !isInGameRoomLobby else {
@@ -4151,12 +4187,12 @@ public final class AppModel: ObservableObject {
         guard let client = signedClient else { return }
         _ = client
         if media == .video {
-            guard await AVCaptureDevice.requestAccess(for: .video) else {
+            guard await requestMediaPermission(.video) else {
                 errorMessage = "Camera permission is needed for a video call."
                 return
             }
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        guard await requestMediaPermission(.audio) else {
             errorMessage = "Microphone permission is needed for a call."
             return
         }
@@ -4228,6 +4264,21 @@ public final class AppModel: ObservableObject {
     public func answerCall(via path: CallAnswerPath = .app) async {
         guard case .incoming(let callIdHex, let partnerHex, let media) = callPhase,
               let offerSDP = pendingOfferSDP else { return }
+        // One answer per call, claimed synchronously before the
+        // first await. Until now the phase stayed `.incoming`
+        // across the permission checks and the relay fetch below,
+        // so a second tap (or a CallKit answer racing the in-app
+        // tap) re-entered here, built a second peer connection,
+        // and posted a second accept with a different SDP session
+        // id; the two sessions then fought and the call never
+        // connected. Both presentations already funnel into this
+        // one method (CallKit via `answerFromCallKit`), so this
+        // claim is the single gate for both.
+        if answeringCallIdHex == callIdHex {
+            Self.callsLog.info("Calls duplicate answer for call \(String(callIdHex.prefix(8)), privacy: .public) ignored; an answer is already in flight")
+            return
+        }
+        answeringCallIdHex = callIdHex
         if path == .app {
             Self.callsLog.info("Calls in-app answer tapped call \(String(callIdHex.prefix(8)), privacy: .public)")
         }
@@ -4243,12 +4294,16 @@ public final class AppModel: ObservableObject {
             return
         }
         if media == .video {
-            guard await AVCaptureDevice.requestAccess(for: .video) else {
+            guard await requestMediaPermission(.video) else {
+                // Still ringing: release the claim so the person
+                // can grant the permission and tap Answer again.
+                answeringCallIdHex = nil
                 errorMessage = "Camera permission is needed for a video call."
                 return
             }
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        guard await requestMediaPermission(.audio) else {
+            answeringCallIdHex = nil
             errorMessage = "Microphone permission is needed for a call."
             return
         }
@@ -4260,14 +4315,26 @@ public final class AppModel: ObservableObject {
         // previously done only after the answer was sent, so
         // the system ring — and its grip on the audio session —
         // outlived the setup; see VoIPPushManager.markAnswered.)
+        // The result is deliberately not a second gate here: a
+        // CallKit answer reaches this method already marked via
+        // `.callKit` by the provider delegate, so `markAnswered`
+        // returns false for that first, legitimate answer. The
+        // `answeringCallIdHex` claim above is the duplicate gate.
         voIPPushManager.markAnswered(callId: callIdHex, via: path)
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
         isMuted = false
         isSpeakerOn = media == .video
         resetCallReliability(isCaller: false)
+        // Leave the ringing phase at the tap, not after the
+        // answer is sent: the screen moves to "Connecting…" at
+        // once (the first tap visibly does something), the
+        // Answer button leaves the screen, and any later tap or
+        // CallKit echo finds no `.incoming` call to re-answer.
+        callPhase = .connecting(callId: callIdHex, partnerHex: partnerHex, media: media)
         let iceServers = await relayIceServers()
-        guard case .incoming(let stillId, _, _) = callPhase, stillId == callIdHex else { return }
+        guard case .connecting(let stillId, _, _) = callPhase, stillId == callIdHex,
+              answeringCallIdHex == callIdHex else { return }
         let engine = makeEngine()
         callEngine = engine
         engine.prepare(wantsVideo: media == .video, iceServers: iceServers)
@@ -4283,7 +4350,6 @@ public final class AppModel: ObservableObject {
             await flushQueuedLocalCandidates()
             for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
             queuedCandidates = []
-            callPhase = .connecting(callId: callIdHex, partnerHex: partnerHex, media: media)
         } catch {
             Self.callsLog.error("Answering call \(String(callIdHex.prefix(8)), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             errorMessage = "Could not answer the call. \(FriendlyError.message(for: error))"
@@ -4336,7 +4402,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func makeEngine() -> CallEngine {
-        let engine = CallEngine()
+        let engine = callEngineFactory?() ?? CallEngine()
         engine.onLocalCandidate = { [weak self] json in
             Task { @MainActor in await self?.handleLocalCandidate(json) }
         }
@@ -4456,6 +4522,7 @@ public final class AppModel: ObservableObject {
         if let endedCallId { earlyRemoteCandidates.removeValue(forKey: endedCallId) }
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
+        answeringCallIdHex = nil
         activeCallIdHex = nil
         activePeerMemberHex = nil
         activePeerDeviceHex = nil

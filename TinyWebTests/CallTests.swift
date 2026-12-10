@@ -486,6 +486,12 @@ final class CallTests: XCTestCase {
             if path.hasSuffix("/calls/signals") {
                 return (200, Data(#"{"signals":[],"count":0}"#.utf8))
             }
+            if path.hasSuffix("/household/devices") {
+                let member = twFill(0x61, 32).twHex
+                let device = twFill(0x62, 32).twHex
+                let json = "{\"members\":[{\"member\":\"\(member)\",\"username\":\"Partner\",\"parents\":[],\"devices\":[{\"device_pubkey\":\"\(device)\",\"label\":\"Partner phone\",\"status\":\"active\",\"issued_at\":1,\"expires_at\":0}]}]}"
+                return (200, Data(json.utf8))
+            }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
         let store = InMemoryEnrollmentStore()
@@ -961,6 +967,141 @@ final class CallTests: XCTestCase {
         guard case .incoming = model.callPhase else {
             return XCTFail("the next call must ring after a CallKit decline, got \(model.callPhase)")
         }
+    }
+
+    // MARK: Double answer / double call (in-app answer regression)
+
+    /// A real WebRTC offer as the invite payload: the minimal
+    /// hand-written SDP in this file rings fine (media is only
+    /// validated on answer), but a peer connection refuses it as
+    /// a remote offer, so answer-path tests need a genuine offer.
+    @MainActor
+    private func realOfferInvite(createdAt: UInt64) async throws -> NodeCallSignal {
+        let offerEngine = CallEngine()
+        offerEngine.prepare(wantsVideo: false, iceServers: [])
+        let offer = try await offerEngine.makeOffer()
+        offerEngine.close()
+        return NodeCallSignal(
+            call_id: twFill(0x51, 16).twHex, kind: "invite",
+            from_member_pubkey: twFill(0x61, 32).twHex,
+            from_device_pubkey: twFill(0x62, 32).twHex,
+            media_fingerprint: offer.fingerprint, payload: offer.sdp,
+            created_at: createdAt
+        )
+    }
+
+    @MainActor
+    func testDoubleAnswerAttemptPostsExactlyOneAcceptAndCreatesOnePeerConnection() async throws {
+        // Regression (live, Dec 10 2026): answering from inside
+        // the app took effect only after permission checks and a
+        // relay fetch, with the phase still `.incoming` throughout,
+        // so a second tap re-entered `answerCall`, built a second
+        // peer connection, and posted a second accept with a
+        // different SDP session id. Two concurrent answers must
+        // now produce exactly one engine and one accept.
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        var engineCount = 0
+        model.callEngineFactory = { engineCount += 1; return CallEngine() }
+        model.mediaPermissionRequester = { _ in true }
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(try await realOfferInvite(createdAt: now))
+        guard case .incoming = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        let sentBefore = capture.submitBodies.count
+        let first = Task { await model.answerCall() }
+        let second = Task { await model.answerCall() }
+        await first.value
+        await second.value
+        // A later sequential tap must be a no-op too.
+        await model.answerCall()
+        let records = try capture.submitBodies.dropFirst(sentBefore)
+            .map { try Calls.signal(inEnvelopeBytes: $0) }
+        XCTAssertEqual(records.filter { $0.kind == "accept" }.count, 1,
+                       "a double answer must post exactly one accept")
+        XCTAssertEqual(engineCount, 1,
+                       "a double answer must create exactly one peer connection")
+        guard case .connecting = model.callPhase else {
+            return XCTFail("expected connecting after one answer, got \(model.callPhase)")
+        }
+        await model.handleCallSignal(NodeCallSignal(
+            call_id: twFill(0x51, 16).twHex, kind: "end",
+            from_member_pubkey: twFill(0x61, 32).twHex,
+            from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
+        ))
+        XCTAssertEqual(model.callPhase, .idle)
+    }
+
+    @MainActor
+    func testAppAndCallKitAnswerRacePostsExactlyOneAccept() async throws {
+        // The other half of the race: an in-app answer and a
+        // CallKit answer for the same call arriving together must
+        // still produce one accept and one peer connection,
+        // whichever presentation wins.
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        var engineCount = 0
+        model.callEngineFactory = { engineCount += 1; return CallEngine() }
+        model.mediaPermissionRequester = { _ in true }
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(try await realOfferInvite(createdAt: now))
+        guard case .incoming = model.callPhase else {
+            return XCTFail("expected incoming, got \(model.callPhase)")
+        }
+        let sentBefore = capture.submitBodies.count
+        let appTap = Task { await model.answerCall(via: .app) }
+        let callKitTap = Task { await model.answerCall(via: .callKit) }
+        await appTap.value
+        await callKitTap.value
+        let records = try capture.submitBodies.dropFirst(sentBefore)
+            .map { try Calls.signal(inEnvelopeBytes: $0) }
+        XCTAssertEqual(records.filter { $0.kind == "accept" }.count, 1,
+                       "an app/CallKit answer race must post exactly one accept")
+        XCTAssertEqual(engineCount, 1,
+                       "an app/CallKit answer race must create exactly one peer connection")
+        await model.handleCallSignal(NodeCallSignal(
+            call_id: twFill(0x51, 16).twHex, kind: "end",
+            from_member_pubkey: twFill(0x61, 32).twHex,
+            from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
+        ))
+        XCTAssertEqual(model.callPhase, .idle)
+    }
+
+    @MainActor
+    func testDoubleStartCallPostsExactlyOneInviteAndCreatesOnePeerConnection() async throws {
+        // Mirror risk on the calling side: `startCall` also used
+        // to stay in its entry phase (`.idle`) across permission
+        // and device lookups, so a double-tap posted two invites
+        // under two call ids. Two concurrent starts must now
+        // produce one invite (one device) and one engine.
+        let capture = CallCapture()
+        let model = await enrolledCallModel(capture: capture)
+        var engineCount = 0
+        model.callEngineFactory = { engineCount += 1; return CallEngine() }
+        model.mediaPermissionRequester = { _ in true }
+        let partner = twFill(0x61, 32).twHex
+        let sentBefore = capture.submitBodies.count
+        let first = Task { await model.startCall(partnerHex: partner, media: .voice) }
+        let second = Task { await model.startCall(partnerHex: partner, media: .voice) }
+        await first.value
+        await second.value
+        let records = try capture.submitBodies.dropFirst(sentBefore)
+            .map { try Calls.signal(inEnvelopeBytes: $0) }
+        XCTAssertEqual(records.filter { $0.kind == "invite" }.count, 1,
+                       "a double-tap on Call must post exactly one invite per device")
+        XCTAssertEqual(engineCount, 1,
+                       "a double-tap on Call must create exactly one peer connection")
+        guard case .outgoing(let callId, _, _) = model.callPhase else {
+            return XCTFail("expected outgoing after one start, got \(model.callPhase)")
+        }
+        let now = UInt64(Date().timeIntervalSince1970)
+        await model.handleCallSignal(NodeCallSignal(
+            call_id: callId, kind: "end",
+            from_member_pubkey: partner,
+            from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
+        ))
+        XCTAssertEqual(model.callPhase, .idle)
     }
 
     @MainActor
