@@ -114,6 +114,47 @@ final class WatchPlayerTests: XCTestCase {
         XCTAssertFalse(chrome.isChromeVisible)
     }
 
+    // MARK: Not-ready watchdog (dead stream must not be silent)
+
+    func testNotReadyWatchdogUsesFiveSecondTimeoutAndExactMessage() {
+        XCTAssertEqual(PlayerStartWatchdog.timeout, 5)
+        XCTAssertEqual(PlayerStartWatchdog.notReadyMessage,
+                       "Playback never started — the stream did not answer")
+    }
+
+    func testNotReadyWatchdogFiresOnlyForStuckUnknownAtOrPastTimeout() {
+        // Just before the deadline: still waiting, no error.
+        XCTAssertFalse(PlayerStartWatchdog.shouldReportNotReady(readiness: .unknown, elapsed: 4.9))
+        XCTAssertFalse(PlayerStartWatchdog.shouldReportNotReady(readiness: .unknown, elapsed: 0))
+        // At and past the deadline, stuck in .unknown: report.
+        XCTAssertTrue(PlayerStartWatchdog.shouldReportNotReady(readiness: .unknown, elapsed: 5))
+        XCTAssertTrue(PlayerStartWatchdog.shouldReportNotReady(readiness: .unknown, elapsed: 30))
+        // A healthy stream that became ready never reports.
+        XCTAssertFalse(PlayerStartWatchdog.shouldReportNotReady(readiness: .readyToPlay, elapsed: 30))
+        // A failed item already reports via the .failed path.
+        XCTAssertFalse(PlayerStartWatchdog.shouldReportNotReady(readiness: .failed, elapsed: 30))
+    }
+
+    func testNotReadyWatchdogStartedAtNowForm() {
+        let t0 = Date(timeIntervalSince1970: 4_000)
+        XCTAssertFalse(PlayerStartWatchdog.shouldReportNotReady(
+            readiness: .unknown, startedAt: t0, now: t0.addingTimeInterval(4.9)))
+        XCTAssertTrue(PlayerStartWatchdog.shouldReportNotReady(
+            readiness: .unknown, startedAt: t0, now: t0.addingTimeInterval(5)))
+        XCTAssertFalse(PlayerStartWatchdog.shouldReportNotReady(
+            readiness: .readyToPlay, startedAt: t0, now: t0.addingTimeInterval(60)))
+    }
+
+    func testPlayerFailureLogNamesDomainCodeAndURLPath() {
+        let line = PlayerStartWatchdog.failureLog(
+            domain: "AVFoundationErrorDomain", code: -11800, urlPath: "/api/watch/stream/abc")
+        XCTAssertTrue(line.contains("domain=AVFoundationErrorDomain"))
+        XCTAssertTrue(line.contains("code=-11800"))
+        XCTAssertTrue(line.contains("path=/api/watch/stream/abc"))
+        // Empty path still names a hop, never a blank.
+        XCTAssertTrue(PlayerStartWatchdog.failureLog(domain: "D", code: 1, urlPath: "").contains("path=/"))
+    }
+
     // MARK: Resume seam (AppModel, stub transport)
 
     private final class ResumeCapture {

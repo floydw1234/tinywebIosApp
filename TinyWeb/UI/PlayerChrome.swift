@@ -48,6 +48,42 @@ struct PlayerChromeState: Equatable {
     }
 }
 
+// MARK: - Player start watchdog (pure)
+
+/// Readiness of an `AVPlayerItem`, mirrored without AVFoundation
+/// so the not-ready rule stays unit-testable.
+enum PlayerItemReadiness: Equatable {
+    case unknown
+    case readyToPlay
+    case failed
+}
+
+/// A stream the server accepted can sit in `.unknown` forever:
+/// the player never becomes ready, never fails, and the screen
+/// stays black with no error. After `timeout` still not ready
+/// is a failure the viewer must see, not a silent black screen.
+enum PlayerStartWatchdog {
+    static let timeout: TimeInterval = 5
+    static let notReadyMessage = "Playback never started — the stream did not answer"
+
+    /// True only for the stuck case: not ready, not already
+    /// failed (that path reports itself), at or past `timeout`.
+    static func shouldReportNotReady(readiness: PlayerItemReadiness, elapsed: TimeInterval) -> Bool {
+        readiness == .unknown && elapsed >= timeout
+    }
+
+    static func shouldReportNotReady(readiness: PlayerItemReadiness, startedAt: Date, now: Date) -> Bool {
+        shouldReportNotReady(readiness: readiness, elapsed: now.timeIntervalSince(startedAt))
+    }
+
+    /// One log line naming the broken hop: the error's domain
+    /// and code plus the failing URL's path (never the full URL,
+    /// which carries the stream token).
+    static func failureLog(domain: String, code: Int, urlPath: String) -> String {
+        "TV player item error domain=\(domain) code=\(code) path=\(urlPath.isEmpty ? "/" : urlPath)"
+    }
+}
+
 // MARK: - Skip math (pure)
 
 /// Skip/seek clamping for the ±10s/+30s transport and scrub paths.

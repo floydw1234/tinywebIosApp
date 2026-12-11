@@ -1,5 +1,6 @@
 import AVKit
 import Combine
+import os
 import SwiftUI
 import UIKit
 
@@ -392,7 +393,12 @@ struct TVPlayerView: View {
     @State private var lastSavedAt: Date = .distantPast
     @State private var timeObserver: Any?
     @State private var statusObserver: AnyCancellable?
+    @State private var errorObserver: AnyCancellable?
+    @State private var startWatchdogTask: Task<Void, Never>?
     @State private var endObserver: NSObjectProtocol?
+
+    private static let playerLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "TVPlayer")
     // Jellyfin chrome state
     @State private var chrome = PlayerChromeState()
     @State private var isScrubbing = false
@@ -471,15 +477,16 @@ struct TVPlayerView: View {
 
     @ViewBuilder
     private var playerArea: some View {
-        if let player {
-            TVPlayerSurface(player: player)
-                .ignoresSafeArea()
-        } else if let errorText {
+        if let errorText {
+            // An error must never hide behind a black player surface.
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.white)
                 Text(errorText).foregroundStyle(.white).multilineTextAlignment(.center)
             }
             .padding()
+        } else if let player {
+            TVPlayerSurface(player: player)
+                .ignoresSafeArea()
         } else {
             ProgressView().tint(.white)
         }
@@ -996,11 +1003,31 @@ struct TVPlayerView: View {
         await startPlayerForCurrentItem()
     }
 
+    private static func readiness(for status: AVPlayerItem.Status) -> PlayerItemReadiness {
+        switch status {
+        case .readyToPlay: return .readyToPlay
+        case .failed: return .failed
+        default: return .unknown
+        }
+    }
+
+    /// Logs the item error's domain/code and the failing URL
+    /// path, so the next dead stream names the broken hop.
+    private static func logPlayerItemError(_ playerItem: AVPlayerItem, url: URL) {
+        if let error = playerItem.error {
+            let nsError = error as NSError
+            playerLog.error("\(PlayerStartWatchdog.failureLog(domain: nsError.domain, code: nsError.code, urlPath: url.path), privacy: .public)")
+        } else {
+            playerLog.error("TV player item has no error (status \(playerItem.status.rawValue)) path=\(url.path, privacy: .public)")
+        }
+    }
+
     private func startPlayerForCurrentItem() async {
         guard let current = item else { errorText = "That item isn't on the shelf here."; return }
         do {
             tearDownPlayerOnly()
             didSeek = false
+            errorText = nil
             currentItemId = current.item_id
             let url = try await model.playbackURL(for: current)
             let playerItem = AVPlayerItem(url: url)
@@ -1018,12 +1045,43 @@ struct TVPlayerView: View {
                 .sink { status in
                     if status == .readyToPlay {
                         Task { @MainActor in
+                            startWatchdogTask?.cancel(); startWatchdogTask = nil
+                            // A stream that answers late clears the
+                            // watchdog message and plays as before.
+                            if errorText == PlayerStartWatchdog.notReadyMessage { errorText = nil }
                             trackTick += 1
                             seekToLiveAndMatch()
                         }
                     }
-                    else if status == .failed { Task { @MainActor in errorText = "Could not start playback." } }
+                    else if status == .failed {
+                        Task { @MainActor in
+                            startWatchdogTask?.cancel(); startWatchdogTask = nil
+                            Self.logPlayerItemError(playerItem, url: url)
+                            errorText = "Could not start playback."
+                        }
+                    }
                 }
+            // Observe the item's error directly, not only via
+            // status: some failures surface here first.
+            errorObserver = playerItem.publisher(for: \.error)
+                .sink { error in
+                    guard let error else { return }
+                    let nsError = error as NSError
+                    Self.playerLog.error("\(PlayerStartWatchdog.failureLog(domain: nsError.domain, code: nsError.code, urlPath: url.path), privacy: .public)")
+                }
+            // Not-ready watchdog: a dead stream can sit in
+            // .unknown forever (black screen, "Playing", 0:00).
+            // After the timeout, still not ready is an error.
+            let startedAt = Date()
+            startWatchdogTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(PlayerStartWatchdog.timeout * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                if PlayerStartWatchdog.shouldReportNotReady(
+                    readiness: Self.readiness(for: playerItem.status), startedAt: startedAt, now: Date()) {
+                    Self.logPlayerItemError(playerItem, url: url)
+                    errorText = PlayerStartWatchdog.notReadyMessage
+                }
+            }
             let interval = CMTime(seconds: 1, preferredTimescale: 600)
             timeObserver = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
                 Task { @MainActor in
@@ -1116,6 +1174,8 @@ struct TVPlayerView: View {
     }
 
     private func tearDownPlayerOnly() {
+        startWatchdogTask?.cancel(); startWatchdogTask = nil
+        errorObserver?.cancel(); errorObserver = nil
         statusObserver?.cancel(); statusObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
