@@ -723,50 +723,6 @@ public struct RevokeDeviceResult: Codable, Equatable {
     public var device_pubkey: String
 }
 
-/// Builds the parent authorization for `POST /devices/revoke`:
-/// the recorded parent's DEVICE key signs the TWDEVREVOKE digest
-/// for the child's device. `reason` must be the exact string the
-/// caller sends in the body (it is hashed into the digest).
-public func buildDeviceRevocationAuth(
-    parentDeviceSecretKey: Data,
-    parentMemberPubkey: Data,
-    parentDevicePubkey: Data,
-    memberPubkey: Data,
-    devicePubkey: Data,
-    reason: String,
-    timestamp: UInt64
-) throws -> DeviceRevocationAuth {
-    let digest = try Digests.deviceRevocationDigest(
-        memberPubkey: memberPubkey,
-        devicePubkey: devicePubkey,
-        revokedAt: timestamp,
-        reason: reason
-    )
-    let signature = try SodiumKit.signDetached(message: digest, secretKey: parentDeviceSecretKey)
-    return DeviceRevocationAuth(
-        parent_member_pubkey: parentMemberPubkey.twHex,
-        parent_device_pubkey: parentDevicePubkey.twHex,
-        timestamp: timestamp,
-        signature: signature.twHex
-    )
-}
-
-/// Parent authorization for `POST /devices/revoke`, mirroring
-/// `DeviceRevocationAuth` in deviceCert.ts.
-public struct DeviceRevocationAuth: Codable, Equatable {
-    public var parent_member_pubkey: String // hex
-    public var parent_device_pubkey: String // hex
-    public var timestamp: UInt64
-    public var signature: String // hex
-
-    public init(parent_member_pubkey: String, parent_device_pubkey: String, timestamp: UInt64, signature: String) {
-        self.parent_member_pubkey = parent_member_pubkey
-        self.parent_device_pubkey = parent_device_pubkey
-        self.timestamp = timestamp
-        self.signature = signature
-    }
-}
-
 // MARK: - Signed HTTP client
 
 /// Signed HTTP client over URLSession, mirroring `webui/src/api.ts`
@@ -2063,36 +2019,18 @@ public extension TinyWebClient {
         return reply.devices
     }
 
-    /// POST /devices/revoke, member mode (own devices only).
-    func revokeOwnDevice(memberPubkey: String, devicePubkey: String) async throws -> RevokeDeviceResult {
+    /// POST /devices/revoke, founder mode. The signed request
+    /// carries the founder's member key; the box checks that
+    /// the signer is the founder and that the target member is
+    /// not the founder. There is no member (self) mode and no
+    /// parent mode: only the founder may revoke.
+    func revokeDevice(memberPubkey: String, devicePubkey: String) async throws -> RevokeDeviceResult {
         try await performJSON(makeRequest(
             method: "POST", nodePath: "/devices/revoke",
             body: jsonBody([
                 "member_pubkey": memberPubkey,
                 "device_pubkey": devicePubkey,
                 "reason": "",
-            ]),
-            contentType: "application/json", signed: true
-        ))
-    }
-
-    /// POST /devices/revoke, parent mode (see `buildDeviceRevocationAuth`).
-    func revokeDeviceAsParent(
-        memberPubkey: String,
-        devicePubkey: String,
-        reason: String,
-        auth: DeviceRevocationAuth
-    ) async throws -> RevokeDeviceResult {
-        try await performJSON(makeRequest(
-            method: "POST", nodePath: "/devices/revoke",
-            body: jsonBody([
-                "member_pubkey": memberPubkey,
-                "device_pubkey": devicePubkey,
-                "reason": reason,
-                "parent_member_pubkey": auth.parent_member_pubkey,
-                "parent_device_pubkey": auth.parent_device_pubkey,
-                "timestamp": NSNumber(value: auth.timestamp),
-                "signature": auth.signature,
             ]),
             contentType: "application/json", signed: true
         ))

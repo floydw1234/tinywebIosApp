@@ -599,13 +599,19 @@ public final class AppModel: ObservableObject {
     private var householdDeviceCache: [String: [String]] = [:]
     @Published public private(set) var householdMembers: [HouseholdMember] = []
 
-    // Your devices (Settings: list + revoke my own devices)
+    // Your devices (Settings: read-only list of my own devices)
     /// My own devices from `GET /devices?member=`; last good list
     /// is kept on a failed reload so a failure never looks empty.
+    /// There is no revoke action here: only the founder can
+    /// revoke a device, and never their own.
     @Published public private(set) var myDevices: [NodeDevice] = []
     /// Plain-words failure for the Your devices section (a failed
-    /// load or a refused revoke); nil when the last one worked.
+    /// load); nil when the last one worked.
     @Published public private(set) var myDevicesError: String?
+    /// Plain-words failure for the last founder revoke attempt
+    /// (local gating refusal or a box refusal); nil when the
+    /// last one worked. Never silent.
+    @Published public private(set) var deviceRevokeError: String?
     /// True while `loadMyDevices()` is in flight.
     @Published public private(set) var isLoadingMyDevices: Bool = false
 
@@ -1322,6 +1328,7 @@ public final class AppModel: ObservableObject {
         housePath = []; houseBadges = [:]; houseRecentMessages = []
         householdMembers = []; householdDeviceCache = [:]
         myDevices = []; myDevicesError = nil; isLoadingMyDevices = false
+        deviceRevokeError = nil
         backupKeyStatus = nil; backupKeyError = nil; isBackupKeyBusy = false
         pendingBackupFileData = nil; pendingBackupFileURL = nil
         backupRecoveryError = nil; isRecoveringWithBackup = false
@@ -3758,39 +3765,63 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Revokes one of my own devices (`POST /devices/revoke`,
-    /// member mode), then reloads the list so the screen shows
-    /// the box's state. The box answers "revoked" or
-    /// "already_revoked"; both are success here. This phone's
-    /// own device is refused locally: revoking it would lock
-    /// me out with no way back in from the app. Failures are
-    /// surfaced in plain words, never swallowed.
-    public func revokeMyDevice(_ device: NodeDevice) async {
-        guard !isThisPhone(device) else {
-            let message = "You can't revoke this phone — it's the one you're using."
-            myDevicesError = message
+    /// Whether this viewer may revoke `target` member's devices:
+    /// founder only, founder never a target. Mirrors the
+    /// monitoring master-switch gate (`canChangeMonitoring`).
+    public func canRevokeDevice(target: FamilyMemberRole) -> Bool {
+        FamilyPermissions.canRevokeDevice(
+            viewerRole: myFamilyRole, viewerMember: myPubkeyHex, target: target)
+    }
+
+    /// Devices the box lists for `member`, for the founder
+    /// revoke list in their permissions sheet.
+    public func householdDevices(forMember member: String) -> [NodeDevice] {
+        householdMembers.first {
+            $0.member.caseInsensitiveCompare(member) == .orderedSame
+        }?.devices ?? []
+    }
+
+    /// Revokes one device of another member (`POST
+    /// /devices/revoke`, founder mode), then reloads so the
+    /// screen shows the box's state. Only the founder may do
+    /// this; the founder is never a valid target, including by
+    /// themself, and there is no self-revocation. The box
+    /// answers "revoked" or "already_revoked"; both are success
+    /// here. Every refusal — local gating or the box's — is
+    /// surfaced in plain words, never swallowed. Returns true
+    /// when the box accepted the revoke.
+    @discardableResult
+    public func revokeDevice(memberPubkey: String, device: NodeDevice) async -> Bool {
+        guard let target = familyRoles.first(where: {
+            $0.member.caseInsensitiveCompare(memberPubkey) == .orderedSame
+        }), canRevokeDevice(target: target) else {
+            let message = "Only the founder can revoke a device."
+            deviceRevokeError = message
             errorMessage = message
-            return
+            return false
         }
-        guard let client = signedClient, let me = myPubkeyHex else {
+        guard let client = signedClient else {
             let message = "Not connected to the family box."
-            myDevicesError = message
+            deviceRevokeError = message
             errorMessage = message
-            return
+            return false
         }
         let generation = familyGeneration
+        deviceRevokeError = nil
         do {
-            _ = try await client.revokeOwnDevice(
-                memberPubkey: me, devicePubkey: device.device_pubkey)
+            _ = try await client.revokeDevice(
+                memberPubkey: memberPubkey, devicePubkey: device.device_pubkey)
         } catch {
-            guard isCurrentFamily(generation: generation, client: client) else { return }
+            guard isCurrentFamily(generation: generation, client: client) else { return false }
             let message = FriendlyError.message(for: error)
-            myDevicesError = message
+            deviceRevokeError = message
             errorMessage = message
-            return
+            return false
         }
-        guard isCurrentFamily(generation: generation, client: client) else { return }
+        guard isCurrentFamily(generation: generation, client: client) else { return false }
+        await loadHouseholdMembers()
         await loadMyDevices()
+        return true
     }
 
     // MARK: Backup key (brief BK2)
