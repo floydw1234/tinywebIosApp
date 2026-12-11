@@ -203,6 +203,9 @@ struct MemberPermissionsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showRemoveConfirmation = false
     @State private var sponsorMemberId: String?
+    /// The device whose "Revoke access" tap is awaiting its
+    /// hard confirmation; nil when no confirmation is shown.
+    @State private var devicePendingRevoke: NodeDevice?
 
     var body: some View {
         NavigationStack {
@@ -228,6 +231,9 @@ struct MemberPermissionsSheet: View {
                                 if FamilyPermissions.canChangeVisibility(
                                     viewerRole: model.myFamilyRole, target: currentTarget) {
                                     visibilityPicker
+                                }
+                                if model.canRevokeDevice(target: currentTarget) {
+                                    devicesSection
                                 }
                                 if FamilyPermissions.canRemove(
                                     viewerRole: model.myFamilyRole,
@@ -257,6 +263,25 @@ struct MemberPermissionsSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .task { await model.loadHouseholdMembers() }
+            .confirmationDialog(
+                "Revoke this device?",
+                isPresented: revokeConfirmationBinding,
+                titleVisibility: .visible
+            ) {
+                Button("Revoke access", role: .destructive) {
+                    if let device = devicePendingRevoke {
+                        Task {
+                            await model.revokeDevice(
+                                memberPubkey: target.member, device: device)
+                        }
+                    }
+                    devicePendingRevoke = nil
+                }
+                Button("Cancel", role: .cancel) { devicePendingRevoke = nil }
+            } message: {
+                Text("It will no longer be able to use tinyweb. This cannot be undone from the app.")
             }
             .confirmationDialog(
                 "Remove \(displayName) from the household?",
@@ -347,6 +372,61 @@ struct MemberPermissionsSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// Founder-only device list for this member: every active
+    /// device gets a Revoke action; revoked ones are shown as
+    /// revoked with no action. Shown only when
+    /// `model.canRevokeDevice(target:)` is true, so the founder
+    /// themself never appears here as a target.
+    @ViewBuilder
+    private var devicesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Devices").font(.subheadline).foregroundStyle(.secondary)
+            if let error = model.deviceRevokeError {
+                Text(error)
+                    .font(.subheadline).foregroundStyle(.red)
+            }
+            let devices = model.householdDevices(forMember: currentTarget.member)
+            if devices.isEmpty {
+                Text("No devices found.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(devices, id: \.device_pubkey) { device in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(deviceLabel(device)).font(.subheadline)
+                        if device.status == "revoked" {
+                            Text("Revoked")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if device.status != "revoked" {
+                        Button {
+                            devicePendingRevoke = device
+                        } label: {
+                            Text("Revoke access").foregroundStyle(.red)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.subheadline)
+                    }
+                }
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func deviceLabel(_ device: NodeDevice) -> String {
+        let label = device.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return label.isEmpty ? TinyWebHex.short(device.device_pubkey) : label
+    }
+
+    private var revokeConfirmationBinding: Binding<Bool> {
+        Binding(
+            get: { devicePendingRevoke != nil },
+            set: { if !$0 { devicePendingRevoke = nil } }
+        )
     }
 
     private var removeButton: some View {

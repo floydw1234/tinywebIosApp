@@ -552,4 +552,26 @@ public enum FamilyPermissions {
     public static func canChangeMonitoring(viewerRole: FamilyRole?) -> Bool {
         viewerRole == .founder
     }
+
+    /// Whether revoke controls exist at all for this viewer:
+    /// founder only, mirroring `canChangeMonitoring`. There is
+    /// no self-revocation and no parent/super-user revocation.
+    public static func canRevokeDevices(viewerRole: FamilyRole?) -> Bool {
+        viewerRole == .founder
+    }
+
+    /// Whether the viewer may revoke this target member's
+    /// devices: only the founder, and the founder is never a
+    /// valid target, including by themself.
+    public static func canRevokeDevice(
+        viewerRole: FamilyRole?, viewerMember: String?, target: FamilyMemberRole
+    ) -> Bool {
+        guard viewerRole == .founder else { return false }
+        guard target.role != .founder else { return false }
+        if let viewerMember,
+           target.member.caseInsensitiveCompare(viewerMember) == .orderedSame {
+            return false
+        }
+        return true
+    }
 }
