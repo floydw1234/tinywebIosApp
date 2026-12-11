@@ -166,6 +166,50 @@ final class RemoteInviteTests: XCTestCase {
                      "redeem must be unauthenticated")
     }
 
+    func testRemoteAddPutAndInviteIssueAndCancelRequests() async throws {
+        var seen: [(String, String, Data?)] = []
+        let client = stubClient { request in
+            seen.append((request.httpMethod ?? "", request.url?.path ?? "", request.httpBody))
+            return (200, Data(#"{"ok":true}"#.utf8))
+        }
+        let identity = TinyWebIdentity(
+            member: try SodiumKit.generateSignKeyPair(),
+            device: try SodiumKit.generateSignKeyPair())
+        let signed = client.withIdentity(identity)
+        try await signed.setRemoteAdd(enabled: true)
+        let body = RemoteInviteIssueBody(
+            invite_id: "000102030405060708090a0b0c0d0e0f", role: "user",
+            membership_kind: "resident", expires_at: 1_700_086_400,
+            signature: "aa", household_id: "h1", verifier_hash: "bb",
+            sealed_payload: "cc")
+        try await signed.issueRemoteInvite(body)
+        try await signed.cancelRemoteInvite(inviteId: "000102030405060708090a0b0c0d0e0f")
+        XCTAssertEqual(seen.count, 3)
+        XCTAssertEqual(seen[0].0, "PUT")
+        XCTAssertTrue(seen[0].1.hasSuffix("/family/remote-add"))
+        let putJSON = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: XCTUnwrap(seen[0].2)) as? [String: Any])
+        XCTAssertEqual(putJSON["enabled"] as? Bool, true)
+        XCTAssertEqual(seen[1].0, "POST")
+        XCTAssertTrue(seen[1].1.hasSuffix("/enroll/remote-invite"))
+        let issueJSON = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: XCTUnwrap(seen[1].2)) as? [String: Any])
+        XCTAssertEqual(issueJSON["invite_id"] as? String, "000102030405060708090a0b0c0d0e0f")
+        XCTAssertEqual(issueJSON["role"] as? String, "user")
+        XCTAssertEqual(issueJSON["membership_kind"] as? String, "resident")
+        XCTAssertEqual(issueJSON["household_id"] as? String, "h1")
+        XCTAssertEqual(issueJSON["verifier_hash"] as? String, "bb")
+        XCTAssertEqual(issueJSON["sealed_payload"] as? String, "cc")
+        XCTAssertNotNil(issueJSON["expires_at"])
+        XCTAssertNotNil(issueJSON["signature"])
+        XCTAssertEqual(seen[2].0, "POST")
+        XCTAssertTrue(seen[2].1.hasSuffix("/enroll/remote-invite/cancel"))
+        let cancelJSON = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: XCTUnwrap(seen[2].2)) as? [String: Any])
+        XCTAssertEqual(cancelJSON["invite_id"] as? String, "000102030405060708090a0b0c0d0e0f")
+        XCTAssertEqual(cancelJSON.count, 1)
+    }
+
     func testIssueBodyEncodingOmitsSponsorForNonFledgling() throws {
         let body = RemoteInviteIssueBody(
             invite_id: "00", role: "user", membership_kind: "resident",
