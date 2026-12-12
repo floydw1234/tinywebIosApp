@@ -941,6 +941,27 @@ public final class AppModel: ObservableObject {
         FeatureRegistry.isBedroomsVisible(
             config: familyConfig, isEnrolled: hasEnrolledFamily)
             && !isHelperMembership
+            && NeighborhoodPolicy.showsBedrooms(isClan: isClanFamily)
+    }
+
+    // MARK: Neighborhood (clan)
+
+    /// True when the active record is a clan record. Every
+    /// loader already talks to the active record's node base, so
+    /// a clan record re-aims bulletin, messages, photos, events
+    /// and announcements at the clan dataset with no new client.
+    public var isClanFamily: Bool { activeFamily?.isClan == true }
+
+    /// This phone's role in the ACTIVE family's roster. For a
+    /// clan record that is the clan roster — authorization in
+    /// the neighborhood never reads a home roster.
+    public var isClanAdmin: Bool { isClanFamily && isFamilyAdmin }
+
+    /// Who may post an announcement in the active space:
+    /// household parents at home, clan admins in the clan.
+    public var canPostAnnouncement: Bool {
+        NeighborhoodPolicy.canPostAnnouncement(
+            isClan: isClanFamily, role: myFamilyRole)
     }
 
     /// Household title for one family: the live config name for
@@ -958,7 +979,8 @@ public final class AppModel: ObservableObject {
     public var houseLayout: HouseLayout {
         HouseViewModel.layout(
             users: users, groups: groups, conversations: conversations,
-            myPubkeyHex: myPubkeyHex, includeBedrooms: !isHelperMembership)
+            myPubkeyHex: myPubkeyHex,
+            includeBedrooms: !isHelperMembership && !isClanFamily)
     }
 
     /// True when this member is a household parent: a founder or
@@ -1557,7 +1579,8 @@ public final class AppModel: ObservableObject {
     /// Builds one `FamilyRecord` from a finished temp-store
     /// flow (fresh keys for the new family, read back whole).
     private func newFamilyRecord(
-        nodeURL: URL, tempStore: InMemoryEnrollmentStore
+        nodeURL: URL, tempStore: InMemoryEnrollmentStore,
+        kind: FamilyKind? = nil
     ) throws -> FamilyRecord {
         guard let newMeta = try tempStore.loadMeta() else {
             throw EnrollmentError.noIdentity
@@ -1567,7 +1590,7 @@ public final class AppModel: ObservableObject {
             meta: newMeta,
             memberSeed: try tempStore.loadMemberSeed(),
             deviceSeed: try tempStore.loadDeviceSeed(),
-            kind: FamilyRecord.kind(forNodeURL: nodeURL)
+            kind: kind ?? FamilyRecord.kind(forNodeURL: nodeURL)
         )
     }
 
@@ -1607,6 +1630,45 @@ public final class AppModel: ObservableObject {
         let label = Self.currentDeviceLabel()
         beginLoading(); defer { endLoading() }
         switch route {
+        case .clanSetup(let nodeURL):
+            let tempStore = InMemoryEnrollmentStore()
+            let tempManager = enrollmentManager.managerForFamily(
+                store: tempStore, nodeURL: nodeURL)
+            do {
+                _ = try await tempManager.setupFounder(
+                    displayName: name, deviceLabel: label
+                )
+                let record = try newFamilyRecord(
+                    nodeURL: nodeURL, tempStore: tempStore, kind: .clan)
+                try familyStore.addFamily(record, makeActive: false)
+                await switchFamily(id: record.id)
+                if familyStore.activeFamilyId == record.id {
+                    entryRoute = nil
+                }
+            } catch {
+                surface(error)
+            }
+        case .clanInvite(let nodeURL, let inviteId):
+            let tempStore = InMemoryEnrollmentStore()
+            let tempManager = enrollmentManager.managerForFamily(
+                store: tempStore, nodeURL: nodeURL)
+            do {
+                _ = try tempManager.createIdentity(
+                    displayName: name, deviceLabel: label
+                )
+                let record = try newFamilyRecord(
+                    nodeURL: nodeURL, tempStore: tempStore, kind: .clan)
+                try familyStore.addFamily(record, makeActive: false)
+                let savedManager = enrollmentManager.managerForFamily(
+                    store: familyStore.store(for: record.id), nodeURL: nodeURL)
+                _ = try await savedManager.begin(inviteId: inviteId)
+                await switchFamily(id: record.id)
+                if familyStore.activeFamilyId == record.id {
+                    entryRoute = nil
+                }
+            } catch {
+                surface(error)
+            }
         case .setup(let nodeURL):
             let tempStore = InMemoryEnrollmentStore()
             let tempManager = enrollmentManager.managerForFamily(
@@ -2152,15 +2214,18 @@ public final class AppModel: ObservableObject {
             RefreshStepWork(name: "Conversations", idempotent: true) { await self.loadConversations() },
             RefreshStepWork(name: "Groups", idempotent: true) { await self.loadGroups() },
             RefreshStepWork(name: "Events", idempotent: true) { await self.loadEvents() },
-            RefreshStepWork(name: "Locations", idempotent: true) { await self.loadLocations() },
             RefreshStepWork(name: "New messages", idempotent: true) { await self.loadHouseRecentMessages() },
             householdStep,
             announcementsStep,
             RefreshStepWork(name: "People & permissions", idempotent: true) { await self.loadFamilyPermissions() },
+            RefreshStepWork(name: "Photo wall", idempotent: true) { await self.refreshPhotoPosts() },
+        ] + (isClanFamily ? [] : [
+            // Household operations stay home (Dec 3): no chores,
+            // games or locations refresh against the clan dataset.
+            RefreshStepWork(name: "Locations", idempotent: true) { await self.loadLocations() },
             RefreshStepWork(name: "Chores", idempotent: true) { await self.loadChores() },
             RefreshStepWork(name: "Games", idempotent: false) { await self.refreshGames() },
-            RefreshStepWork(name: "Photo wall", idempotent: true) { await self.refreshPhotoPosts() },
-        ]
+        ])
         // Family settings runs alone first: its TLS self-heal can
         // rebuild `signedClient`, and every other loader captures
         // the client at entry and drops its result if the client
@@ -2366,6 +2431,29 @@ public final class AppModel: ObservableObject {
         do { fetchedRoles = try await client.getFamilyRoles() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
             if firstErrorObject == nil { firstErrorObject = error }
+        }
+        if isClanFamily {
+            // Clan: roster only. No visibility/monitoring fetch —
+            // there are no monitoring concepts in the neighborhood,
+            // and a home visibility level never leaks in here (the
+            // Dec 9 carry rule lives in NeighborhoodPolicy).
+            guard isCurrentFamily(generation: generation, client: client) else { return }
+            if let firstError {
+                familyPermissionsError = firstError
+                if let firstErrorObject {
+                    RefreshStepContext.record(error: firstErrorObject, message: nil)
+                }
+                return
+            }
+            if let fetchedRoles {
+                familyRoles = fetchedRoles
+                familyVisibility = []
+                familyMonitoring = nil
+                familyVisibilityMonitoringEnabled = nil
+                persistMyMembershipKind(myFamilyMemberRole?.membershipKind)
+            }
+            familyPermissionsError = nil
+            return
         }
         do {
             // Admins list every setting; anyone else may only
@@ -2735,6 +2823,7 @@ public final class AppModel: ObservableObject {
     /// Loads flag counts for every `user`-role member (best
     /// effort: a 403 simply leaves no badge).
     public func loadMonitoringFlagCounts() async {
+        guard !isClanFamily else { monitoringFlagCounts = [:]; return }
         guard let client = signedClient else { return }
         let generation = familyGeneration
         var counts: [String: Int] = [:]
@@ -4139,8 +4228,10 @@ public final class AppModel: ObservableObject {
             intercomNotice = "That announcement is too long."
             return
         }
-        guard iAmHouseholdParent else {
-            intercomNotice = "Only parents can use the intercom."
+        guard canPostAnnouncement else {
+            intercomNotice = isClanFamily
+                ? "Only clan admins can announce here."
+                : "Only parents can use the intercom."
             return
         }
         guard let client = signedClient else {
