@@ -30,8 +30,11 @@ struct HouseView: View {
                         // ids for games, joining or settings, so
                         // there is nothing to gate them on (see
                         // FeatureRegistry.isHouseRoomVisible).
-                        if FeatureRegistry.isBedroomsVisible(
-                            config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                        if let helperCaption = model.helperMembershipCaption {
+                            Text(helperCaption)
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        if model.showsBedroomRooms {
                             bedroomsSection
                         }
                         if FeatureRegistry.isLivingRoomVisible(
@@ -781,9 +784,17 @@ struct FrontDoorView: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(family.meta.displayName)
+                                Text(model.householdDisplayName(for: family))
                                 Text(family.nodeURLString)
                                     .font(.caption).foregroundStyle(.secondary)
+                                if let kindCaption = family.kindCaption {
+                                    Text(kindCaption)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if let membershipCaption = family.membershipCaption {
+                                    Text(membershipCaption)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             if family.id == model.activeFamilyId {
