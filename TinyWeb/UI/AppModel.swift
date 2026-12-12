@@ -921,12 +921,44 @@ public final class AppModel: ObservableObject {
     /// any family exists on this phone.
     public var houseFamilyId: String? { familyStore.activeFamilyId }
 
+    /// True when this phone helps run the active house: the
+    /// box reported a `helper` membership kind for it, live from
+    /// the loaded roles or cached on the family record.
+    public var isHelperMembership: Bool {
+        if let entry = myFamilyMemberRole { return entry.isHelper }
+        return activeFamily?.isHelperMembership == true
+    }
+
+    /// Plain caption for a helper membership, else nil.
+    public var helperMembershipCaption: String? {
+        isHelperMembership ? "you help run this house" : nil
+    }
+
+    /// Whether the bedroom rooms show for the active family:
+    /// the family-config rule, and never for a helper, who has
+    /// no bedroom in a house they only help run.
+    public var showsBedroomRooms: Bool {
+        FeatureRegistry.isBedroomsVisible(
+            config: familyConfig, isEnrolled: hasEnrolledFamily)
+            && !isHelperMembership
+    }
+
+    /// Household title for one family: the live config name for
+    /// the active family, else the name cached on its record,
+    /// else your display name in that family.
+    public func householdDisplayName(for family: FamilyRecord) -> String {
+        if family.id == activeFamilyId, let live = familyConfig.trimmedHouseholdName {
+            return live
+        }
+        return family.householdDisplayName
+    }
+
     /// Bedrooms, bulletin and other groups derived from the
-    /// loaded family data.
+    /// loaded family data. A helper gets no bedroom doors.
     public var houseLayout: HouseLayout {
         HouseViewModel.layout(
             users: users, groups: groups, conversations: conversations,
-            myPubkeyHex: myPubkeyHex)
+            myPubkeyHex: myPubkeyHex, includeBedrooms: !isHelperMembership)
     }
 
     /// True when this member is a household parent: a founder or
@@ -1534,8 +1566,29 @@ public final class AppModel: ObservableObject {
             nodeURLString: nodeURL.absoluteString,
             meta: newMeta,
             memberSeed: try tempStore.loadMemberSeed(),
-            deviceSeed: try tempStore.loadDeviceSeed()
+            deviceSeed: try tempStore.loadDeviceSeed(),
+            kind: FamilyRecord.kind(forNodeURL: nodeURL)
         )
+    }
+
+    /// Caches the node-side household name on the active record
+    /// so the switcher can name it after a switch or relaunch.
+    private func persistHouseholdName(_ name: String?) {
+        guard let name, let activeId = familyStore.activeFamilyId,
+              var record = familyStore.record(id: activeId),
+              record.householdName != name else { return }
+        record.householdName = name
+        try? familyStore.updateFamily(record)
+    }
+
+    /// Caches this phone's membership kind on the active record
+    /// so the helper caption survives a switch or relaunch.
+    private func persistMyMembershipKind(_ kind: String?) {
+        guard let activeId = familyStore.activeFamilyId,
+              var record = familyStore.record(id: activeId),
+              record.myMembershipKind != kind else { return }
+        record.myMembershipKind = kind
+        try? familyStore.updateFamily(record)
     }
 
     /// The one action on the name step: sets up a new family
@@ -2166,6 +2219,7 @@ public final class AppModel: ObservableObject {
             let fetched = try await client.fetchFamilyConfig()
             guard isCurrentFamily(generation: generation, client: client) else { return }
             familyConfig = fetched
+            persistHouseholdName(fetched.trimmedHouseholdName)
             configWarning = nil
         } catch {
             guard isCurrentFamily(generation: generation, client: client) else { return }
@@ -2184,6 +2238,7 @@ public final class AppModel: ObservableObject {
                         let retried = try await retryClient.fetchFamilyConfig()
                         guard generation == familyGeneration else { return }
                         familyConfig = retried
+                        persistHouseholdName(retried.trimmedHouseholdName)
                         configWarning = nil
                         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
                             selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
@@ -2346,6 +2401,7 @@ public final class AppModel: ObservableObject {
             familyVisibility = fetchedVisibility
             familyMonitoring = fetchedMonitoring
             familyVisibilityMonitoringEnabled = fetchedVisibilityMonitoringEnabled
+            persistMyMembershipKind(myFamilyMemberRole?.membershipKind)
         }
         familyPermissionsError = nil
     }
@@ -2655,9 +2711,9 @@ public final class AppModel: ObservableObject {
                 inviteId: link.inviteId, wordKeyHex: wordKey.twHex,
                 memberPubkey: meta.memberPubkey, devicePubkey: meta.devicePubkey,
                 displayName: name, deviceCertHex: cert.encoded().twHex)
-            _ = result
             try tempManager.markEnrolledAfterRemoteRedeem()
-            let record = try newFamilyRecord(nodeURL: nodeURL, tempStore: tempStore)
+            var record = try newFamilyRecord(nodeURL: nodeURL, tempStore: tempStore)
+            record.myMembershipKind = result.membership_kind
             try familyStore.addFamily(record, makeActive: false)
             await switchFamily(id: record.id)
             if familyStore.activeFamilyId == record.id {

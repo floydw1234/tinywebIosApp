@@ -25,6 +25,15 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
     /// This phone's device seed in this family (32 bytes).
     public var deviceSeed: Data?
     public var kind: FamilyKind
+    /// Node-side household name from `GET /household/config`
+    /// (`household_name`), cached when that family's config is
+    /// fetched so the switcher can name every family, not only
+    /// the active one. Nil until the box names the household.
+    public var householdName: String?
+    /// This phone's membership kind in this family as the box
+    /// last reported it (`membership_kind`: `resident`/`helper`),
+    /// cached when roles load. Nil until roles are known.
+    public var myMembershipKind: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -32,7 +41,9 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         meta: EnrollmentMeta,
         memberSeed: Data? = nil,
         deviceSeed: Data? = nil,
-        kind: FamilyKind = .home
+        kind: FamilyKind = .home,
+        householdName: String? = nil,
+        myMembershipKind: String? = nil
     ) {
         self.id = id
         self.nodeURLString = nodeURLString
@@ -40,10 +51,13 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         self.memberSeed = memberSeed
         self.deviceSeed = deviceSeed
         self.kind = kind
+        self.householdName = householdName
+        self.myMembershipKind = myMembershipKind
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, nodeURLString, meta, memberSeed, deviceSeed, kind
+        case householdName, myMembershipKind
     }
 
     public init(from decoder: Decoder) throws {
@@ -54,6 +68,8 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         memberSeed = try container.decodeIfPresent(Data.self, forKey: .memberSeed)
         deviceSeed = try container.decodeIfPresent(Data.self, forKey: .deviceSeed)
         kind = try container.decodeIfPresent(FamilyKind.self, forKey: .kind) ?? .home
+        householdName = try container.decodeIfPresent(String.self, forKey: .householdName)
+        myMembershipKind = try container.decodeIfPresent(String.self, forKey: .myMembershipKind)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -64,6 +80,8 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         try container.encodeIfPresent(memberSeed, forKey: .memberSeed)
         try container.encodeIfPresent(deviceSeed, forKey: .deviceSeed)
         try container.encode(kind, forKey: .kind)
+        try container.encodeIfPresent(householdName, forKey: .householdName)
+        try container.encodeIfPresent(myMembershipKind, forKey: .myMembershipKind)
     }
 
     public var nodeURL: URL {
@@ -80,6 +98,59 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         case .hosted: return "Hosted family"
         case .clan: return "Clan"
         }
+    }
+
+    /// The dataset name when the node address is a hosted base
+    /// (`<box URL>/d/<name>`), else nil. The name is one path
+    /// segment after a `d` segment, exactly as the box routes it.
+    public var hostedDatasetName: String? {
+        Self.hostedDatasetName(forNodeURLString: nodeURLString)
+    }
+
+    public var isHostedBase: Bool { hostedDatasetName != nil }
+
+    public static func hostedDatasetName(forNodeURLString value: String) -> String? {
+        guard let url = URL(string: value) else { return nil }
+        return hostedDatasetName(forNodeURL: url)
+    }
+
+    public static func hostedDatasetName(forNodeURL url: URL) -> String? {
+        let segments = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard segments.count >= 2 else { return nil }
+        for index in segments.indices.dropLast() where segments[index] == "d" {
+            let name = segments[index + 1]
+            if !name.isEmpty { return name }
+        }
+        return nil
+    }
+
+    /// Kind implied by a node address: a `/d/<name>` hosted base
+    /// is a hosted family; anything else is a home family. Clan
+    /// records are never inferred from an address.
+    public static func kind(forNodeURL url: URL) -> FamilyKind {
+        hostedDatasetName(forNodeURL: url) != nil ? .hosted : .home
+    }
+
+    /// Title for the switcher and Settings: the node-side
+    /// household name when known, else your display name there.
+    public var householdDisplayName: String {
+        if let householdName {
+            let trimmed = householdName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return meta.displayName
+    }
+
+    /// True when the box last reported this phone as a helper
+    /// in this family.
+    public var isHelperMembership: Bool {
+        myMembershipKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "helper"
+    }
+
+    /// Plain caption for a helper membership, else nil.
+    public var membershipCaption: String? {
+        isHelperMembership ? "you help run this house" : nil
     }
 
     public var isEnrolled: Bool { meta.phase == .enrolled }

@@ -353,20 +353,25 @@ public struct RemoteInviteStatus: Codable, Equatable {
     public var failed_attempts: Int
     public var failed_attempts_max: Int
     public var sealed_payload: String?
+    public var remote_added: Bool?
+    public var remote_added_at: UInt64?
 
     public init(invite_id: String? = nil, role: String? = nil, membership_kind: String? = nil,
                 sponsor: String? = nil, issuer: String? = nil, household_id: String? = nil,
                 expires_at: UInt64? = nil, failed_attempts: Int = 0,
-                failed_attempts_max: Int = 5, sealed_payload: String? = nil) {
+                failed_attempts_max: Int = 5, sealed_payload: String? = nil,
+                remote_added: Bool? = nil, remote_added_at: UInt64? = nil) {
         self.invite_id = invite_id; self.role = role; self.membership_kind = membership_kind
         self.sponsor = sponsor; self.issuer = issuer; self.household_id = household_id
         self.expires_at = expires_at; self.failed_attempts = failed_attempts
         self.failed_attempts_max = failed_attempts_max; self.sealed_payload = sealed_payload
+        self.remote_added = remote_added; self.remote_added_at = remote_added_at
     }
 
     private enum CodingKeys: String, CodingKey {
         case invite_id, role, membership_kind, sponsor, issuer, household_id
         case expires_at, failed_attempts, failed_attempts_max, sealed_payload
+        case remote_added, remote_added_at
         case invite, outstanding, remote_invite
     }
 
@@ -388,6 +393,8 @@ public struct RemoteInviteStatus: Codable, Equatable {
         failed_attempts = try c.decodeIfPresent(Int.self, forKey: .failed_attempts) ?? 0
         failed_attempts_max = try c.decodeIfPresent(Int.self, forKey: .failed_attempts_max) ?? 5
         sealed_payload = try c.decodeIfPresent(String.self, forKey: .sealed_payload)
+        remote_added = try c.decodeIfPresent(Bool.self, forKey: .remote_added)
+        remote_added_at = try c.decodeIfPresent(UInt64.self, forKey: .remote_added_at)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -402,6 +409,8 @@ public struct RemoteInviteStatus: Codable, Equatable {
         try c.encode(failed_attempts, forKey: .failed_attempts)
         try c.encode(failed_attempts_max, forKey: .failed_attempts_max)
         try c.encodeIfPresent(sealed_payload, forKey: .sealed_payload)
+        try c.encodeIfPresent(remote_added, forKey: .remote_added)
+        try c.encodeIfPresent(remote_added_at, forKey: .remote_added_at)
     }
 
     public var hasInvite: Bool { invite_id?.isEmpty == false }
@@ -414,9 +423,21 @@ public struct RemoteRedeemResult: Codable, Equatable {
     public var sponsor: String?
     public var household_id: String?
     public var member_pubkey: String?
+    /// Remote-added fields the box sends on a redeem, kept so
+    /// they are not dropped in decoding.
+    public var remote_added: Bool?
+    public var remote_added_at: UInt64?
     public init(status: String? = nil, role: String? = nil, membership_kind: String? = nil,
-                sponsor: String? = nil, household_id: String? = nil, member_pubkey: String? = nil) {
+                sponsor: String? = nil, household_id: String? = nil, member_pubkey: String? = nil,
+                remote_added: Bool? = nil, remote_added_at: UInt64? = nil) {
         self.status = status; self.role = role; self.membership_kind = membership_kind
         self.sponsor = sponsor; self.household_id = household_id; self.member_pubkey = member_pubkey
+        self.remote_added = remote_added; self.remote_added_at = remote_added_at
+    }
+
+    /// True when this redeem created a helper membership.
+    public var isHelperMembership: Bool {
+        membership_kind?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "helper"
     }
 }

@@ -323,13 +323,16 @@ public enum HouseViewModel {
         groups: [NodeGroup],
         conversations: [ConversationSummary],
         myPubkeyHex: String?,
-        now: Date = Date()
+        now: Date = Date(),
+        includeBedrooms: Bool = true
     ) -> HouseLayout {
         let bulletin = bulletinGroup(groups: groups, users: users)
         return HouseLayout(
-            bedrooms: bedrooms(
-                users: users, conversations: conversations,
-                myPubkeyHex: myPubkeyHex, now: now),
+            bedrooms: includeBedrooms
+                ? bedrooms(
+                    users: users, conversations: conversations,
+                    myPubkeyHex: myPubkeyHex, now: now)
+                : [],
             bulletin: bulletin,
             otherGroups: otherGroups(groups: groups, bulletin: bulletin)
         )

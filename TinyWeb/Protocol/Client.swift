@@ -359,20 +359,35 @@ public struct TinyWebClientConfiguration: Equatable {
 // MARK: - JSON model shapes (exactly as webui/src/api.ts)
 
 /// Family configuration from `GET /household/config`:
-/// JSON `{ "enabled_apps": ["chat", "events", ...] }`.
-/// `enabledApps == nil` means unrestricted (no config published
-/// or the field is absent/null).
+/// JSON `{ "enabled_apps": ["chat", "events", ...],
+/// "household_name": "The Smiths" }`. The household name field
+/// is exactly `household_name` (contract-checked against the
+/// box parser Dec 9). `enabledApps == nil` means unrestricted
+/// (no config published or the field is absent/null); a missing
+/// or blank `household_name` means the box has not named the
+/// household, and callers fall back to the display name.
 public struct FamilyConfig: Codable, Equatable {
     public var enabledApps: [String]?
+    public var householdName: String?
 
-    public init(enabledApps: [String]? = nil) {
+    public init(enabledApps: [String]? = nil, householdName: String? = nil) {
         self.enabledApps = enabledApps
+        self.householdName = householdName
     }
 
     public static let unrestricted = FamilyConfig(enabledApps: nil)
 
     private enum CodingKeys: String, CodingKey {
         case enabledApps = "enabled_apps"
+        case householdName = "household_name"
+    }
+
+    /// The household name with surrounding whitespace removed,
+    /// or nil when the box sent none or only whitespace.
+    public var trimmedHouseholdName: String? {
+        guard let householdName else { return nil }
+        let trimmed = householdName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 

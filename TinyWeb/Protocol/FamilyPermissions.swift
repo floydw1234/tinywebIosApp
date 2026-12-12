@@ -112,19 +112,48 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
     public var member: String
     public var name: String?
     public var role: FamilyRole
+    /// Membership kind the box sends (`membership_kind`:
+    /// `resident` or `helper`), kept verbatim (normalised to
+    /// lowercase) so a helper is never decoded as a resident.
+    public var membershipKind: String?
+    /// Sponsor member pubkey hex the box sends for a sponsored
+    /// membership (`sponsor`, with the older sponsor spellings
+    /// accepted), kept so it is not dropped in decoding.
+    public var sponsor: String?
+    /// True when the box says this member was added remotely
+    /// (`remote_added`), kept so it is not dropped in decoding.
+    public var remoteAdded: Bool?
+    /// When the remote add happened (`remote_added_at`, unix
+    /// seconds), when the box sends it.
+    public var remoteAddedAt: UInt64?
 
     public var id: String { member }
 
-    public init(member: String, name: String? = nil, role: FamilyRole) {
+    public init(member: String, name: String? = nil, role: FamilyRole,
+                membershipKind: String? = nil, sponsor: String? = nil,
+                remoteAdded: Bool? = nil, remoteAddedAt: UInt64? = nil) {
         self.member = member
         self.name = name
         self.role = role
+        self.membershipKind = membershipKind
+        self.sponsor = sponsor
+        self.remoteAdded = remoteAdded
+        self.remoteAddedAt = remoteAddedAt
+    }
+
+    /// True for a helper membership (`membership_kind` helper).
+    public var isHelper: Bool {
+        membershipKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "helper"
     }
 
     private enum CodingKeys: String, CodingKey {
         case member, member_pubkey, pubkey, memberPubkey
         case username, display_name, name
         case role
+        case membership_kind, sponsor, sponsor_member_pubkey
+        case fledgling_sponsor_member_pubkey, sponsor_pubkey
+        case remote_added, remote_added_at
     }
 
     public init(from decoder: Decoder) throws {
@@ -144,6 +173,18 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
             ?? container.decodeIfPresent(String.self, forKey: .display_name)
             ?? container.decodeIfPresent(String.self, forKey: .name)
         role = try container.decode(FamilyRole.self, forKey: .role)
+        if let kind = try container.decodeIfPresent(String.self, forKey: .membership_kind) {
+            let normalized = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            membershipKind = normalized.isEmpty ? nil : normalized
+        } else {
+            membershipKind = nil
+        }
+        sponsor = try container.decodeIfPresent(String.self, forKey: .sponsor)
+            ?? container.decodeIfPresent(String.self, forKey: .sponsor_member_pubkey)
+            ?? container.decodeIfPresent(String.self, forKey: .fledgling_sponsor_member_pubkey)
+            ?? container.decodeIfPresent(String.self, forKey: .sponsor_pubkey)
+        remoteAdded = try container.decodeIfPresent(Bool.self, forKey: .remote_added)
+        remoteAddedAt = try container.decodeIfPresent(UInt64.self, forKey: .remote_added_at)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -151,6 +192,10 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
         try container.encode(member, forKey: .member_pubkey)
         try container.encodeIfPresent(name, forKey: .username)
         try container.encode(role, forKey: .role)
+        try container.encodeIfPresent(membershipKind, forKey: .membership_kind)
+        try container.encodeIfPresent(sponsor, forKey: .sponsor)
+        try container.encodeIfPresent(remoteAdded, forKey: .remote_added)
+        try container.encodeIfPresent(remoteAddedAt, forKey: .remote_added_at)
     }
 }
 

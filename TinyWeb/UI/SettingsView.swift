@@ -74,12 +74,18 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(family.nodeURLString)
+                                Text(model.householdDisplayName(for: family))
                                     .font(.subheadline)
+                                Text(family.nodeURLString)
+                                    .font(.caption).foregroundStyle(.secondary)
                                 Text(family.meta.displayName)
                                     .font(.caption).foregroundStyle(.secondary)
                                 if let kindCaption = family.kindCaption {
                                     Text(kindCaption)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if let membershipCaption = family.membershipCaption {
+                                    Text(membershipCaption)
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
