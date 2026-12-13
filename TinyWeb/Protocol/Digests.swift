@@ -980,6 +980,116 @@ public enum Digests {
             wrappedKeyHash: share.wrappedKeyHash
         )
     }
+
+    // MARK: - Neighborhood founding (identity.rs)
+
+    /// `SHA256("TWCLANFOUND\0" || neighborhood_founder (32) ||
+    /// SHA256(household_id) || SHA256(neighborhood_name) ||
+    /// founded_at (u64 LE))`
+    public static func clanFoundingDigest(
+        neighborhoodFounderPubkey: Data,
+        householdId: String,
+        neighborhoodName: String,
+        foundedAt: UInt64
+    ) throws -> Data {
+        try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWCLANFOUND\0".utf8),
+            neighborhoodFounderPubkey,
+            sha256(Data(householdId.utf8)),
+            sha256(Data(neighborhoodName.utf8)),
+            u64le(foundedAt),
+        ]))
+    }
+
+    /// `SHA256("TWNBHADMIT\0" || nf (32) || hf (32) ||
+    /// admitted_at (u64 LE) || SHA256(household_name))`
+    public static func neighborhoodAdmitDigest(
+        neighborhoodFounderPubkey: Data,
+        householdFounderPubkey: Data,
+        householdName: String,
+        admittedAt: UInt64
+    ) throws -> Data {
+        try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWNBHADMIT\0".utf8),
+            neighborhoodFounderPubkey,
+            householdFounderPubkey,
+            u64le(admittedAt),
+            sha256(Data(householdName.utf8)),
+        ]))
+    }
+
+    /// `SHA256("TWNBHACCEPT\0" || nf (32) || hf (32) ||
+    /// accepted_at (u64 LE) || SHA256(household_name))`
+    public static func neighborhoodAcceptDigest(
+        neighborhoodFounderPubkey: Data,
+        householdFounderPubkey: Data,
+        householdName: String,
+        acceptedAt: UInt64
+    ) throws -> Data {
+        try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWNBHACCEPT\0".utf8),
+            neighborhoodFounderPubkey,
+            householdFounderPubkey,
+            u64le(acceptedAt),
+            sha256(Data(householdName.utf8)),
+        ]))
+    }
+
+    /// `SHA256("TWNBHREMOVE\0" || nf (32) || hf (32) || removed_at (u64 LE))`
+    public static func neighborhoodRemoveDigest(
+        neighborhoodFounderPubkey: Data,
+        householdFounderPubkey: Data,
+        removedAt: UInt64
+    ) throws -> Data {
+        try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWNBHREMOVE\0".utf8),
+            neighborhoodFounderPubkey,
+            householdFounderPubkey,
+            u64le(removedAt),
+        ]))
+    }
+
+    /// `SHA256("TWNBHWITHDR\0" || nf (32) || hf (32) || removed_at (u64 LE))`
+    public static func neighborhoodWithdrawDigest(
+        neighborhoodFounderPubkey: Data,
+        householdFounderPubkey: Data,
+        removedAt: UInt64
+    ) throws -> Data {
+        try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWNBHWITHDR\0".utf8),
+            neighborhoodFounderPubkey,
+            householdFounderPubkey,
+            u64le(removedAt),
+        ]))
+    }
+
+    /// `SHA256("TWNBHDECLIN\0" || nf (32) || hf (32) ||
+    /// SHA256(invite_id) || declined_at (u64 LE))`
+    public static func neighborhoodDeclineDigest(
+        neighborhoodFounderPubkey: Data,
+        householdFounderPubkey: Data,
+        inviteId: String,
+        declinedAt: UInt64
+    ) throws -> Data {
+        try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWNBHDECLIN\0".utf8),
+            neighborhoodFounderPubkey,
+            householdFounderPubkey,
+            sha256(Data(inviteId.utf8)),
+            u64le(declinedAt),
+        ]))
+    }
 }
 
 /// Group sender-session ratchet primitives, byte mirrors of

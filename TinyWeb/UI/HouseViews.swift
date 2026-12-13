@@ -48,6 +48,9 @@ struct HouseView: View {
                         if NeighborhoodPolicy.showsGameRoom(isClan: model.isClanFamily) {
                             gameRoomCard
                         }
+                        if model.isClanFamily {
+                            NeighborhoodMembersCard(model: model)
+                        }
                         bottomRow
                     }
                     .padding()
@@ -770,6 +773,17 @@ struct FrontDoorView: View {
                     joinOrSetUpCard
                     if model.isFamilyFounder {
                         RemoteInviteFounderCard(model: model)
+                    }
+                    if model.isFamilyFounder, !model.isClanFamily,
+                       !model.families.contains(where: \.isClan) {
+                        FoundNeighborhoodCard(model: model)
+                    }
+                    if model.showsNeighborhoodInviteTools, !model.isClanFamily {
+                        NeighborhoodInviteCard(model: model)
+                    }
+                    if model.frontDoorInboxViewModel.showsInbox {
+                        FrontDoorInboxCard(
+                            model: model, viewModel: model.frontDoorInboxViewModel)
                     }
                     ApproveJoinCard(model: model)
                     if model.isPending {

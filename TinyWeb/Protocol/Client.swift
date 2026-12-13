@@ -2281,6 +2281,179 @@ public extension TinyWebClient {
         ))
     }
 
+    // Neighborhood founding (hood dataset + Front Door primary)
+
+    /// POST `/neighborhood/found` on a hood dataset base.
+    func foundNeighborhood(
+        neighborhoodName: String,
+        householdId: String,
+        foundingHouseholdName: String,
+        foundedAt: UInt64,
+        signature: String,
+        admitSignature: String,
+        acceptSignature: String
+    ) async throws -> NeighborhoodFoundResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/found",
+            body: jsonBody([
+                "neighborhood_name": neighborhoodName,
+                "household_id": householdId,
+                "founding_household_name": foundingHouseholdName,
+                "founded_at": foundedAt,
+                "signature": signature,
+                "admit_signature": admitSignature,
+                "accept_signature": acceptSignature,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// GET `/neighborhood/clan`
+    func getNeighborhoodClan() async throws -> NeighborhoodClanResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/neighborhood/clan", signed: true
+        ))
+    }
+
+    /// GET `/neighborhood/members`
+    func getNeighborhoodMembers() async throws -> NeighborhoodMembersResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/neighborhood/members", signed: true
+        ))
+    }
+
+    /// POST `/neighborhood/admit`
+    func admitNeighborhoodMember(
+        neighborhoodFounderPubkey: String,
+        householdFounderPubkey: String,
+        householdName: String,
+        admittedAt: UInt64,
+        admitSignature: String
+    ) async throws -> NeighborhoodMemberMutationResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/admit",
+            body: jsonBody([
+                "neighborhood_founder_pubkey": neighborhoodFounderPubkey,
+                "household_founder_pubkey": householdFounderPubkey,
+                "household_name": householdName,
+                "admitted_at": admittedAt,
+                "admit_signature": admitSignature,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST `/neighborhood/remove`
+    func removeNeighborhoodMember(
+        neighborhoodFounderPubkey: String,
+        householdFounderPubkey: String,
+        removedAt: UInt64,
+        signature: String,
+        peerNodePubkey: String?
+    ) async throws -> NeighborhoodMemberMutationResponse {
+        var fields: [String: Any] = [
+            "neighborhood_founder_pubkey": neighborhoodFounderPubkey,
+            "household_founder_pubkey": householdFounderPubkey,
+            "removed_at": removedAt,
+            "signature": signature,
+        ]
+        if let peerNodePubkey, !peerNodePubkey.isEmpty {
+            fields["peer_node_pubkey"] = peerNodePubkey
+        }
+        return try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/remove",
+            body: jsonBody(fields),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST `/neighborhood/withdraw`
+    func withdrawNeighborhoodMember(
+        neighborhoodFounderPubkey: String,
+        householdFounderPubkey: String,
+        removedAt: UInt64,
+        signature: String
+    ) async throws -> NeighborhoodMemberMutationResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/withdraw",
+            body: jsonBody([
+                "neighborhood_founder_pubkey": neighborhoodFounderPubkey,
+                "household_founder_pubkey": householdFounderPubkey,
+                "removed_at": removedAt,
+                "signature": signature,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST `/neighborhood/invite` on the primary box (not hood-prefixed).
+    func issueNeighborhoodInvite(body: [String: Any]) async throws -> NeighborhoodInviteIssueResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/invite",
+            body: jsonBody(body),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// GET `/frontdoor/inbox` (founders only).
+    func getFrontDoorInbox() async throws -> FrontDoorInboxResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/frontdoor/inbox", signed: true
+        ))
+    }
+
+    /// POST `/frontdoor/inbox/redeem`
+    func redeemFrontDoorInbox(
+        inviteId: String, wordKeyHex: String
+    ) async throws -> FrontDoorInboxActionResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/frontdoor/inbox/redeem",
+            body: jsonBody([
+                "invite_id": inviteId,
+                "word_key": wordKeyHex,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST `/frontdoor/inbox/accept`
+    func acceptFrontDoorInbox(
+        inviteId: String,
+        acceptedAt: UInt64,
+        acceptSignature: String
+    ) async throws -> FrontDoorInboxActionResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/frontdoor/inbox/accept",
+            body: jsonBody([
+                "invite_id": inviteId,
+                "accepted_at": acceptedAt,
+                "accept_signature": acceptSignature,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST `/frontdoor/inbox/decline`
+    func declineFrontDoorInbox(
+        inviteId: String,
+        neighborhoodFounderPubkey: String,
+        householdFounderPubkey: String,
+        declinedAt: UInt64,
+        signature: String
+    ) async throws -> FrontDoorInboxActionResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/frontdoor/inbox/decline",
+            body: jsonBody([
+                "invite_id": inviteId,
+                "neighborhood_founder_pubkey": neighborhoodFounderPubkey,
+                "household_founder_pubkey": householdFounderPubkey,
+                "declined_at": declinedAt,
+                "signature": signature,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     // Sync
 
     /// GET /sync/status (signed).
