@@ -141,6 +141,12 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         return meta.displayName
     }
 
+    /// True for a clan (neighborhood) record. Clan records are
+    /// reached exactly like home records — switch to the record
+    /// and every loader talks to its node base — but the House
+    /// re-aims at the clan dataset (see `NeighborhoodPolicy`).
+    public var isClan: Bool { kind == .clan }
+
     /// True when the box last reported this phone as a helper
     /// in this family.
     public var isHelperMembership: Bool {

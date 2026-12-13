@@ -260,6 +260,53 @@ public struct HouseLayout: Equatable {
     }
 }
 
+/// Neighborhood (P5) re-aim rules. Governing rule (Dec 3):
+/// "social life crosses, household operations stay home." The
+/// neighborhood is a larger house — the same House screens run
+/// against the clan dataset (same client, same endpoints, clan
+/// record active) — so this policy only decides what the clan
+/// view shows and who may announce. It builds no feature code.
+///
+/// Crossings: bulletin chat, messages, photo wall + posts,
+/// events + RSVP, announcements. Household-only (never in the
+/// clan view): chores, shopping/meal lists, bedrooms, parent
+/// controls/monitoring, utility room. Watch/TV and games do not
+/// re-aim cleanly (one household TV; household game table), so
+/// they stay home-only in this slice.
+public enum NeighborhoodPolicy {
+    public static func showsBedrooms(isClan: Bool) -> Bool { !isClan }
+    public static func showsChores(isClan: Bool) -> Bool { !isClan }
+    public static func showsLists(isClan: Bool) -> Bool { !isClan }
+    public static func showsUtilityRoom(isClan: Bool) -> Bool { !isClan }
+    public static func showsMonitoring(isClan: Bool) -> Bool { !isClan }
+    public static func showsWatchTV(isClan: Bool) -> Bool { !isClan }
+    public static func showsGameRoom(isClan: Bool) -> Bool { !isClan }
+    public static func showsBulletin(isClan: Bool) -> Bool { true }
+    public static func showsMessages(isClan: Bool) -> Bool { true }
+    public static func showsPhotoWall(isClan: Bool) -> Bool { true }
+    public static func showsEvents(isClan: Bool) -> Bool { true }
+    public static func showsAnnouncements(isClan: Bool) -> Bool { true }
+
+    /// Announcements: household parents at home; clan admins in
+    /// the neighborhood. Both read the caller's role from the
+    /// ACTIVE family's roster — for a clan record that roster is
+    /// the clan roster, never a home roster.
+    public static func canPostAnnouncement(isClan: Bool, role: FamilyRole?) -> Bool {
+        role?.isAdmin == true
+    }
+
+    /// Dec 9 carry rule: a kid's home visibility level carries
+    /// into the Neighborhood only when surveillance is enabled
+    /// for that kid (master on AND the kid's Monitored switch
+    /// on). Otherwise nothing carries — the clan view has no
+    /// monitoring surface of its own.
+    public static func carriedVisibilityLevel(
+        homeLevel: FamilyVisibilityLevel, monitoringEnabled: Bool, monitored: Bool
+    ) -> FamilyVisibilityLevel {
+        (monitoringEnabled && monitored) ? homeLevel : .none
+    }
+}
+
 /// Pure mapping from loaded family data to the house layout.
 /// Kept free of views and storage so it is unit-testable.
 public enum HouseViewModel {

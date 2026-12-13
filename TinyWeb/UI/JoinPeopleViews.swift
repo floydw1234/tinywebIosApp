@@ -14,8 +14,9 @@ struct EnrollmentGateView: View {
     /// code is setting up a family, not joining one.
     private var gateTitle: String {
         if model.isPending { return "Waiting to join" }
-        if let route = model.entryRoute, case .setup = route {
-            return "Set up your family"
+        if let route = model.entryRoute {
+            if route.isClan { return "Join the neighborhood" }
+            if case .setup = route { return "Set up your family" }
         }
         return "Join your family"
     }
@@ -91,6 +92,14 @@ struct NameCard: View {
                     Text("Set up your family").font(.title3).bold()
                     Text("This phone will look after your family. You can add everyone else next.")
                         .font(.subheadline).foregroundStyle(.secondary)
+                case .clanSetup:
+                    Text("Set up the neighborhood").font(.title3).bold()
+                    Text("This phone will look after the neighborhood. You can add everyone else next.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                case .clanInvite:
+                    Text("Join the neighborhood").font(.title3).bold()
+                    Text("You scanned a neighborhood invite. Enter your name and this phone will ask to be let in.")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 case .invite:
                     Text("Join your family").font(.title3).bold()
                     Text("You scanned a parent's invite. Enter your name and this phone will ask that family to let you in.")
@@ -122,6 +131,8 @@ struct NameCard: View {
     private var nameButtonTitle: String {
         switch model.entryRoute {
         case .setup: return "Set up my family"
+        case .clanSetup: return "Set up the neighborhood"
+        case .clanInvite: return "Join the neighborhood"
         case .invite: return "Join my family"
         case nil: return "Continue"
         }

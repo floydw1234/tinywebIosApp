@@ -32,7 +32,10 @@ struct PeoplePermissionsCard: View {
                     Text("Your role will appear here once the box answers.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
-                monitoringRow
+                // No monitoring concepts in the neighborhood.
+                if NeighborhoodPolicy.showsMonitoring(isClan: model.isClanFamily) {
+                    monitoringRow
+                }
             }
         }
         // No `.task` load here: the hosting Settings view loads
@@ -99,13 +102,15 @@ struct PeoplePermissionsCard: View {
     private func readOnlyCard(own: FamilyMemberRole) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             row("Your role", own.role.displayName)
-            if own.role == .user {
-                kidMonitoringSection
-            } else if let level = model.myVisibilityLevel {
-                row("Your monitoring level", level.displayName)
-            }
-            if let monitoring = model.familyMonitoring {
-                row("Household monitoring", monitoring.enabled ? "On" : "Off")
+            if !model.isClanFamily {
+                if own.role == .user {
+                    kidMonitoringSection
+                } else if let level = model.myVisibilityLevel {
+                    row("Your monitoring level", level.displayName)
+                }
+                if let monitoring = model.familyMonitoring {
+                    row("Household monitoring", monitoring.enabled ? "On" : "Off")
+                }
             }
         }
     }
@@ -228,7 +233,8 @@ struct MemberPermissionsSheet: View {
                                 if assignableRoles.contains(.fledgling) {
                                     sponsorPicker
                                 }
-                                if FamilyPermissions.canChangeVisibility(
+                                if !model.isClanFamily,
+                                   FamilyPermissions.canChangeVisibility(
                                     viewerRole: model.myFamilyRole, target: currentTarget) {
                                     visibilityPicker
                                 }
@@ -241,7 +247,7 @@ struct MemberPermissionsSheet: View {
                                     target: currentTarget) {
                                     removeButton
                                 }
-                                if currentTarget.role == .user {
+                                if currentTarget.role == .user, !model.isClanFamily {
                                     NavigationLink {
                                         MonitoringMemberView(
                                             model: model, member: currentTarget.member,

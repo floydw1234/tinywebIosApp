@@ -11,6 +11,30 @@ import Foundation
 public enum EntryRoute: Equatable {
     case setup(nodeURL: URL)
     case invite(nodeURL: URL, inviteId: String)
+    /// Clan (neighborhood) variants: same node-base carriage and
+    /// same setup/invite flows, but the stored `FamilyRecord`
+    /// gets `kind == .clan` so the House re-aims at the clan
+    /// dataset. No new wire contract — only the local record kind.
+    case clanSetup(nodeURL: URL)
+    case clanInvite(nodeURL: URL, inviteId: String)
+
+    /// The node base every route talks to.
+    public var nodeURL: URL {
+        switch self {
+        case .setup(let url), .clanSetup(let url): return url
+        case .invite(let url, _), .clanInvite(let url, _): return url
+        }
+    }
+
+    /// Family kind this route stores on its record.
+    public var familyKind: FamilyKind {
+        switch self {
+        case .clanSetup, .clanInvite: return .clan
+        case .setup, .invite: return .home
+        }
+    }
+
+    public var isClan: Bool { familyKind == .clan }
 }
 
 /// Plain failures for a scanned code that is not one of ours.
@@ -62,6 +86,14 @@ public enum EntryCode {
 
     public static func inviteString(nodeURL: URL, inviteId: String) -> String {
         inviteString(nodeBase: nodeURL.absoluteString, inviteId: inviteId)
+    }
+
+    public static func clanSetupString(nodeBase: String) -> String {
+        "\(scheme)://\(versionHost)/clan-setup?node=\(encoded(nodeBase))"
+    }
+
+    public static func clanInviteString(nodeBase: String, inviteId: String) -> String {
+        "\(scheme)://\(versionHost)/clan-invite?node=\(encoded(nodeBase))&inv=\(encoded(inviteId))"
     }
 
     /// A fresh invite id: 16 random bytes, lowercase hex.
@@ -121,6 +153,17 @@ public enum EntryCode {
         switch components.path {
         case "/setup":
             return .setup(nodeURL: try nodeURL())
+        case "/clan-setup":
+            return .clanSetup(nodeURL: try nodeURL())
+        case "/clan-invite":
+            let url = try nodeURL()
+            guard let inviteId = value("inv"), !inviteId.isEmpty else {
+                throw EntryCodeError.missingInvite
+            }
+            guard isWellFormedInviteId(inviteId) else {
+                throw EntryCodeError.badInvite
+            }
+            return .clanInvite(nodeURL: url, inviteId: inviteId)
         case "/invite":
             let url = try nodeURL()
             guard let inviteId = value("inv"), !inviteId.isEmpty else {

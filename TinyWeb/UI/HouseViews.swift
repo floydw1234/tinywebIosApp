@@ -45,16 +45,18 @@ struct HouseView: View {
                             config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
                             kitchenCard
                         }
-                        gameRoomCard
+                        if NeighborhoodPolicy.showsGameRoom(isClan: model.isClanFamily) {
+                            gameRoomCard
+                        }
                         bottomRow
                     }
                     .padding()
                 }
                 .refreshable { await model.refreshAll() }
             }
-            .navigationTitle("House")
+            .navigationTitle(model.isClanFamily ? "Neighborhood" : "House")
             .toolbar {
-                if model.iAmHouseholdParent {
+                if model.canPostAnnouncement {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             model.intercomNotice = nil
@@ -151,15 +153,16 @@ struct HouseView: View {
         roomCard(
             destination: .livingRoom, room: .livingRoom,
             title: "Living Room", systemImage: "sofa",
-            subtitle: "Family bulletin"
+            subtitle: model.isClanFamily ? "Neighborhood bulletin" : "Family bulletin"
         )
     }
 
     private var kitchenCard: some View {
         roomCard(
             destination: .kitchen, room: .kitchen,
-            title: "Kitchen", systemImage: "refrigerator",
-            subtitle: "Calendar on the fridge"
+            title: model.isClanFamily ? "Events" : "Kitchen",
+            systemImage: model.isClanFamily ? "calendar" : "refrigerator",
+            subtitle: model.isClanFamily ? "Neighborhood calendar" : "Calendar on the fridge"
         )
     }
 
@@ -188,11 +191,15 @@ struct HouseView: View {
                 title: "Front Door", systemImage: "door.left.hand.open",
                 subtitle: "Let someone in"
             )
-            roomCard(
-                destination: .utilityRoom, room: .utilityRoom,
-                title: "Utility Room", systemImage: "wrench.and.screwdriver",
-                subtitle: "Settings"
-            )
+            // No utility room in the neighborhood: household
+            // operations stay home (Dec 3).
+            if NeighborhoodPolicy.showsUtilityRoom(isClan: model.isClanFamily) {
+                roomCard(
+                    destination: .utilityRoom, room: .utilityRoom,
+                    title: "Utility Room", systemImage: "wrench.and.screwdriver",
+                    subtitle: "Settings"
+                )
+            }
         }
     }
 
@@ -311,9 +318,11 @@ struct LivingRoomView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // The Watch (TV) entry stays ungated: the box has no
-            // app id for it (see FeatureRegistry.isHouseRoomVisible).
-            tvCard
+            // Watch/TV stays home-only in the clan slice: one
+            // household TV does not re-aim at a clan dataset.
+            if NeighborhoodPolicy.showsWatchTV(isClan: model.isClanFamily) {
+                tvCard
+            }
             if FeatureRegistry.isPhotoWallVisible(
                 config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
                 photoWallTile
@@ -510,18 +519,26 @@ struct KitchenView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if FeatureRegistry.isFamilyMapVisible(
-                config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
-                KitchenFamilyMapCard(model: model)
+            if model.isClanFamily {
+                // Neighborhood events: the same Events list +
+                // RSVP, re-aimed at the clan dataset. No map, no
+                // lists, no chore chart — household operations
+                // stay home (Dec 3).
+                EventsView(model: model, embedded: true)
+            } else {
+                if FeatureRegistry.isFamilyMapVisible(
+                    config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                    KitchenFamilyMapCard(model: model)
+                }
+                listsCard
+                ChoreChartCard(model: model)
+                EventsView(model: model, embedded: true)
             }
-            listsCard
-            ChoreChartCard(model: model)
-            EventsView(model: model, embedded: true)
         }
         .background(AppBackground())
-        .navigationTitle("Kitchen")
+        .navigationTitle(model.isClanFamily ? "Events" : "Kitchen")
         .onAppear { model.enterHouseRoom(.kitchen) }
-        .task { await model.loadChores() }
+        .task { if !model.isClanFamily { await model.loadChores() } }
     }
 
     private var listsCard: some View {
