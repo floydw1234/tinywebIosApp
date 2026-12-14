@@ -1,0 +1,101 @@
+name: iOS Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Test (TinyWeb)
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and simulator destinations
+        run: |
+          xcodebuild -version
+          echo "=== Available simulator devices ==="
+          xcrun simctl list devices available
+          echo "=== Destinations for scheme TinyWeb ==="
+          xcodebuild -scheme TinyWeb -showdestinations || true
+
+      - name: Resolve simulator destination
+        id: sim
+        run: |
+          python3 - <<'PY'
+          import json, re, subprocess, sys
+
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"], text=True)
+          data = json.loads(raw)
+          devices = data.get("devices", {})
+
+          def version_key(runtime_id):
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime_id)
+              if not m:
+                  return (-1, -1)
+              return (int(m.group(1)), int(m.group(2)))
+
+          # Newest iOS runtime first
+          ios_runtimes = sorted(
+              [k for k in devices if "iOS" in k],
+              key=version_key,
+              reverse=True,
+          )
+          if not ios_runtimes:
+              print("No iOS simulator runtimes found", file=sys.stderr)
+              sys.exit(1)
+
+          chosen = None
+          for runtime in ios_runtimes:
+              for dev in devices.get(runtime, []):
+                  name = dev.get("name", "")
+                  if "iPhone" not in name:
+                      continue
+                  if not dev.get("isAvailable", True):
+                      continue
+                  chosen = (runtime, dev)
+                  break
+              if chosen:
+                  break
+
+          if not chosen:
+              print("No available iPhone simulator found", file=sys.stderr)
+              sys.exit(1)
+
+          runtime, dev = chosen
+          print(f"Selected runtime: {runtime}")
+          print(f"Selected device: {dev.get('name')} ({dev.get('udid')}) state={dev.get('state')}")
+          with open("/tmp/sim_udid.txt", "w") as f:
+              f.write(dev["udid"])
+          # Also emit to GITHUB_OUTPUT
+          import os
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a") as f:
+                  f.write(f"udid={dev['udid']}\n")
+                  f.write(f"device_name={dev.get('name','')}\n")
+                  f.write(f"runtime={runtime}\n")
+          PY
+          echo "UDID=$(cat /tmp/sim_udid.txt)"
+
+      - name: Run tests
+        run: |
+          set -o pipefail
+          UDID="${{ steps.sim.outputs.udid }}"
+          if [ -z "$UDID" ]; then
+            UDID="$(cat /tmp/sim_udid.txt)"
+          fi
+          echo "Using simulator UDID: $UDID"
+          xcodebuild test -scheme TinyWeb -destination "platform=iOS Simulator,id=$UDID" -resultBundlePath TestResults.xcresult 2>&1 | tee xcodebuild.log
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            xcodebuild.log
+            TestResults.xcresult
+          if-no-files-found: warn
