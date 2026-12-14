@@ -238,6 +238,24 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var remoteJoinPreview: RemoteSealedPayload?
     @Published public private(set) var remoteJoinPreviewFailed: Bool = false
 
+    // Neighborhood founding (Front Door + clan membership)
+    @Published public private(set) var foundingError: String?
+    @Published public private(set) var foundingNotice: String?
+    @Published public private(set) var isFoundingBusy: Bool = false
+    @Published public private(set) var frontDoorInbox: FrontDoorInboxResponse?
+    @Published public private(set) var frontDoorInboxError: String?
+    @Published public private(set) var neighborhoodMembers: [NeighborhoodMemberRow] = []
+    @Published public private(set) var neighborhoodMembersError: String?
+    @Published public private(set) var lastInviteTransportMessage: String?
+    @Published public var foundingInviteWords: [String]?
+    @Published public private(set) var foundingInviteLink: String?
+    @Published public var inviteTargetBoxURL: String = ""
+    @Published public var redeemFoundingWords: String = ""
+    /// The received founding invite link the invited founder holds
+    /// (never this phone's last issued invite link).
+    @Published public var redeemFoundingLink: String = ""
+    @Published public private(set) var neighborhoodMembersNotice: String?
+
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
     @Published public private(set) var conversations: [ConversationSummary] = []
@@ -2730,6 +2748,635 @@ public final class AppModel: ObservableObject {
     }
 
     public func hideRemoteInviteWords() { remoteInviteWords = nil }
+
+    // MARK: Neighborhood founding
+
+    public var frontDoorInboxViewModel: FrontDoorInboxViewModel {
+        FrontDoorInboxViewModel.make(
+            isFamilyFounder: isFamilyFounder && !isClanFamily,
+            inbox: frontDoorInbox)
+    }
+
+    /// Invite tools on the home Front Door (after founding) or in the clan roster (founder).
+    public var showsNeighborhoodInviteTools: Bool {
+        if isClanFamily { return isNeighborhoodFounder }
+        return isFamilyFounder && families.contains(where: \.isClan)
+    }
+
+    /// True when this phone is the neighborhood founder on the active clan.
+    public var isNeighborhoodFounder: Bool {
+        guard isClanFamily, let me = myPubkeyHex else { return false }
+        if let config = cachedClanConfig, config.neighborhood_founder_pubkey == me { return true }
+        return neighborhoodMembers.contains {
+            $0.household_founder_pubkey == me && $0.neighborhood_founder_pubkey == me
+                && ($0.status == "active" || $0.status == "pending")
+        }
+    }
+
+    public var canWithdrawFromNeighborhood: Bool {
+        guard isClanFamily, isFamilyFounder, let me = myPubkeyHex else { return false }
+        return neighborhoodMembers.contains {
+            $0.household_founder_pubkey == me && $0.status == "active"
+        }
+    }
+
+    private var cachedClanConfig: ClanConfig?
+
+    public func loadFrontDoorInbox() async {
+        guard isFamilyFounder, !isClanFamily else {
+            frontDoorInbox = nil
+            frontDoorInboxError = nil
+            return
+        }
+        guard let client = try? primarySignedClient() else { return }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        foundingError = nil
+        frontDoorInboxError = nil
+        do {
+            frontDoorInbox = try await client.getFrontDoorInbox()
+        } catch {
+            frontDoorInbox = nil
+            frontDoorInboxError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func loadNeighborhoodMembers() async {
+        guard isClanFamily, let client = signedClient else {
+            neighborhoodMembers = []
+            return
+        }
+        neighborhoodMembersError = nil
+        do {
+            let reply = try await client.getNeighborhoodMembers()
+            neighborhoodMembers = reply.members
+            if let clan = try await client.getNeighborhoodClan().clan_config {
+                cachedClanConfig = clan
+            }
+        } catch {
+            neighborhoodMembersError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func foundNeighborhood(named rawName: String) async {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            foundingError = "Enter a neighborhood name."
+            return
+        }
+        guard isFamilyFounder, !isClanFamily else {
+            foundingError = "Only a family founder can start a neighborhood from the front door."
+            return
+        }
+        guard let home = activeFamily, let household = familyConfig.trimmedHouseholdName else {
+            foundingError = "Name your household on the box before founding a neighborhood."
+            return
+        }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        foundingError = nil
+        foundingNotice = nil
+        do {
+            let identity = try enrollmentManager.identity()
+            let hoodBase = NeighborhoodFoundingURLs.hoodBase(from: home.nodeURLString)
+            let hoodClient = try signedClient(baseURLString: hoodBase)
+            let foundedAt = UInt64(Date().timeIntervalSince1970)
+            let sigs = try NeighborhoodFoundingCrypto.clanFoundSignatures(
+                identity: identity,
+                neighborhoodName: name,
+                foundingHouseholdName: household,
+                foundedAt: foundedAt)
+            let reply = try await hoodClient.foundNeighborhood(
+                neighborhoodName: name,
+                householdId: identity.memberPubkeyHex,
+                foundingHouseholdName: household,
+                foundedAt: foundedAt,
+                signature: sigs.found,
+                admitSignature: sigs.admit,
+                acceptSignature: sigs.accept)
+            if let serverError = reply.error {
+                foundingError = serverError
+                return
+            }
+            guard reply.clan_config != nil else {
+                foundingError = "The box did not confirm the neighborhood was created."
+                return
+            }
+            try await ensureClanFamilyRecord(hoodBaseURL: hoodBase, source: home, switchTo: true)
+            foundingNotice = "“\(name)” is ready. Switched to the neighborhood."
+            await loadNeighborhoodMembers()
+        } catch {
+            foundingError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func inviteFamilyToNeighborhood(
+        targetBoxURL rawTarget: String,
+        invitedFounderHex: String,
+        invitedHouseholdName: String
+    ) async {
+        let target = NeighborhoodFoundingURLs.normalizeBoxURL(rawTarget)
+        guard !target.isEmpty else {
+            foundingError = "Enter the other family’s box address."
+            return
+        }
+        guard isFamilyFounder else {
+            foundingError = "Only a family founder can invite another family."
+            return
+        }
+        guard let identity = try? enrollmentManager.identity(),
+              let me = myPubkeyHex else {
+            foundingError = "Your founder identity is unavailable, so the invite cannot be sent."
+            return
+        }
+        // The invited founder key and household name are optional:
+        // when blank they are omitted from the invite body and the
+        // server learns the founder from the target box. The box
+        // URL is the only required field.
+        let knownFounder = invitedFounderHex
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let knownName = invitedHouseholdName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !knownFounder.isEmpty,
+           (try? TinyWebHex.decode(knownFounder))?.count != 32 {
+            foundingError = "The invited founder key must be 64 hex characters, or left blank."
+            return
+        }
+        // Derive the hood base the same way founding does, for both
+        // entry points (home Front Door and clan roster). Using the
+        // active family's URL verbatim posts hood calls to the
+        // primary dataset when starting from home.
+        let dataset = activeFamily?.hostedDatasetName
+            ?? families.first(where: \.isClan)?.hostedDatasetName
+            ?? NeighborhoodFoundingURLs.defaultDatasetName
+        let hoodBase = activeFamily.map {
+            NeighborhoodFoundingURLs.hoodBase(from: $0.nodeURLString, dataset: dataset)
+        } ?? NeighborhoodFoundingURLs.hoodBase(
+            from: families.first(where: { $0.kind == .home })?.nodeURLString ?? "",
+            dataset: dataset)
+        let primaryBase = NeighborhoodFoundingURLs.primaryBase(from: hoodBase)
+        let foundingBox = primaryBase
+        guard let hoodClient = try? signedClient(baseURLString: hoodBase),
+              let primaryClient = try? signedClient(baseURLString: foundingBox) else {
+            foundingError = "Could not reach your box."
+            return
+        }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        foundingError = nil
+        foundingNotice = nil
+        lastInviteTransportMessage = nil
+        foundingInviteWords = nil
+        foundingInviteLink = nil
+        do {
+            let clan = try await hoodClient.getNeighborhoodClan()
+            guard let config = clan.clan_config else {
+                foundingError = "Found a neighborhood on your box first."
+                return
+            }
+            guard config.neighborhood_founder_pubkey == me else {
+                foundingError = "Only the neighborhood founder can send invites."
+                return
+            }
+            cachedClanConfig = config
+            let members: [NeighborhoodMemberRow]
+            if let clanMembers = clan.members {
+                members = clanMembers
+            } else {
+                members = try await hoodClient.getNeighborhoodMembers().members
+            }
+            let memberFamilies = members
+                .filter { $0.status == "active" || $0.status == "pending" }
+                .map {
+                    NeighborhoodMemberFamily(
+                        household_founder_pubkey: $0.household_founder_pubkey,
+                        household_name: $0.household_name)
+                }
+            // Hood admit comes before invite issue when the invited
+            // founder and household name are both known (the bench
+            // order). When either is blank the phone cannot sign an
+            // admit yet: it issues the invite first, lets the server
+            // learn the founder from the target box, then admits.
+            let canAdmitFirst = !knownFounder.isEmpty && !knownName.isEmpty
+            if canAdmitFirst {
+                guard try await admitNeighborhoodOnHood(
+                    hoodClient: hoodClient, neighborhoodFounderHex: me,
+                    founderHex: knownFounder, householdName: knownName,
+                    identity: identity) else { return }
+            }
+            let now = UInt64(Date().timeIntervalSince1970)
+            let built = try NeighborhoodInviteBuilder.build(
+                identity: identity,
+                neighborhoodName: config.neighborhood_name,
+                neighborhoodDataset: dataset,
+                foundingBoxURL: foundingBox,
+                targetBoxURL: target,
+                invitedFounderHex: knownFounder.isEmpty ? nil : knownFounder,
+                invitedHouseholdName: knownName.isEmpty ? nil : knownName,
+                memberFamilies: memberFamilies,
+                now: now)
+            let inviteReply = try await primaryClient.issueNeighborhoodInvite(body: built.body)
+            if let err = inviteReply.error {
+                foundingError = err
+                return
+            }
+            if !canAdmitFirst {
+                let learnedFounder = inviteReply.invited_household_founder_pubkey ?? built.body["invited_household_founder_pubkey"] as? String
+                if let learnedFounder, !learnedFounder.isEmpty, !knownName.isEmpty {
+                    guard try await admitNeighborhoodOnHood(
+                        hoodClient: hoodClient, neighborhoodFounderHex: me,
+                        founderHex: learnedFounder, householdName: knownName,
+                        identity: identity) else { return }
+                } else {
+                    foundingNotice = "Invite sent. The roster admission still needs the invited family’s household name, so send it again with the name once you know it."
+                }
+            }
+            if inviteReply.transport == "direct", inviteReply.delivered == true {
+                lastInviteTransportMessage =
+                    "Delivered to their Front Door inbox. They can accept or decline there."
+                foundingNotice = (foundingNotice ?? "") + " " + (lastInviteTransportMessage ?? "")
+            } else {
+                foundingInviteWords = built.words
+                foundingInviteLink = built.link
+                lastInviteTransportMessage =
+                    "Could not deliver directly. Share the link and three words below."
+            }
+            await loadFrontDoorInbox()
+            await loadNeighborhoodMembers()
+        } catch {
+            foundingError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func acceptFrontDoorInvite(_ invite: FrontDoorInvite) async {
+        guard isFamilyFounder, let me = myPubkeyHex else {
+            foundingError = "Only the invited family founder can accept."
+            return
+        }
+        guard let invitedName = invite.invited_household_name,
+              !invitedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            foundingError = "This invitation does not name your household, so it cannot be accepted."
+            return
+        }
+        guard let client = try? primarySignedClient(),
+              let identity = try? enrollmentManager.identity() else {
+            foundingError = "Your founder identity or box connection is unavailable, so the invite cannot be accepted."
+            return
+        }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        foundingError = nil
+        do {
+            let acceptedAt = UInt64(Date().timeIntervalSince1970)
+            let acceptSig = try NeighborhoodFoundingCrypto.acceptSignature(
+                neighborhoodFounderHex: invite.neighborhood_founder_pubkey,
+                householdFounderHex: me,
+                householdName: invitedName,
+                acceptedAt: acceptedAt,
+                signer: identity)
+            let reply = try await client.acceptFrontDoorInbox(
+                inviteId: invite.invite_id,
+                acceptedAt: acceptedAt,
+                acceptSignature: acceptSig)
+            if let err = reply.error {
+                foundingError = err
+                return
+            }
+            let hoodDataset = invite.neighborhood_dataset
+                .flatMap { $0.isEmpty ? nil : $0 }
+                ?? NeighborhoodFoundingURLs.defaultDatasetName
+            let hoodBase = NeighborhoodFoundingURLs.hoodBase(
+                from: activeFamily?.nodeURLString ?? client.baseURLString,
+                dataset: hoodDataset)
+            if let home = homeFamilyOnSameBox(as: activeFamily) {
+                try await ensureClanFamilyRecord(hoodBaseURL: hoodBase, source: home, switchTo: true)
+            }
+            foundingNotice = "You joined “\(invite.neighborhood_name)”."
+            await loadFrontDoorInbox()
+            await loadNeighborhoodMembers()
+        } catch {
+            foundingError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func declineFrontDoorInvite(_ invite: FrontDoorInvite) async {
+        guard isFamilyFounder, let me = myPubkeyHex else {
+            foundingError = "Only the invited family founder can decline."
+            return
+        }
+        guard let client = try? primarySignedClient(),
+              let identity = try? enrollmentManager.identity() else {
+            foundingError = "Your founder identity or box connection is unavailable, so the invite cannot be declined."
+            return
+        }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        foundingError = nil
+        do {
+            let declinedAt = UInt64(Date().timeIntervalSince1970)
+            let sig = try NeighborhoodFoundingCrypto.declineSignature(
+                neighborhoodFounderHex: invite.neighborhood_founder_pubkey,
+                householdFounderHex: me,
+                inviteId: invite.invite_id,
+                declinedAt: declinedAt,
+                signer: identity)
+            let reply = try await client.declineFrontDoorInbox(
+                inviteId: invite.invite_id,
+                neighborhoodFounderPubkey: invite.neighborhood_founder_pubkey,
+                householdFounderPubkey: me,
+                declinedAt: declinedAt,
+                signature: sig)
+            if let err = reply.error {
+                foundingError = err
+                return
+            }
+            foundingNotice = "Declined the invitation to “\(invite.neighborhood_name)”."
+            await loadFrontDoorInbox()
+        } catch {
+            foundingError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func redeemFoundingInviteWords() async {
+        guard isFamilyFounder else {
+            foundingError = "Only a family founder can redeem an invite."
+            return
+        }
+        guard let client = try? primarySignedClient() else {
+            foundingError = "Your box connection is unavailable, so the invite cannot be redeemed."
+            return
+        }
+        let words = redeemFoundingWords.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else {
+            foundingError = "Enter the three words from the invite."
+            return
+        }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        foundingError = nil
+        do {
+            let parts = words.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            guard parts.count == 3 else {
+                foundingError = "Enter exactly three words."
+                return
+            }
+            // Source the full founding payload from the RECEIVED
+            // invite: the link the invited founder holds, or a
+            // stored received invite in the inbox. Never from this
+            // phone's last issued invite.
+            let payload: FoundingInvitePayload
+            let wordKeyHex: String
+            let receivedLink: RemoteInviteLink?
+            if !redeemFoundingLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let parsed = try? RemoteInviteLinkCodec.parse(redeemFoundingLink) else {
+                    foundingError = "That is not a complete founding invite link. Paste the whole received link and try again."
+                    return
+                }
+                receivedLink = parsed
+            } else {
+                receivedLink = remoteJoinLink
+            }
+            if let receivedLink {
+                do {
+                    let derived = try FoundingInvitePayload.fromReceivedLink(
+                        receivedLink, words: parts)
+                    payload = derived.payload
+                    wordKeyHex = derived.wordKeyHex
+                } catch {
+                    foundingError = "That link could not be opened with these words, or it does not carry the founding invite details. Paste the received founding link and check the three words."
+                    return
+                }
+            } else if let stored = frontDoorInbox?.incoming.first(where: {
+                $0.sealed_payload?.isEmpty == false
+            }) {
+                let key = try RemoteInviteCrypto.wordKey(
+                    inviteIdHex: stored.invite_id, words: parts)
+                guard let derived = FoundingInvitePayload.fromStoredInvite(
+                    stored, wordKeyHex: key.twHex) else {
+                    foundingError = "The stored invite is missing founding details, so it cannot be redeemed. Paste the received founding link instead."
+                    return
+                }
+                payload = derived
+                wordKeyHex = key.twHex
+            } else {
+                foundingError = "Paste the received founding invite link first, then the three words."
+                return
+            }
+            let reply = try await client.redeemFrontDoorInbox(
+                payload: payload, wordKeyHex: wordKeyHex)
+            if let err = reply.error {
+                foundingError = err
+                return
+            }
+            foundingNotice = "Invite landed in your Front Door inbox."
+            redeemFoundingWords = ""
+            redeemFoundingLink = ""
+            await loadFrontDoorInbox()
+        } catch {
+            foundingError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func removeNeighborhoodFamily(_ row: NeighborhoodMemberRow) async {
+        guard isNeighborhoodFounder, let me = myPubkeyHex else {
+            neighborhoodMembersError = "Only the neighborhood founder can remove a family."
+            return
+        }
+        guard let client = signedClient,
+              let identity = try? enrollmentManager.identity() else {
+            neighborhoodMembersError = "Your founder identity or box connection is unavailable, so the family cannot be removed."
+            return
+        }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        neighborhoodMembersError = nil
+        neighborhoodMembersNotice = nil
+        do {
+            let removedAt = UInt64(Date().timeIntervalSince1970)
+            let sig = try NeighborhoodFoundingCrypto.removeSignature(
+                neighborhoodFounderHex: me,
+                householdFounderHex: row.household_founder_pubkey,
+                removedAt: removedAt,
+                signer: identity)
+            let peerNode = await peerNodePubkey(for: row)
+            let reply = try await client.removeNeighborhoodMember(
+                neighborhoodFounderPubkey: me,
+                householdFounderPubkey: row.household_founder_pubkey,
+                removedAt: removedAt,
+                signature: sig,
+                peerNodePubkey: peerNode)
+            if let err = reply.error {
+                neighborhoodMembersError = err
+                return
+            }
+            if peerNode == nil {
+                neighborhoodMembersNotice = "Removed \(row.household_name). This phone does not know that family’s box node key, so the founding box could not unpair it directly; the removal still applies and the removed box drops itself when it sees it."
+            }
+            await loadNeighborhoodMembers()
+        } catch {
+            neighborhoodMembersError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func withdrawFromNeighborhood() async {
+        guard isClanFamily, isFamilyFounder, let me = myPubkeyHex,
+              let nf = cachedClanConfig?.neighborhood_founder_pubkey
+                ?? neighborhoodMembers.first?.neighborhood_founder_pubkey else {
+            neighborhoodMembersError = "Only an active household founder can withdraw, and the neighborhood founder must be known."
+            return
+        }
+        guard let client = signedClient,
+              let identity = try? enrollmentManager.identity() else {
+            neighborhoodMembersError = "Your founder identity or box connection is unavailable, so your family cannot withdraw."
+            return
+        }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        neighborhoodMembersError = nil
+        do {
+            let removedAt = UInt64(Date().timeIntervalSince1970)
+            let sig = try NeighborhoodFoundingCrypto.withdrawSignature(
+                neighborhoodFounderHex: nf,
+                householdFounderHex: me,
+                removedAt: removedAt,
+                signer: identity)
+            let reply = try await client.withdrawNeighborhoodMember(
+                neighborhoodFounderPubkey: nf,
+                householdFounderPubkey: me,
+                removedAt: removedAt,
+                signature: sig)
+            if let err = reply.error {
+                neighborhoodMembersError = err
+                return
+            }
+            foundingNotice = "Your family withdrew from the neighborhood."
+            await loadNeighborhoodMembers()
+        } catch {
+            neighborhoodMembersError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    /// One hood admit for `inviteFamilyToNeighborhood`. Returns
+    /// false (with `foundingError` set) when the box refuses.
+    private func admitNeighborhoodOnHood(
+        hoodClient: TinyWebClient,
+        neighborhoodFounderHex: String,
+        founderHex: String,
+        householdName: String,
+        identity: TinyWebIdentity
+    ) async throws -> Bool {
+        let admittedAt = UInt64(Date().timeIntervalSince1970)
+        let admitSig = try NeighborhoodFoundingCrypto.admitSignature(
+            neighborhoodFounderHex: neighborhoodFounderHex,
+            householdFounderHex: founderHex,
+            householdName: householdName,
+            admittedAt: admittedAt,
+            signer: identity)
+        let admitReply = try await hoodClient.admitNeighborhoodMember(
+            neighborhoodFounderPubkey: neighborhoodFounderHex,
+            householdFounderPubkey: founderHex,
+            householdName: householdName,
+            admittedAt: admittedAt,
+            admitSignature: admitSig)
+        if let err = admitReply.error {
+            foundingError = err
+            return false
+        }
+        foundingNotice = "Admitted \(householdName) on the neighborhood roster (pending their buy-in)."
+        return true
+    }
+
+    /// Best-known node pubkey for a member family's box, used as
+    /// `peer_node_pubkey` on remove. The phone only knows a member
+    /// box's address from the outgoing founding invite it sent to
+    /// that family; the node key itself comes from that box's
+    /// unsigned `/node/info`. Returns nil when neither is known.
+    private func peerNodePubkey(for row: NeighborhoodMemberRow) async -> String? {
+        var targetBoxURL = frontDoorInbox?.outgoing.first {
+            $0.invited_household_founder_pubkey == row.household_founder_pubkey
+        }?.target_box_url
+        if targetBoxURL == nil, let primary = try? primarySignedClient(),
+           let inbox = try? await primary.getFrontDoorInbox() {
+            targetBoxURL = inbox.outgoing.first {
+                $0.invited_household_founder_pubkey == row.household_founder_pubkey
+            }?.target_box_url
+        }
+        guard let targetBoxURL, !targetBoxURL.isEmpty,
+              let targetURL = URL(string: targetBoxURL),
+              let signedClient else {
+            return nil
+        }
+        // Unsigned `/node/info` on the other family's box: keep the
+        // transport and clock, but not this box's TLS pin.
+        let boxClient = signedClient.withConfiguration(
+            TinyWebClientConfiguration(
+                baseURL: targetURL, apiKey: signedClient.configuration.apiKey))
+        guard let info = try? await boxClient.nodeInfo(),
+              let nodePubkey = info.node_pubkey, !nodePubkey.isEmpty else {
+            return nil
+        }
+        return nodePubkey
+    }
+
+    private func primarySignedClient() throws -> TinyWebClient {
+        guard let record = activeFamily else {
+            throw EnrollmentError.noIdentity
+        }
+        let primary = NeighborhoodFoundingURLs.primaryBase(from: record.nodeURLString)
+        return try signedClient(baseURLString: primary)
+    }
+
+    private func signedClient(baseURLString: String) throws -> TinyWebClient {
+        guard let url = URL(string: baseURLString) else {
+            throw TinyWebClientError.invalidBaseURL(baseURLString)
+        }
+        var config = configuration
+        config.baseURL = url
+        return try enrollmentManager.signedClient(configuration: config)
+    }
+
+    private func homeFamilyOnSameBox(as record: FamilyRecord?) -> FamilyRecord? {
+        let anchor = record ?? activeFamily
+        guard let anchor else { return nil }
+        let primary = NeighborhoodFoundingURLs.primaryBase(from: anchor.nodeURLString)
+        if anchor.kind == .home,
+           NeighborhoodFoundingURLs.primaryBase(from: anchor.nodeURLString) == primary {
+            return anchor
+        }
+        return families.first {
+            $0.kind == .home
+                && NeighborhoodFoundingURLs.primaryBase(from: $0.nodeURLString) == primary
+        }
+    }
+
+    private func ensureClanFamilyRecord(
+        hoodBaseURL: String, source: FamilyRecord, switchTo: Bool
+    ) async throws {
+        if let existing = families.first(where: { $0.isClan && $0.nodeURLString == hoodBaseURL }) {
+            if switchTo { await switchFamily(id: existing.id) }
+            return
+        }
+        guard let memberSeed = source.memberSeed, let deviceSeed = source.deviceSeed else {
+            throw EnrollmentError.keysNotLoaded
+        }
+        let record = FamilyRecord(
+            nodeURLString: hoodBaseURL,
+            meta: source.meta,
+            memberSeed: memberSeed,
+            deviceSeed: deviceSeed,
+            kind: .clan,
+            householdName: source.householdName,
+            myMembershipKind: source.myMembershipKind)
+        try familyStore.addFamily(record, makeActive: false)
+        if switchTo { await switchFamily(id: record.id) }
+    }
+
+    static func foundingBoxMessage(for error: Error) -> String {
+        if let clientError = error as? TinyWebClientError {
+            return remoteBoxMessage(for: clientError)
+        }
+        return FriendlyError.message(for: error)
+    }
 
     // MARK: Joiner remote redeem
 
