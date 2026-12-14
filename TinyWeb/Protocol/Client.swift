@@ -457,9 +457,11 @@ public struct EnrollBeginResult: Codable, Equatable {
 /// Identity hints from `GET /node/info` (unsigned).
 public struct NodeInfo: Codable, Equatable {
     public var tls_cert_sha256: String?
+    public var node_pubkey: String?
 
-    public init(tls_cert_sha256: String? = nil) {
+    public init(tls_cert_sha256: String? = nil, node_pubkey: String? = nil) {
         self.tls_cert_sha256 = tls_cert_sha256
+        self.node_pubkey = node_pubkey
     }
 }
 
@@ -2402,16 +2404,14 @@ public extension TinyWebClient {
         ))
     }
 
-    /// POST `/frontdoor/inbox/redeem`
+    /// POST `/frontdoor/inbox/redeem` — full founding payload
+    /// (`parse_founding_payload` field set) plus `word_key`.
     func redeemFrontDoorInbox(
-        inviteId: String, wordKeyHex: String
+        payload: FoundingInvitePayload, wordKeyHex: String
     ) async throws -> FrontDoorInboxActionResponse {
         try await performJSON(makeRequest(
             method: "POST", nodePath: "/frontdoor/inbox/redeem",
-            body: jsonBody([
-                "invite_id": inviteId,
-                "word_key": wordKeyHex,
-            ]),
+            body: jsonBody(payload.redeemBody(wordKeyHex: wordKeyHex)),
             contentType: "application/json", signed: true
         ))
     }

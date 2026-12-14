@@ -43,15 +43,15 @@ struct NeighborhoodInviteCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Invite a family").font(.title3).bold()
-                Text("Enter their box address and founding member key. We admit them on the hood roster, then deliver the invite to their Front Door.")
+                Text("Enter their box address. Their founder key and household name are optional: when blank, the box learns the founder from their box. We admit them on the hood roster, then deliver the invite to their Front Door.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 TextField("Their box URL", text: $targetURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Their founder public key (hex)", text: $invitedFounder)
+                TextField("Their founder public key (hex, optional)", text: $invitedFounder)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Their household name", text: $invitedName)
+                TextField("Their household name (optional)", text: $invitedName)
                     .textInputAutocapitalization(.words)
                 if let transport = model.lastInviteTransportMessage {
                     Text(transport).font(.footnote).foregroundStyle(.secondary)
@@ -86,9 +86,7 @@ struct NeighborhoodInviteCard: View {
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(model.isFoundingBusy
-                            || targetURL.trimmingCharacters(in: .whitespaces).isEmpty
-                            || invitedFounder.count < 64
-                            || invitedName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            || targetURL.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .onAppear {
@@ -122,6 +120,9 @@ struct FrontDoorInboxCard: View {
                         inboxRow(invite, incoming: false)
                     }
                 }
+                TextField("Received founding invite link", text: $model.redeemFoundingLink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                 TextField("Three words (words transport redeem)", text: $model.redeemFoundingWords)
                 Button("Redeem words into inbox") {
                     Task { await model.redeemFoundingInviteWords() }
@@ -173,6 +174,9 @@ struct NeighborhoodMembersCard: View {
                 Text("Member families").font(.title3).bold()
                 if let err = model.neighborhoodMembersError {
                     Text(err).font(.footnote).foregroundStyle(.red)
+                }
+                if let note = model.neighborhoodMembersNotice {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
                 if model.neighborhoodMembers.isEmpty {
                     Text("No households on the roster yet.").font(.subheadline).foregroundStyle(.secondary)

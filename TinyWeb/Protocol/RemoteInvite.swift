@@ -202,6 +202,52 @@ public enum RemoteInviteCrypto {
         return base64URLEncode(wire)
     }
 
+    /// Seal a founding-invite payload (same AES-GCM wire as
+    /// `seal(payload:wordKey:iv:)`, founding field set).
+    public static func sealFounding(
+        payload: FoundingSealedPayload, wordKey: Data, iv: Data? = nil
+    ) throws -> String {
+        guard wordKey.count == 32 else { throw RemoteInviteError.invalidWordKey }
+        let nonceData: Data
+        if let iv {
+            guard iv.count == 12 else { throw RemoteInviteError.sealFailed }
+            nonceData = iv
+        } else {
+            nonceData = try SodiumKit.randomBytes(count: 12)
+        }
+        let json = try JSONEncoder().encode(payload)
+        let nonce = try AES.GCM.Nonce(data: nonceData)
+        let sealed = try AES.GCM.seal(json, using: SymmetricKey(data: wordKey), nonce: nonce)
+        var wire = Data()
+        wire.append(nonceData)
+        wire.append(sealed.ciphertext)
+        wire.append(sealed.tag)
+        return base64URLEncode(wire)
+    }
+
+    public static func unsealFounding(
+        sealedPayload: String, wordKey: Data
+    ) throws -> FoundingSealedPayload {
+        guard wordKey.count == 32 else { throw RemoteInviteError.invalidWordKey }
+        guard let wire = base64URLDecode(sealedPayload), wire.count > 12 + 16 else {
+            throw RemoteInviteError.unsealFailed
+        }
+        let nonceData = wire.prefix(12)
+        let tag = wire.suffix(16)
+        let ciphertext = wire.dropFirst(12).dropLast(16)
+        do {
+            let box = try AES.GCM.SealedBox(
+                nonce: AES.GCM.Nonce(data: nonceData),
+                ciphertext: ciphertext, tag: tag)
+            let json = try AES.GCM.open(box, using: SymmetricKey(data: wordKey))
+            return try JSONDecoder().decode(FoundingSealedPayload.self, from: json)
+        } catch let error as RemoteInviteError {
+            throw error
+        } catch {
+            throw RemoteInviteError.unsealFailed
+        }
+    }
+
     public static func unseal(sealedPayload: String, wordKey: Data) throws -> RemoteSealedPayload {
         guard wordKey.count == 32 else { throw RemoteInviteError.invalidWordKey }
         guard let wire = base64URLDecode(sealedPayload), wire.count > 12 + 16 else {
