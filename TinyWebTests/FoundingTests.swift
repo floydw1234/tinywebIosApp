@@ -918,17 +918,53 @@ final class HouseholdNameRulesTests: XCTestCase {
 final class FoundingNextBuildFlowTests: XCTestCase {
     override func setUp() { super.setUp(); SodiumKit.initialize() }
 
-    /// One stub box. `calls` records "METHOD path" in order; the
-    /// household name the box holds starts as `initialHouseholdName`.
+    /// Thread-safe recorder for the stub transport. `refreshAll`
+    /// runs its loaders concurrently and the client hops off the
+    /// main actor, so the transport is called from many tasks at
+    /// once: appending to a plain array (the old
+    /// `UnsafeMutablePointer` recorder) races `Array.append` and
+    /// crashed with EXC_BAD_ACCESS. All recording goes through
+    /// the lock; tests read the snapshots.
+    final class Recorder {
+        private let lock = NSLock()
+        private var recordedCalls: [String] = []
+        private var recordedFoundBodies: [[String: Any]] = []
+        private var recordedSaveBodies: [[String: Any]] = []
+        private var recordedInviteBodies: [[String: Any]] = []
+
+        func recordCall(_ call: String) {
+            lock.lock(); defer { lock.unlock() }; recordedCalls.append(call)
+        }
+        func recordFoundBody(_ body: [String: Any]) {
+            lock.lock(); defer { lock.unlock() }; recordedFoundBodies.append(body)
+        }
+        func recordSaveBody(_ body: [String: Any]) {
+            lock.lock(); defer { lock.unlock() }; recordedSaveBodies.append(body)
+        }
+        func recordInviteBody(_ body: [String: Any]) {
+            lock.lock(); defer { lock.unlock() }; recordedInviteBodies.append(body)
+        }
+        var calls: [String] { lock.lock(); defer { lock.unlock() }; return recordedCalls }
+        var foundBodies: [[String: Any]] {
+            lock.lock(); defer { lock.unlock() }; return recordedFoundBodies
+        }
+        var saveBodies: [[String: Any]] {
+            lock.lock(); defer { lock.unlock() }; return recordedSaveBodies
+        }
+        var inviteBodies: [[String: Any]] {
+            lock.lock(); defer { lock.unlock() }; return recordedInviteBodies
+        }
+    }
+
+    /// One stub box. `recorder` records "METHOD path" in order;
+    /// the household name the box holds starts as
+    /// `initialHouseholdName`.
     @MainActor
     private func makeModel(
         initialHouseholdName: String,
         saveStatus: Int = 200,
         inviteReply: (status: Int, body: String)? = nil,
-        calls: UnsafeMutablePointer<[String]>? = nil,
-        foundBodies: UnsafeMutablePointer<[[String: Any]]>? = nil,
-        saveBodies: UnsafeMutablePointer<[[String: Any]]>? = nil,
-        inviteBodies: UnsafeMutablePointer<[[String: Any]]>? = nil
+        recorder: Recorder? = nil
     ) async throws -> AppModel {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
@@ -939,7 +975,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
             transport: { request in
                 let path = request.url?.path ?? ""
                 let method = request.httpMethod ?? "GET"
-                calls?.pointee.append("\(method) \(path)")
+                recorder?.recordCall("\(method) \(path)")
                 func jsonBody() -> [String: Any] {
                     guard let data = request.httpBody,
                           let obj = try? JSONSerialization.jsonObject(with: data),
@@ -948,7 +984,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                 }
                 let reply: (status: Int, body: Data)
                 if path.hasSuffix("/household/config"), method == "POST" {
-                    saveBodies?.pointee.append(jsonBody())
+                    recorder?.recordSaveBody(jsonBody())
                     if saveStatus == 200 {
                         let name = jsonBody()["household_name"] as? String ?? ""
                         reply = (200, Data("{\"enabled_apps\":[\"chat\"],\"household_name\":\"\(name)\"}".utf8))
@@ -956,10 +992,10 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                         reply = (saveStatus, Data(#"{"error":"Only a household admin may update the household config"}"#.utf8))
                     }
                 } else if path.hasSuffix("/neighborhood/found") {
-                    foundBodies?.pointee.append(jsonBody())
+                    recorder?.recordFoundBody(jsonBody())
                     reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"The Smiths\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
-                    inviteBodies?.pointee.append(jsonBody())
+                    recorder?.recordInviteBody(jsonBody())
                     if let inviteReply {
                         reply = (inviteReply.status, Data(inviteReply.body.utf8))
                     } else {
@@ -1019,25 +1055,19 @@ final class FoundingNextBuildFlowTests: XCTestCase {
 
     @MainActor
     func testUnnamedFamilySavesNameThenFounds() async throws {
-        var calls: [String] = []
-        var foundBodies: [[String: Any]] = []
-        var saveBodies: [[String: Any]] = []
-        let model = try await withUnsafeMutablePointers(
-            &calls, &foundBodies, &saveBodies
-        ) { c, f, s in
-            try await makeModel(initialHouseholdName: "", calls: c,
-                                foundBodies: f, saveBodies: s)
-        }
+        let recorder = Recorder()
+        let model = try await makeModel(
+            initialHouseholdName: "", recorder: recorder)
         await model.foundNeighborhood(named: "Maple", familyName: " The Smiths ")
         XCTAssertNil(model.foundingError)
-        XCTAssertEqual(saveBodies.count, 1)
-        XCTAssertEqual(saveBodies.first?["household_name"] as? String, "The Smiths")
-        XCTAssertEqual(foundBodies.count, 1)
+        XCTAssertEqual(recorder.saveBodies.count, 1)
+        XCTAssertEqual(recorder.saveBodies.first?["household_name"] as? String, "The Smiths")
+        XCTAssertEqual(recorder.foundBodies.count, 1)
         XCTAssertEqual(
-            foundBodies.first?["founding_household_name"] as? String, "The Smiths")
-        let saveIndex = try XCTUnwrap(calls.firstIndex {
+            recorder.foundBodies.first?["founding_household_name"] as? String, "The Smiths")
+        let saveIndex = try XCTUnwrap(recorder.calls.firstIndex {
             $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
-        let foundIndex = try XCTUnwrap(calls.firstIndex {
+        let foundIndex = try XCTUnwrap(recorder.calls.firstIndex {
             $0.hasSuffix("/neighborhood/found") })
         XCTAssertLessThan(saveIndex, foundIndex,
                           "the name must be saved to the box before founding")
@@ -1046,12 +1076,11 @@ final class FoundingNextBuildFlowTests: XCTestCase {
 
     @MainActor
     func testNameSaveFailureStopsFounding() async throws {
-        var calls: [String] = []
-        let model = try await withUnsafeMutablePointer(&calls) { c in
-            try await makeModel(initialHouseholdName: "", saveStatus: 403, calls: c)
-        }
+        let recorder = Recorder()
+        let model = try await makeModel(
+            initialHouseholdName: "", saveStatus: 403, recorder: recorder)
         await model.foundNeighborhood(named: "Maple", familyName: "The Smiths")
-        XCTAssertFalse(calls.contains { $0.hasSuffix("/neighborhood/found") },
+        XCTAssertFalse(recorder.calls.contains { $0.hasSuffix("/neighborhood/found") },
                        "founding must not proceed when the name save fails")
         let error = try XCTUnwrap(model.foundingError)
         XCTAssertTrue(error.contains("Could not save your family name"))
@@ -1060,33 +1089,16 @@ final class FoundingNextBuildFlowTests: XCTestCase {
 
     @MainActor
     func testAlreadyNamedFamilyFoundsWithoutSave() async throws {
-        var calls: [String] = []
-        let model = try await withUnsafeMutablePointer(&calls) { c in
-            try await makeModel(initialHouseholdName: "The Smiths", calls: c)
-        }
+        let recorder = Recorder()
+        let model = try await makeModel(
+            initialHouseholdName: "The Smiths", recorder: recorder)
         await model.foundNeighborhood(named: "Maple")
         XCTAssertNil(model.foundingError)
-        XCTAssertFalse(calls.contains {
+        XCTAssertFalse(recorder.calls.contains {
             $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
-        XCTAssertTrue(calls.contains { $0.hasSuffix("/neighborhood/found") })
+        XCTAssertTrue(recorder.calls.contains { $0.hasSuffix("/neighborhood/found") })
     }
 }
-
-/// Small helper so flow tests can hand pointers to their recorders
-/// into the model factory without copying the harness.
-@MainActor
-private func withUnsafeMutablePointer<T, R>(
-    _ value: UnsafeMutablePointer<T>,
-    _ body: (UnsafeMutablePointer<T>) async throws -> R
-) async throws -> R { try await body(value) }
-
-@MainActor
-private func withUnsafeMutablePointers<A, B, C, R>(
-    _ a: UnsafeMutablePointer<A>, _ b: UnsafeMutablePointer<B>,
-    _ c: UnsafeMutablePointer<C>,
-    _ body: (UnsafeMutablePointer<A>, UnsafeMutablePointer<B>,
-             UnsafeMutablePointer<C>) async throws -> R
-) async throws -> R { try await body(a, b, c) }
 
 /// Williams ruling (Dec 15): neighborhood invites check
 /// NEIGHBORHOOD founder status only; family founder status must
