@@ -489,25 +489,6 @@ public enum NeighborhoodFoundingCrypto {
         )
     }
 
-    public static func admitSignature(
-        neighborhoodFounderHex: String,
-        householdFounderHex: String,
-        householdName: String,
-        admittedAt: UInt64,
-        signer: TinyWebIdentity
-    ) throws -> String {
-        guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
-              let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32 else {
-            throw NeighborhoodFoundingError.invalidPubkey
-        }
-        let digest = try Digests.neighborhoodAdmitDigest(
-            neighborhoodFounderPubkey: nf,
-            householdFounderPubkey: hf,
-            householdName: householdName,
-            admittedAt: admittedAt)
-        return try sign(digest: digest, identity: signer)
-    }
-
     public static func acceptSignature(
         neighborhoodFounderHex: String,
         householdFounderHex: String,
@@ -669,8 +650,6 @@ public enum NeighborhoodInviteBuilder {
         neighborhoodDataset: String,
         foundingBoxURL: String,
         targetBoxURL: String,
-        invitedFounderHex: String?,
-        invitedHouseholdName: String?,
         memberFamilies: [NeighborhoodMemberFamily],
         now: UInt64
     ) throws -> BuiltInvite {
@@ -696,10 +675,9 @@ public enum NeighborhoodInviteBuilder {
         let signature = try NeighborhoodFoundingCrypto.sign(digest: digest, identity: identity)
         let founding = NeighborhoodFoundingURLs.normalizeBoxURL(foundingBoxURL)
         let target = NeighborhoodFoundingURLs.normalizeBoxURL(targetBoxURL)
-        let invitedHex = invitedFounderHex?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let invitedName = invitedHouseholdName?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Box URL only: the sealed payload names no invited
+        // founder or household. The target box identifies the
+        // family when it answers the invite.
         let sealedPayload = FoundingSealedPayload(
             invite_id: inviteHex,
             household_id: householdId,
@@ -713,8 +691,6 @@ public enum NeighborhoodInviteBuilder {
             neighborhood_dataset: neighborhoodDataset,
             founding_box_url: founding,
             target_box_url: target,
-            invited_household_founder_pubkey: (invitedHex?.isEmpty == false) ? invitedHex : nil,
-            invited_household_name: (invitedName?.isEmpty == false) ? invitedName : nil,
             member_families: memberFamilies)
         let sealed = try RemoteInviteCrypto.sealFounding(payload: sealedPayload, wordKey: wordKey)
         let payload = FoundingInvitePayload(
@@ -738,7 +714,7 @@ public enum NeighborhoodInviteBuilder {
     }
 }
 
-// MARK: - Founding next build: family naming + invite by family name
+// MARK: - Founding next build: inline family naming
 
 /// The box's household-name rules, mirrored from the server parser
 /// (`POST /household/config`): trimmed, non-empty, at most 80
@@ -789,45 +765,5 @@ public enum FoundingNamePlan: Equatable {
         case .failure(.empty): return .refuseEmptyFamilyName
         case .failure(.tooLong): return .refuseFamilyNameTooLong
         }
-    }
-}
-
-/// Invite-by-family-name form: validation plus the proposed
-/// name-resolution request fields. UNPROVEN against a live box until
-/// the server name-resolution slice lands; the validation and the
-/// loud-error behavior below do not depend on it.
-public enum InviteByFamilyName {
-    public enum Problem: Error, Equatable {
-        case empty
-        case tooLong
-    }
-
-    public static func validated(_ raw: String) -> Result<String, Problem> {
-        switch HouseholdNameRules.validated(raw) {
-        case .success(let name): return .success(name)
-        case .failure(.empty): return .failure(.empty)
-        case .failure(.tooLong): return .failure(.tooLong)
-        }
-    }
-
-    /// Fields merged into the founding invite body for a name invite:
-    /// the invited family's name is set, no box address is sent, and
-    /// `target_family_name` asks the box to resolve the name within
-    /// its configured directory and check the founder key before
-    /// delivering. Today's parser ignores the extra field, so this
-    /// degrades to the link-and-words invite until the server lands.
-    public static func requestFields(familyName: String) -> [String: Any] {
-        [
-            "invited_household_name": familyName,
-            "target_family_name": familyName,
-            "target_box_url": "",
-        ]
-    }
-
-    /// The message shown when the box refuses a name invite. The
-    /// box's own words always lead, so an unknown or ambiguous name
-    /// fails loudly and is never mistaken for success.
-    public static func refusalMessage(boxError: String, familyName: String) -> String {
-        "Could not invite \u{201C}\(familyName)\u{201D} by name: \(boxError)"
     }
 }

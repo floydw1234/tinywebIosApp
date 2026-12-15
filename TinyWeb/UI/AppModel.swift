@@ -2985,9 +2985,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func inviteFamilyToNeighborhood(
-        targetBoxURL rawTarget: String,
-        invitedFounderHex: String,
-        invitedHouseholdName: String
+        targetBoxURL rawTarget: String
     ) async {
         let target = NeighborhoodFoundingURLs.normalizeBoxURL(rawTarget)
         guard !target.isEmpty else {
@@ -3004,19 +3002,10 @@ public final class AppModel: ObservableObject {
             foundingError = "Your founder identity is unavailable, so the invite cannot be sent."
             return
         }
-        // The invited founder key and household name are optional:
-        // when blank they are omitted from the invite body and the
-        // server learns the founder from the target box. The box
-        // URL is the only required field.
-        let knownFounder = invitedFounderHex
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let knownName = invitedHouseholdName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !knownFounder.isEmpty,
-           (try? TinyWebHex.decode(knownFounder))?.count != 32 {
-            foundingError = "The invited founder key must be 64 hex characters, or left blank."
-            return
-        }
+        // Box URL only (Williams decision, Dec 15, 2026):
+        // neighborhood invites ask for the family's box URL and
+        // nothing else. There is no name or founder-key entry:
+        // the target box says who the family is when it answers.
         // Derive the hood base the same way founding does, for both
         // entry points (home Front Door and clan roster). Using the
         // active family's URL verbatim posts hood calls to the
@@ -3067,18 +3056,6 @@ public final class AppModel: ObservableObject {
                         household_founder_pubkey: $0.household_founder_pubkey,
                         household_name: $0.household_name)
                 }
-            // Hood admit comes before invite issue when the invited
-            // founder and household name are both known (the bench
-            // order). When either is blank the phone cannot sign an
-            // admit yet: it issues the invite first, lets the server
-            // learn the founder from the target box, then admits.
-            let canAdmitFirst = !knownFounder.isEmpty && !knownName.isEmpty
-            if canAdmitFirst {
-                guard try await admitNeighborhoodOnHood(
-                    hoodClient: hoodClient, neighborhoodFounderHex: me,
-                    founderHex: knownFounder, householdName: knownName,
-                    identity: identity) else { return }
-            }
             let now = UInt64(Date().timeIntervalSince1970)
             let built = try NeighborhoodInviteBuilder.build(
                 identity: identity,
@@ -3086,8 +3063,6 @@ public final class AppModel: ObservableObject {
                 neighborhoodDataset: dataset,
                 foundingBoxURL: foundingBox,
                 targetBoxURL: target,
-                invitedFounderHex: knownFounder.isEmpty ? nil : knownFounder,
-                invitedHouseholdName: knownName.isEmpty ? nil : knownName,
                 memberFamilies: memberFamilies,
                 now: now)
             let inviteReply = try await primaryClient.issueNeighborhoodInvite(body: built.body)
@@ -3095,17 +3070,7 @@ public final class AppModel: ObservableObject {
                 foundingError = err
                 return
             }
-            if !canAdmitFirst {
-                let learnedFounder = inviteReply.invited_household_founder_pubkey ?? built.body["invited_household_founder_pubkey"] as? String
-                if let learnedFounder, !learnedFounder.isEmpty, !knownName.isEmpty {
-                    guard try await admitNeighborhoodOnHood(
-                        hoodClient: hoodClient, neighborhoodFounderHex: me,
-                        founderHex: learnedFounder, householdName: knownName,
-                        identity: identity) else { return }
-                } else {
-                    foundingNotice = "Invite sent. Adding them to the member list still needs the invited family’s name, so send it again with the name once you know it."
-                }
-            }
+            foundingNotice = "Invite sent to \(target)."
             if inviteReply.transport == "direct", inviteReply.delivered == true {
                 lastInviteTransportMessage =
                     "Delivered to their Front Door inbox. They can accept or decline there."
@@ -3120,127 +3085,6 @@ public final class AppModel: ObservableObject {
             await loadNeighborhoodMembers()
         } catch {
             foundingError = Self.foundingBoxMessage(for: error)
-        }
-    }
-
-    /// Invite a family by its name — the primary way to invite.
-    /// The box resolves the name within its configured directory,
-    /// checks the found box's founder key against the directory
-    /// record, and only then delivers the sealed invite. That
-    /// server behavior is UNPROVEN until the server slice lands:
-    /// until then the box answers with the link-and-words invite or
-    /// a clear refusal, and either way the answer is shown. An
-    /// unknown or ambiguous name fails loudly, never silently.
-    public func inviteFamilyByName(rawFamilyName: String) async {
-        let familyName: String
-        switch InviteByFamilyName.validated(rawFamilyName) {
-        case .success(let name):
-            familyName = name
-        case .failure(.empty):
-            foundingError = "Enter the other family’s name."
-            return
-        case .failure(.tooLong):
-            foundingError = "That family name is too long. Keep it to \(HouseholdNameRules.maxLength) characters or fewer."
-            return
-        }
-        // Neighborhood founder status only (Williams ruling,
-        // Dec 15, applied to the by-name send as well): family
-        // founder status must not gate an invite. The one gate is
-        // the neighborhood founder key check on the clan config
-        // below ("Only the neighborhood founder can send invites.").
-        guard let identity = try? enrollmentManager.identity(),
-              let me = myPubkeyHex else {
-            foundingError = "Your founder identity is unavailable, so the invite cannot be sent."
-            return
-        }
-        let dataset = activeFamily?.hostedDatasetName
-            ?? families.first(where: \.isClan)?.hostedDatasetName
-            ?? NeighborhoodFoundingURLs.defaultDatasetName
-        let hoodBase = activeFamily.map {
-            NeighborhoodFoundingURLs.hoodBase(from: $0.nodeURLString, dataset: dataset)
-        } ?? NeighborhoodFoundingURLs.hoodBase(
-            from: families.first(where: { $0.kind == .home })?.nodeURLString ?? "",
-            dataset: dataset)
-        let foundingBox = NeighborhoodFoundingURLs.primaryBase(from: hoodBase)
-        guard let hoodClient = try? signedClient(baseURLString: hoodBase),
-              let primaryClient = try? signedClient(baseURLString: foundingBox) else {
-            foundingError = "Could not reach your box."
-            return
-        }
-        isFoundingBusy = true
-        defer { isFoundingBusy = false }
-        foundingError = nil
-        foundingNotice = nil
-        lastInviteTransportMessage = nil
-        foundingInviteWords = nil
-        foundingInviteLink = nil
-        do {
-            let clan = try await hoodClient.getNeighborhoodClan()
-            guard let config = clan.clan_config else {
-                foundingError = "Found a neighborhood on your box first."
-                return
-            }
-            guard config.neighborhood_founder_pubkey == me else {
-                foundingError = "Only the neighborhood founder can send invites."
-                return
-            }
-            cachedClanConfig = config
-            let members: [NeighborhoodMemberRow]
-            if let clanMembers = clan.members {
-                members = clanMembers
-            } else {
-                members = try await hoodClient.getNeighborhoodMembers().members
-            }
-            let memberFamilies = members
-                .filter { $0.status == "active" || $0.status == "pending" }
-                .map {
-                    NeighborhoodMemberFamily(
-                        household_founder_pubkey: $0.household_founder_pubkey,
-                        household_name: $0.household_name)
-                }
-            let now = UInt64(Date().timeIntervalSince1970)
-            let built = try NeighborhoodInviteBuilder.build(
-                identity: identity,
-                neighborhoodName: config.neighborhood_name,
-                neighborhoodDataset: dataset,
-                foundingBoxURL: foundingBox,
-                targetBoxURL: "",
-                invitedFounderHex: nil,
-                invitedHouseholdName: familyName,
-                memberFamilies: memberFamilies,
-                now: now)
-            var body = built.body
-            for (key, value) in InviteByFamilyName.requestFields(familyName: familyName) {
-                body[key] = value
-            }
-            let inviteReply = try await primaryClient.issueNeighborhoodInvite(body: body)
-            if let err = inviteReply.error {
-                foundingError = InviteByFamilyName.refusalMessage(
-                    boxError: err, familyName: familyName)
-                return
-            }
-            if let learnedFounder = inviteReply.invited_household_founder_pubkey,
-               !learnedFounder.isEmpty {
-                guard try await admitNeighborhoodOnHood(
-                    hoodClient: hoodClient, neighborhoodFounderHex: me,
-                    founderHex: learnedFounder, householdName: familyName,
-                    identity: identity) else { return }
-            }
-            if inviteReply.transport == "direct", inviteReply.delivered == true {
-                lastInviteTransportMessage =
-                    "Delivered to their Front Door inbox. They can accept or decline there."
-                foundingNotice = (foundingNotice ?? "") + " " + (lastInviteTransportMessage ?? "")
-            } else {
-                foundingInviteWords = built.words
-                foundingInviteLink = built.link
-                lastInviteTransportMessage =
-                    "Your box could not deliver by name yet. Share the link and three words below."
-            }
-            await loadFrontDoorInbox()
-            await loadNeighborhoodMembers()
-        } catch {
-            foundingError = InviteByFamilyName.refusalMessage(
-                boxError: Self.foundingBoxMessage(for: error), familyName: familyName)
         }
     }
 
@@ -3490,36 +3334,6 @@ public final class AppModel: ObservableObject {
         } catch {
             neighborhoodMembersError = Self.foundingBoxMessage(for: error)
         }
-    }
-
-    /// One hood admit for `inviteFamilyToNeighborhood`. Returns
-    /// false (with `foundingError` set) when the box refuses.
-    private func admitNeighborhoodOnHood(
-        hoodClient: TinyWebClient,
-        neighborhoodFounderHex: String,
-        founderHex: String,
-        householdName: String,
-        identity: TinyWebIdentity
-    ) async throws -> Bool {
-        let admittedAt = UInt64(Date().timeIntervalSince1970)
-        let admitSig = try NeighborhoodFoundingCrypto.admitSignature(
-            neighborhoodFounderHex: neighborhoodFounderHex,
-            householdFounderHex: founderHex,
-            householdName: householdName,
-            admittedAt: admittedAt,
-            signer: identity)
-        let admitReply = try await hoodClient.admitNeighborhoodMember(
-            neighborhoodFounderPubkey: neighborhoodFounderHex,
-            householdFounderPubkey: founderHex,
-            householdName: householdName,
-            admittedAt: admittedAt,
-            admitSignature: admitSig)
-        if let err = admitReply.error {
-            foundingError = err
-            return false
-        }
-        foundingNotice = "Added \(householdName) to the member list (waiting for them to accept)."
-        return true
     }
 
     /// Best-known node pubkey for a member family's box, used as

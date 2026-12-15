@@ -90,56 +90,43 @@ final class FoundingRequestShapeTests: XCTestCase {
         "sealed_payload", "signature",
     ]
 
-    func testInviteBuilderEmitsExactlyFoundingPayloadKeys() throws {
+    /// Box-URL only (Williams decision, Dec 15, 2026): the invite
+    /// builder takes a target box URL and no name or founder key,
+    /// so the issued body carries the box URLs and no invited
+    /// household name or founder.
+    func testInviteBuilderEmitsURLOnlyPayloadKeys() throws {
         let member = try SodiumKit.generateSignKeyPair()
         let identity = TinyWebIdentity(member: member, device: member)
-        let invitedHex = String(repeating: "b", count: 64)
         let built = try NeighborhoodInviteBuilder.build(
             identity: identity,
             neighborhoodName: "Maple Clan",
             neighborhoodDataset: "hood",
             foundingBoxURL: "https://founding.test/api",
             targetBoxURL: "https://target.test/api",
-            invitedFounderHex: invitedHex,
-            invitedHouseholdName: "Household B",
             memberFamilies: [NeighborhoodMemberFamily(
                 household_founder_pubkey: member.publicKey.twHex,
                 household_name: "Founding Household")],
             now: 1_700_000_000)
-        XCTAssertEqual(Set(built.body.keys), Self.foundingKeys)
-        XCTAssertEqual(built.body["invited_household_founder_pubkey"] as? String, invitedHex)
-        // The received link rebuilds the same full payload for redeem.
+        let urlOnlyKeys = Self.foundingKeys.subtracting(
+            ["invited_household_founder_pubkey", "invited_household_name"])
+        XCTAssertEqual(Set(built.body.keys), urlOnlyKeys)
+        XCTAssertEqual(built.body["target_box_url"] as? String, "https://target.test/api")
+        XCTAssertEqual(built.body["founding_box_url"] as? String, "https://founding.test/api")
+        XCTAssertNil(built.body["invited_household_name"])
+        XCTAssertNil(built.body["invited_household_founder_pubkey"])
+        // The received link rebuilds the same URL-only payload.
         let link = try XCTUnwrap(built.link)
         let parsed = try RemoteInviteLinkCodec.parse(link)
         let words = try XCTUnwrap(built.words)
         let derived = try FoundingInvitePayload.fromReceivedLink(parsed, words: words)
         XCTAssertEqual(derived.payload.neighborhood_name, "Maple Clan")
-        XCTAssertEqual(derived.payload.invited_household_founder_pubkey, invitedHex)
-        XCTAssertEqual(Set(derived.payload.body().keys), Self.foundingKeys)
+        XCTAssertEqual(derived.payload.target_box_url, "https://target.test/api")
+        XCTAssertNil(derived.payload.invited_household_name)
+        XCTAssertNil(derived.payload.invited_household_founder_pubkey)
+        XCTAssertEqual(Set(derived.payload.body().keys), urlOnlyKeys)
         XCTAssertEqual(
             derived.payload.redeemBody(wordKeyHex: derived.wordKeyHex)["verifier_hash"] as? String,
             built.body["verifier_hash"] as? String)
-    }
-
-    func testInviteBuilderOmitsInvitedFounderWhenBlank() throws {
-        let member = try SodiumKit.generateSignKeyPair()
-        let identity = TinyWebIdentity(member: member, device: member)
-        let built = try NeighborhoodInviteBuilder.build(
-            identity: identity,
-            neighborhoodName: "Maple Clan",
-            neighborhoodDataset: "hood",
-            foundingBoxURL: "https://founding.test/api",
-            targetBoxURL: "https://target.test/api",
-            invitedFounderHex: nil,
-            invitedHouseholdName: nil,
-            memberFamilies: [],
-            now: 1_700_000_000)
-        XCTAssertNil(built.body["invited_household_founder_pubkey"])
-        XCTAssertNil(built.body["invited_household_name"])
-        XCTAssertEqual(
-            Set(built.body.keys),
-            Self.foundingKeys.subtracting(
-                ["invited_household_founder_pubkey", "invited_household_name"]))
     }
 
     func testRedeemBodyIsFullPayloadPlusWordKey() async throws {
@@ -372,13 +359,17 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertNil(model.foundingError)
     }
 
+    /// Box-URL only (Williams decision, Dec 15, 2026): the invite
+    /// flow takes the family's box URL and nothing else. It issues
+    /// the invite to that URL, makes no hood admit call, and the
+    /// sent body names no invited household or founder.
     @MainActor
-    func testInviteFromHomeAdmitsOnHoodBeforeIssuingInvite() async throws {
+    func testInviteFromHomeUsesBoxURLOnlyNoNamePath() async throws {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
-        let invitedHex = String(repeating: "b", count: 64)
         var calls: [String] = []
+        var inviteBody: [String: Any]?
         let client = TinyWebClient(
             configuration: TinyWebClientConfiguration(
                 baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
@@ -391,6 +382,9 @@ final class FoundingRecordTests: XCTestCase {
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
                     reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
+                    if let httpBody = request.httpBody {
+                        inviteBody = (try? JSONSerialization.jsonObject(with: httpBody)) as? [String: Any]
+                    }
                     reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
                     reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
@@ -429,25 +423,27 @@ final class FoundingRecordTests: XCTestCase {
             groupSessions: GroupSessionManager(
                 identityProvider: { try manager.identity() },
                 stateFileURL: FileManager.default.temporaryDirectory
-                    .appendingPathComponent("tw-invite-order-\(UUID().uuidString).json")),
+                    .appendingPathComponent("tw-invite-urlonly-\(UUID().uuidString).json")),
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
         await model.inviteFamilyToNeighborhood(
-            targetBoxURL: "https://target.test/api",
-            invitedFounderHex: invitedHex,
-            invitedHouseholdName: "Household B")
+            targetBoxURL: "https://target.test/api")
         XCTAssertNil(model.foundingError)
-        let admitIndex = try XCTUnwrap(
-            calls.firstIndex(where: { $0.hasSuffix("/neighborhood/admit") }))
+        // URL path: the invite is issued to the primary box with
+        // the target box URL in the body.
         let inviteIndex = try XCTUnwrap(
             calls.firstIndex(where: { $0.hasSuffix("/neighborhood/invite") }))
-        XCTAssertLessThan(admitIndex, inviteIndex, "hood admit must precede invite issue")
-        // From the home Front Door the admit must go to the hood
-        // dataset base, not the primary base (Blocker B2).
-        XCTAssertTrue(calls[admitIndex].hasSuffix("/d/hood/neighborhood/admit"))
         XCTAssertEqual(calls[inviteIndex], "/api/neighborhood/invite")
+        let sent = try XCTUnwrap(inviteBody)
+        XCTAssertEqual(sent["target_box_url"] as? String, "https://target.test/api")
+        // No name path: no hood admit call, and the sent body
+        // names no invited household or founder.
+        XCTAssertFalse(calls.contains(where: { $0.hasSuffix("/neighborhood/admit") }),
+                       "URL-only invite must not admit by name")
+        XCTAssertNil(sent["invited_household_name"])
+        XCTAssertNil(sent["invited_household_founder_pubkey"])
     }
 }
 
@@ -848,7 +844,7 @@ final class RosterPushTriggerTests: XCTestCase {
     }
 }
 
-// MARK: - Founding next build: inline naming + invite by family name
+// MARK: - Founding next build: inline family naming
 
 final class HouseholdNameRulesTests: XCTestCase {
     override func setUp() { super.setUp(); SodiumKit.initialize() }
@@ -1074,55 +1070,6 @@ final class FoundingNextBuildFlowTests: XCTestCase {
             $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
         XCTAssertTrue(calls.contains { $0.hasSuffix("/neighborhood/found") })
     }
-
-    @MainActor
-    func testInviteByNameValidationRefusesBeforeAnyRequest() async throws {
-        var calls: [String] = []
-        let model = try await withUnsafeMutablePointer(&calls) { c in
-            try await makeModel(initialHouseholdName: "The Smiths", calls: c)
-        }
-        calls.removeAll()
-        await model.inviteFamilyByName(rawFamilyName: "   ")
-        XCTAssertEqual(model.foundingError, "Enter the other family’s name.")
-        await model.inviteFamilyByName(
-            rawFamilyName: String(repeating: "a", count: 81))
-        XCTAssertTrue(try XCTUnwrap(model.foundingError).contains("too long"))
-        XCTAssertFalse(calls.contains { $0.hasSuffix("/neighborhood/invite") },
-                       "an invalid name must refuse before any invite request")
-        XCTAssertEqual(InviteByFamilyName.validated("  The Joneses "),
-                       .success("The Joneses"))
-    }
-
-    @MainActor
-    func testInviteByNameUnknownNameFailsLoudly() async throws {
-        var invites: [[String: Any]] = []
-        let model = try await withUnsafeMutablePointer(&invites) { inv in
-            try await makeModel(
-                initialHouseholdName: "The Smiths",
-                inviteReply: (400, #"{"error":"No family with that name was found"}"#),
-                inviteBodies: inv)
-        }
-        await model.inviteFamilyByName(rawFamilyName: "The Nobodies")
-        XCTAssertEqual(invites.count, 1)
-        XCTAssertEqual(invites.first?["target_family_name"] as? String, "The Nobodies")
-        XCTAssertEqual(invites.first?["invited_household_name"] as? String, "The Nobodies")
-        XCTAssertEqual(invites.first?["target_box_url"] as? String, "")
-        let error = try XCTUnwrap(model.foundingError,
-                                  "an unknown name must fail loudly, never silently")
-        XCTAssertTrue(error.contains("Could not invite"))
-        XCTAssertTrue(error.contains("No family with that name was found"))
-        XCTAssertNil(model.foundingInviteWords)
-        XCTAssertNil(model.foundingInviteLink)
-    }
-
-    @MainActor
-    func testInviteByNameWordsFallbackStillSharesLinkAndWords() async throws {
-        let model = try await makeModel(initialHouseholdName: "The Smiths")
-        await model.inviteFamilyByName(rawFamilyName: "The Joneses")
-        XCTAssertNil(model.foundingError)
-        XCTAssertNotNil(model.foundingInviteWords)
-        XCTAssertNotNil(model.foundingInviteLink)
-    }
 }
 
 /// Small helper so flow tests can hand pointers to their recorders
@@ -1155,7 +1102,6 @@ final class NeighborhoodInviteGateTests: XCTestCase {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
-        let invitedHex = String(repeating: "b", count: 64)
         var calls: [String] = []
         let client = TinyWebClient(
             configuration: TinyWebClientConfiguration(
@@ -1214,9 +1160,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
         await model.loadFamilyPermissions()
         XCTAssertFalse(model.isFamilyFounder, "scenario requires NOT a family founder")
         await model.inviteFamilyToNeighborhood(
-            targetBoxURL: "https://target.test/api",
-            invitedFounderHex: invitedHex,
-            invitedHouseholdName: "Household B")
+            targetBoxURL: "https://target.test/api")
         XCTAssertNil(model.foundingError)
         XCTAssertTrue(calls.contains(where: { $0.hasSuffix("/neighborhood/invite") }),
                       "neighborhood founder who is not a family founder can invite")
@@ -1227,7 +1171,6 @@ final class NeighborhoodInviteGateTests: XCTestCase {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
-        let invitedHex = String(repeating: "b", count: 64)
         let otherFounder = String(repeating: "c", count: 64)
         var calls: [String] = []
         let client = TinyWebClient(
@@ -1285,9 +1228,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
         await model.loadFamilyPermissions()
         XCTAssertTrue(model.isFamilyFounder, "scenario: family founder but NOT neighborhood founder")
         await model.inviteFamilyToNeighborhood(
-            targetBoxURL: "https://target.test/api",
-            invitedFounderHex: invitedHex,
-            invitedHouseholdName: "Household B")
+            targetBoxURL: "https://target.test/api")
         XCTAssertEqual(model.foundingError, "Only the neighborhood founder can send invites.")
         XCTAssertFalse(calls.contains(where: { $0.hasSuffix("/neighborhood/invite") }))
         XCTAssertFalse(calls.contains(where: { $0.hasSuffix("/neighborhood/admit") }))

@@ -54,43 +54,16 @@ struct FoundNeighborhoodCard: View {
 struct NeighborhoodInviteCard: View {
     @ObservedObject var model: AppModel
     @State private var targetURL = ""
-    @State private var invitedFounder = ""
-    @State private var invitedName = ""
-    @State private var familyName = ""
-    @State private var showOtherWays = false
 
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Invite a family").font(.title3).bold()
-                Text("Invite them by their family name. Your box finds their box, checks it is really theirs, and delivers the invite to their Front Door.")
+                Text("Enter their box address. That is the only thing we ask for: the invite goes to their Front Door, and their family answers from their own box.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                TextField("Their family name", text: $familyName)
-                    .textInputAutocapitalization(.words)
-                Button {
-                    Task { await model.inviteFamilyByName(rawFamilyName: familyName) }
-                } label: {
-                    Label("Send invite by family name", systemImage: "paperplane")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(model.isFoundingBusy
-                            || familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                DisclosureGroup("Other ways to invite", isExpanded: $showOtherWays) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("You can still invite by box address. Their founder key and family name are optional: when blank, the box learns the founder from their box. We add them to the member list, then deliver the invite to their Front Door.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        TextField("Their box address", text: $targetURL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("Their founder public key (hex, optional)", text: $invitedFounder)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("Their family name (optional)", text: $invitedName)
-                            .textInputAutocapitalization(.words)
-                    }
-                    .padding(.top, 8)
-                }
+                TextField("Their box URL", text: $targetURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                 if let transport = model.lastInviteTransportMessage {
                     Text(transport).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -113,10 +86,7 @@ struct NeighborhoodInviteCard: View {
                 Button {
                     Task {
                         await model.inviteFamilyToNeighborhood(
-                            targetBoxURL: targetURL,
-                            invitedFounderHex: invitedFounder
-                                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                            invitedHouseholdName: invitedName)
+                            targetBoxURL: targetURL)
                     }
                 } label: {
                     Label("Send invite by box address", systemImage: "paperplane")
