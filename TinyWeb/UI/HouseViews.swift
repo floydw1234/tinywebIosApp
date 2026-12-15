@@ -50,7 +50,6 @@ struct HouseView: View {
                         }
                         if model.isClanFamily {
                             streetCard
-                            NeighborhoodMembersCard(model: model)
                         }
                         bottomRow
                     }
@@ -160,8 +159,9 @@ struct HouseView: View {
     private var livingRoomCard: some View {
         roomCard(
             destination: .livingRoom, room: .livingRoom,
-            title: "Living Room", systemImage: "sofa",
-            subtitle: model.isClanFamily ? "Neighborhood bulletin" : "Family bulletin"
+            title: NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily),
+            systemImage: model.isClanFamily ? "pin" : "sofa",
+            subtitle: model.isClanFamily ? "Shared with the whole neighborhood" : "Family bulletin"
         )
     }
 
@@ -352,14 +352,17 @@ struct LivingRoomView: View {
                 GroupThreadView(model: model, group: bulletin)
             } else {
                 ContentUnavailableView(
-                    "No Family Chat Yet", systemImage: "bubble.left.and.bubble.right.slash",
-                    description: Text("Your family bulletin will appear here once a group exists.")
+                    model.isClanFamily ? "No Bulletin Yet" : "No Family Chat Yet",
+                    systemImage: "bubble.left.and.bubble.right.slash",
+                    description: Text(model.isClanFamily
+                        ? "The neighborhood bulletin board will appear here once a group exists."
+                        : "Your family bulletin will appear here once a group exists.")
                 )
                 Spacer()
             }
         }
         .background(AppBackground())
-        .navigationTitle("Living Room")
+        .navigationTitle(NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily))
         .task { await model.refreshPhotoPosts() }
         .onAppear { model.enterHouseRoom(.livingRoom) }
     }
@@ -795,6 +798,14 @@ struct FrontDoorView: View {
                     }
                     if model.showsNeighborhoodInviteTools, !model.isClanFamily {
                         NeighborhoodInviteCard(model: model)
+                    }
+                    // Membership lives at the Front Door (join +
+                    // founder inbox + membership), not the home
+                    // screen: the member-families card (roster,
+                    // remove, withdraw, invite) shows here in the
+                    // neighborhood, with the same flow as before.
+                    if NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: model.isClanFamily) {
+                        NeighborhoodMembersCard(model: model)
                     }
                     if model.frontDoorInboxViewModel.showsInbox {
                         FrontDoorInboxCard(

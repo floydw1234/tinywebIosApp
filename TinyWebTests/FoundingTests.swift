@@ -1140,3 +1140,173 @@ private func withUnsafeMutablePointers<A, B, C, R>(
     _ body: (UnsafeMutablePointer<A>, UnsafeMutablePointer<B>,
              UnsafeMutablePointer<C>) async throws -> R
 ) async throws -> R { try await body(a, b, c) }
+
+/// Williams ruling (Dec 15): neighborhood invites check
+/// NEIGHBORHOOD founder status only; family founder status must
+/// not matter.
+final class NeighborhoodInviteGateTests: XCTestCase {
+    override func setUp() { super.setUp(); SodiumKit.initialize() }
+
+    @MainActor
+    func testNeighborhoodFounderWhoIsNotFamilyFounderCanInvite() async throws {
+        // Build a model where we know myHex first, then wire the
+        // transport's clan config founder to it, with family role
+        // "user" (not family founder). Invite must succeed.
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let invitedHex = String(repeating: "b", count: 64)
+        var calls: [String] = []
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                calls.append(path)
+                let reply: (status: Int, body: Data)
+                if path.hasSuffix("/d/hood/neighborhood/admit") {
+                    reply = (200, Data(#"{"status":"pending"}"#.utf8))
+                } else if path.hasSuffix("/d/hood/neighborhood/clan") {
+                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                } else if path.hasSuffix("/neighborhood/invite") {
+                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
+                } else if path.hasSuffix("/frontdoor/inbox") {
+                    reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
+                } else if path.hasSuffix("/family/roles") {
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"user\"}]}".utf8))
+                } else if path.hasSuffix("/household/config") {
+                    reply = (200, Data(#"{"household_name":"Smiths"}"#.utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
+                } else if path.hasSuffix("/users") {
+                    reply = (200, Data(#"{"users":[]}"#.utf8))
+                } else {
+                    reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
+                }
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-invite-gate-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        await model.loadFamilyPermissions()
+        XCTAssertFalse(model.isFamilyFounder, "scenario requires NOT a family founder")
+        await model.inviteFamilyToNeighborhood(
+            targetBoxURL: "https://target.test/api",
+            invitedFounderHex: invitedHex,
+            invitedHouseholdName: "Household B")
+        XCTAssertNil(model.foundingError)
+        XCTAssertTrue(calls.contains(where: { $0.hasSuffix("/neighborhood/invite") }),
+                      "neighborhood founder who is not a family founder can invite")
+    }
+
+    @MainActor
+    func testNonNeighborhoodFounderCannotInvite() async throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let invitedHex = String(repeating: "b", count: 64)
+        let otherFounder = String(repeating: "c", count: 64)
+        var calls: [String] = []
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                calls.append(path)
+                let reply: (status: Int, body: Data)
+                if path.hasSuffix("/d/hood/neighborhood/admit") {
+                    reply = (200, Data(#"{"status":"pending"}"#.utf8))
+                } else if path.hasSuffix("/d/hood/neighborhood/clan") {
+                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(otherFounder)","household_id":"\#(otherFounder)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}"#.utf8))
+                } else if path.hasSuffix("/neighborhood/invite") {
+                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
+                } else if path.hasSuffix("/family/roles") {
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+                } else if path.hasSuffix("/household/config") {
+                    reply = (200, Data(#"{"household_name":"Smiths"}"#.utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
+                } else if path.hasSuffix("/users") {
+                    reply = (200, Data(#"{"users":[]}"#.utf8))
+                } else {
+                    reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
+                }
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-invite-gate-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        await model.loadFamilyPermissions()
+        XCTAssertTrue(model.isFamilyFounder, "scenario: family founder but NOT neighborhood founder")
+        await model.inviteFamilyToNeighborhood(
+            targetBoxURL: "https://target.test/api",
+            invitedFounderHex: invitedHex,
+            invitedHouseholdName: "Household B")
+        XCTAssertEqual(model.foundingError, "Only the neighborhood founder can send invites.")
+        XCTAssertFalse(calls.contains(where: { $0.hasSuffix("/neighborhood/invite") }))
+        XCTAssertFalse(calls.contains(where: { $0.hasSuffix("/neighborhood/admit") }))
+    }
+}
+
+/// Front Door placement and bulletin label (Williams live test,
+/// Dec 15): membership lives at the Front Door, never the home
+/// screen; the neighborhood bulletin reads as a board.
+final class FrontDoorAndBulletinTests: XCTestCase {
+    func testMembershipLivesAtFrontDoorNotHome() {
+        XCTAssertTrue(NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: true))
+        XCTAssertFalse(NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: false))
+        XCTAssertFalse(NeighborhoodPolicy.showsMembershipOnHome(isClan: true))
+        XCTAssertFalse(NeighborhoodPolicy.showsMembershipOnHome(isClan: false))
+    }
+
+    func testNeighborhoodBulletinReadsAsBulletinBoard() {
+        XCTAssertEqual(NeighborhoodPolicy.bulletinTitle(isClan: true), "Bulletin Board")
+        XCTAssertEqual(NeighborhoodPolicy.bulletinTitle(isClan: false), "Living Room")
+    }
+}

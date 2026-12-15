@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// The Street: stepping out of the neighborhood's front door.
-/// Every member family is a house; tapping a house opens that
-/// family's home in the neighborhood. Liquid Glass, rooms
-/// metaphor, no new tabs — same language as HouseViews.
+/// Every member family is a house; knocking on a house visits it.
+/// Houses present knock/visit only — no per-house photos or chat.
+/// Liquid Glass, rooms metaphor, no new tabs — same language as
+/// HouseViews.
 struct StreetView: View {
     @ObservedObject var model: AppModel
 
@@ -33,40 +34,53 @@ struct StreetView: View {
         .task { await model.loadNeighborhoodMembers() }
     }
 
+    @ViewBuilder
     private func streetHouseCard(_ house: StreetHouse) -> some View {
-        NavigationLink(value: HouseDestination.streetHouse(house.householdFounderPubkey)) {
-            HStack(spacing: 12) {
-                Image(systemName: "house.fill").font(.title2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(house.householdName).font(.headline)
-                    HStack(spacing: 6) {
-                        if house.isFounding {
-                            Text("Founding family").font(.caption).foregroundStyle(.secondary)
-                        }
-                        if house.isYours {
-                            Text("Your house").font(.caption).bold()
-                        }
+        // Your own house shows on the Street marked as yours,
+        // but it is not a visitable porch entry.
+        if house.isVisitable {
+            NavigationLink(value: HouseDestination.streetHouse(house.householdFounderPubkey)) {
+                houseCardContent(house, visitable: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(house.householdName)
+        } else {
+            houseCardContent(house, visitable: false)
+                .accessibilityLabel("\(house.householdName), your house")
+        }
+    }
+
+    private func houseCardContent(_ house: StreetHouse, visitable: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "house.fill").font(.title2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(house.householdName).font(.headline)
+                HStack(spacing: 6) {
+                    if house.isFounding {
+                        Text("Founding family").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if house.isYours {
+                        Text("Your house").font(.caption).bold()
                     }
                 }
-                Spacer()
+            }
+            Spacer()
+            if visitable {
+                Text("Knock").font(.caption).foregroundStyle(.secondary)
                 Image(systemName: "chevron.right")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(
-            house.isYours ? "\(house.householdName), your house" : house.householdName)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
     }
 }
 
-/// One family's home in the neighborhood: its shared presence only.
-/// The entry points open the existing neighborhood spaces (porch /
-/// bulletin, community board / photo wall, block-party board /
-/// events), which are shared by the whole street — this view does
-/// not show that family's private household data, and says so.
+/// One family's house on a visit: knock/visit only. Houses carry
+/// no separate photos or chat — the Bulletin Board is the one
+/// shared chat place for the whole street, and this view does not
+/// show that family's private household data.
 struct StreetHouseView: View {
     @ObservedObject var model: AppModel
     let founderPubkey: String
@@ -80,13 +94,31 @@ struct StreetHouseView: View {
             AppBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let house {
+                    if let house, house.isVisitable {
                         header(house)
-                        ForEach(StreetEntryPoint.allCases, id: \.self) { entry in
-                            entryCard(entry)
+                        Text("You knocked and are visiting the \(house.householdName) house. Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        NavigationLink(value: HouseDestination.livingRoom) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "pin").font(.title2)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Bulletin Board").font(.headline)
+                                    Text("The whole neighborhood's shared board")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
                         }
-                        Text("These are the neighborhood's shared spaces, shown from this family's front door. Their private household rooms stay at their home.")
-                            .font(.caption).foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                    } else if let house {
+                        header(house)
+                        Text("This is your house. It is not a place you visit from the Street.")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     } else {
                         ContentUnavailableView(
                             "House Unavailable", systemImage: "house.slash",
@@ -113,24 +145,5 @@ struct StreetHouseView: View {
                 Text("Your house").font(.subheadline).bold()
             }
         }
-    }
-
-    private func entryCard(_ entry: StreetEntryPoint) -> some View {
-        NavigationLink(value: entry.destination) {
-            HStack(spacing: 12) {
-                Image(systemName: entry.systemImage).font(.title2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.title).font(.headline)
-                    Text(entry.subtitle).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
-        }
-        .buttonStyle(.plain)
     }
 }

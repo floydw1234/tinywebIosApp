@@ -117,15 +117,88 @@ final class StreetViewModelTests: XCTestCase {
             StreetViewModel.house(forFounderPubkey: other, in: houses)?.householdName, "Zephyrs")
         XCTAssertNil(StreetViewModel.house(forFounderPubkey: mine, in: houses))
     }
+
+    func testHousesHaveNoPorchSpacesKnockVisitOnly() throws {
+        // No per-house porch/photo/chat entry points exist in the
+        // model: houses present knock/visit only, and the Bulletin
+        // Board is the one shared chat place. Other families'
+        // houses are visitable; your own house is not a visitable
+        // porch entry.
+        let houses = StreetViewModel.houses(
+            members: [
+                try row(founder: nf, name: "Founders"),
+                try row(founder: mine, name: "Mine"),
+                try row(founder: other, name: "Zephyrs"),
+            ],
+            clanConfig: config(), myPubkeyHex: mine)
+        let yours = try XCTUnwrap(houses.first(where: \.isYours))
+        XCTAssertFalse(yours.isVisitable, "own house is not presented as a visitable porch entry")
+        for house in houses where !house.isYours {
+            XCTAssertTrue(house.isVisitable, "other houses present knock/visit")
+        }
+    }
+
+    func testStreetHousesCarryNoSeparatePhotoOrChatSpaces() throws {
+        // The model carries only identity/founding/yours data per
+        // house — no porch, photo, or chat space hangs off a house.
+        let house = try XCTUnwrap(StreetViewModel.houses(
+            members: [try row(founder: other, name: "Zephyrs")],
+            clanConfig: config(), myPubkeyHex: mine).first)
+        XCTAssertEqual(house.householdName, "Zephyrs")
+        XCTAssertTrue(house.isVisitable)
+        XCTAssertFalse(house.isYours)
+    }
 }
 
 final class StreetNavigationTests: XCTestCase {
 
-    func testEntryPointsWireToExistingNeighborhoodSpaces() {
-        XCTAssertEqual(StreetEntryPoint.allCases, [.porch, .communityBoard, .blockParty])
-        XCTAssertEqual(StreetEntryPoint.porch.destination, .livingRoom)
-        XCTAssertEqual(StreetEntryPoint.communityBoard.destination, .photoWall)
-        XCTAssertEqual(StreetEntryPoint.blockParty.destination, .kitchen)
+    func testEntryPointsWireToExistingNeighborhoodSpaces() throws {
+        // Merged successor of the porch-wiring test (Dec 15
+        // knock-only Street): StreetEntryPoint (porch / community
+        // board / block-party) no longer exists, so there are no
+        // per-house entry points to wire. Navigation wires a knock
+        // to another family's house by founder pubkey (the view
+        // then links onward to the one shared Bulletin Board).
+        // Your own house is not a visitable entry.
+        let nfHex = String(repeating: "a", count: 64)
+        let mineHex = String(repeating: "b", count: 64)
+        let otherHex = String(repeating: "c", count: 64)
+        func row(_ founder: String, _ name: String) throws -> NeighborhoodMemberRow {
+            let json = """
+            {"household_founder_pubkey":"\(founder)","household_name":"\(name)",\
+            "neighborhood_founder_pubkey":"\(nfHex)","status":"active",\
+            "admitted_at":1,"admit_signature":"aa","accepted_at":2,\
+            "accept_signature":"bb","removed_at":null,"removed_signature":null}
+            """
+            return try JSONDecoder().decode(NeighborhoodMemberRow.self, from: Data(json.utf8))
+        }
+        let config = ClanConfig(
+            neighborhood_name: "Maple Street", neighborhood_founder_pubkey: nfHex,
+            household_id: nfHex, founding_household_name: "Founders",
+            founded_at: 1, signature: "sig")
+        let houses = StreetViewModel.houses(
+            members: [
+                try row(nfHex, "Founders"),
+                try row(mineHex, "Mine"),
+                try row(otherHex, "Zephyrs"),
+            ],
+            clanConfig: config, myPubkeyHex: mineHex)
+        // The visitable entries are exactly the other families'
+        // houses, in Street order, each reachable by founder pubkey.
+        XCTAssertEqual(houses.map(\.householdName),
+                       ["Founders", "Mine", "Zephyrs"])
+        XCTAssertEqual(houses.filter(\.isVisitable).map(\.householdFounderPubkey),
+                       [nfHex, otherHex])
+        for house in houses where house.isVisitable {
+            XCTAssertEqual(
+                StreetViewModel.house(
+                    forFounderPubkey: house.householdFounderPubkey, in: houses),
+                house)
+        }
+        // Your own house is on the Street but is not a visit entry.
+        let yours = try XCTUnwrap(houses.first(where: \.isYours))
+        XCTAssertFalse(yours.isVisitable)
+        XCTAssertEqual(houses.filter(\.isVisitable).count, houses.count - 1)
     }
 
     func testStreetDestinationsCarryFounderPubkey() {
