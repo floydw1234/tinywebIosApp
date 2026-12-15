@@ -10,7 +10,7 @@ struct FoundNeighborhoodCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Start a neighborhood").font(.title3).bold()
-                Text("Found a clan on your box’s hood dataset. Your household becomes the founding family.")
+                Text("Your family starts the neighborhood and becomes its founding family. Other families join from their own boxes, and the neighborhood is shared across all of them.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 TextField("Neighborhood name", text: $neighborhoodName)
                     .textInputAutocapitalization(.words)
@@ -43,7 +43,7 @@ struct NeighborhoodInviteCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Invite a family").font(.title3).bold()
-                Text("Enter their box address. Their founder key and household name are optional: when blank, the box learns the founder from their box. We admit them on the hood roster, then deliver the invite to their Front Door.")
+                Text("Enter their box address. Their founder key and household name are optional: when blank, the box learns the founder from their box. We admit them on the neighborhood roster, then deliver the invite to their Front Door.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 TextField("Their box URL", text: $targetURL)
                     .textInputAutocapitalization(.never)
@@ -163,7 +163,7 @@ struct FrontDoorInboxCard: View {
     }
 }
 
-// MARK: - Neighborhood (clan) membership
+// MARK: - Neighborhood membership
 
 struct NeighborhoodMembersCard: View {
     @ObservedObject var model: AppModel
