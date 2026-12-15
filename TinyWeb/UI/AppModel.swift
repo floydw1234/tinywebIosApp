@@ -255,6 +255,14 @@ public final class AppModel: ObservableObject {
     /// (never this phone's last issued invite link).
     @Published public var redeemFoundingLink: String = ""
     @Published public private(set) var neighborhoodMembersNotice: String?
+    /// Last roster-push failure, shown in People & permissions
+    /// with a Retry button. Never set for non-founders.
+    @Published public private(set) var rosterPushError: String?
+    @Published public private(set) var isRosterPushing: Bool = false
+    /// Monotonic `updated_at` for roster pushes: the server
+    /// refuses a push that is not newer than the stored roster
+    /// (409), so two pushes in the same second must not collide.
+    private var lastRosterUpdatedAt: UInt64 = 0
 
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
@@ -2131,6 +2139,7 @@ public final class AppModel: ObservableObject {
         joinApprovalStatus =
             "\(nearby.pending.displayName) can now open the app on their \(nearby.pending.deviceLabel)."
         await loadUsers()
+        await pushFamilyRosterToNeighborhoods()
     }
 
     /// Leaves the ACTIVE family on this phone: its record is
@@ -2549,6 +2558,7 @@ public final class AppModel: ObservableObject {
             return
         }
         await loadFamilyPermissions()
+        await pushFamilyRosterToNeighborhoods()
     }
 
     /// Sets a member's visibility level (omits `monitored`, so
@@ -3535,7 +3545,72 @@ public final class AppModel: ObservableObject {
             return false
         }
         await loadFamilyPermissions()
+        await pushFamilyRosterToNeighborhoods()
         return true
+    }
+
+    // MARK: Neighborhood roster push
+
+    /// Neighborhoods (clan records) this phone pushes the home
+    /// family's roster to. Empty when the family belongs to none.
+    public var rosterPushNeighborhoods: [FamilyRecord] {
+        families.filter { $0.isClan }
+    }
+
+    /// Pushes the current home-family roster to every neighborhood
+    /// the family belongs to, signed with the founder member key
+    /// (`POST /neighborhood/roster` on each hood dataset). Founder
+    /// only, and only while managing the home family: non-founders
+    /// and clan-family views never push. Roles are re-fetched first
+    /// so the roster is the box's confirmed state. Any failure is
+    /// kept in `rosterPushError` for the Retry button — never
+    /// silent — and never fails the membership change itself.
+    public func pushFamilyRosterToNeighborhoods() async {
+        guard isFamilyFounder, !isClanFamily else { return }
+        let neighborhoods = rosterPushNeighborhoods
+        guard !neighborhoods.isEmpty else { return }
+        guard let identity = try? enrollmentManager.identity() else {
+            rosterPushError = "Your founder identity is unavailable, so the neighborhood roster could not be updated. Tap Retry."
+            return
+        }
+        await loadFamilyPermissions()
+        let now = UInt64(Date().timeIntervalSince1970)
+        let updatedAt = max(now, lastRosterUpdatedAt + 1)
+        lastRosterUpdatedAt = updatedAt
+        let body: [String: Any]
+        do {
+            body = try FamilyRosterBuilder.body(
+                identity: identity, roles: familyRoles, updatedAt: updatedAt)
+        } catch {
+            rosterPushError = "The neighborhood roster could not be built. Tap Retry."
+            return
+        }
+        isRosterPushing = true
+        defer { isRosterPushing = false }
+        var failures: [String] = []
+        for neighborhood in neighborhoods {
+            do {
+                let hoodClient = try signedClient(
+                    baseURLString: neighborhood.nodeURLString)
+                let reply = try await hoodClient.pushNeighborhoodRoster(body: body)
+                if let serverError = reply.error {
+                    failures.append(serverError)
+                }
+            } catch {
+                failures.append(Self.foundingBoxMessage(for: error))
+            }
+        }
+        if failures.isEmpty {
+            rosterPushError = nil
+        } else {
+            rosterPushError = "Your family changed, but the neighborhood roster could not be updated: \(failures[0]) Tap Retry to push it again."
+        }
+    }
+
+    /// Retry button: re-pushes the current roster (fresh
+    /// `updated_at`, re-fetched roles).
+    public func retryRosterPush() async {
+        await pushFamilyRosterToNeighborhoods()
     }
 
     public func loadConversations() async {

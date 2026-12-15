@@ -2397,6 +2397,22 @@ public extension TinyWebClient {
         ))
     }
 
+    /// POST `/neighborhood/roster` on a hood dataset base: the
+    /// household founder pushes a refreshed signed family roster
+    /// (`{household_founder_pubkey, family_roster}`; see
+    /// `FamilyRosterBuilder.body`). Sent signed like the sibling
+    /// hood mutations; the handler itself verifies only the body
+    /// signature.
+    func pushNeighborhoodRoster(
+        body: [String: Any]
+    ) async throws -> NeighborhoodRosterResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/roster",
+            body: jsonBody(body),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     /// GET `/frontdoor/inbox` (founders only).
     func getFrontDoorInbox() async throws -> FrontDoorInboxResponse {
         try await performJSON(makeRequest(

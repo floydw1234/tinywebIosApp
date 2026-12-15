@@ -18,6 +18,20 @@ struct PeoplePermissionsCard: View {
                     Text(error)
                         .font(.subheadline).foregroundStyle(.red)
                 }
+                if model.isFamilyFounder, !model.isClanFamily,
+                   let rosterError = model.rosterPushError {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(rosterError)
+                            .font(.subheadline).foregroundStyle(.red)
+                        Button {
+                            Task { await model.retryRosterPush() }
+                        } label: {
+                            Label("Retry", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.glass)
+                        .disabled(model.isRosterPushing)
+                    }
+                }
                 if model.isLoadingFamilyPermissions, model.familyRoles.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView()
