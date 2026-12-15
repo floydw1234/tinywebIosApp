@@ -2805,7 +2805,28 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private var cachedClanConfig: ClanConfig?
+    /// Published so the Street redraws when the clan config lands
+    /// after the roster in `loadNeighborhoodMembers()`: without a
+    /// change notice the first paint keeps the stale title and can
+    /// miss the founding mark until a later reload.
+    @Published public private(set) var cachedClanConfig: ClanConfig?
+
+    /// Neighborhood name from the loaded clan config, if any.
+    public var neighborhoodName: String? { cachedClanConfig?.neighborhood_name }
+
+    /// Houses on the Street: the neighborhood roster mapped by
+    /// `StreetViewModel` (active families, founding and your own
+    /// house marked). Empty outside a neighborhood.
+    public var streetHouses: [StreetHouse] {
+        guard isClanFamily else { return [] }
+        return StreetViewModel.houses(
+            members: neighborhoodMembers, clanConfig: cachedClanConfig,
+            myPubkeyHex: myPubkeyHex)
+    }
+
+    public func streetHouse(forFounderPubkey pubkey: String) -> StreetHouse? {
+        StreetViewModel.house(forFounderPubkey: pubkey, in: streetHouses)
+    }
 
     public func loadFrontDoorInbox() async {
         guard isFamilyFounder, !isClanFamily else {
