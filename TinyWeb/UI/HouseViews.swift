@@ -49,6 +49,7 @@ struct HouseView: View {
                             gameRoomCard
                         }
                         if model.isClanFamily {
+                            streetCard
                             NeighborhoodMembersCard(model: model)
                         }
                         bottomRow
@@ -100,6 +101,10 @@ struct HouseView: View {
                     PhotoDetailView(model: model, post: model.wallPosts.first { $0.blob_id == blobId } ?? NodePhotoPost(blob_id: blobId))
                 case .photoWall:
                     PhotoWallFeedView(model: model)
+                case .street:
+                    StreetView(model: model)
+                case .streetHouse(let founderPubkey):
+                    StreetHouseView(model: model, founderPubkey: founderPubkey)
                 case .group(let groupId):
                     if let group = model.groups.first(where: { $0.group_id == groupId }) {
                         GroupThreadView(model: model, group: group)
@@ -166,6 +171,16 @@ struct HouseView: View {
             title: model.isClanFamily ? "Events" : "Kitchen",
             systemImage: model.isClanFamily ? "calendar" : "refrigerator",
             subtitle: model.isClanFamily ? "Neighborhood calendar" : "Calendar on the fridge"
+        )
+    }
+
+    /// Stepping out the front door: the Street, one house per
+    /// member family (Neighborhood P6).
+    private var streetCard: some View {
+        roomCard(
+            destination: .street, room: .frontDoor,
+            title: "Street", systemImage: "house.and.flag",
+            subtitle: "Step out — every family a house"
         )
     }
 
