@@ -2293,13 +2293,32 @@ public final class AppModel: ObservableObject {
         warningMessage = nil
     }
 
+    /// A clan (neighborhood) dataset has no household name of
+    /// its own: its `/household/config` read names the founding
+    /// household or nothing, so an empty read there must not
+    /// erase the household name already known for this phone's
+    /// household. Keep that cached name in the live config;
+    /// `enabledApps` and every other field still come from the
+    /// box. Home and hosted families are unaffected: their read
+    /// is authoritative, empty included.
+    private func keepingCachedClanHouseholdName(_ fetched: FamilyConfig) -> FamilyConfig {
+        guard isClanFamily, fetched.trimmedHouseholdName == nil,
+              let cached = activeFamily?.householdName,
+              !cached.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return fetched }
+        var config = fetched
+        config.householdName = cached
+        return config
+    }
+
     /// Failure sets a warning and falls back to unrestricted —
     /// features are never hidden on an error.
     public func refreshFamilyConfig() async {
         guard let client = signedClient else { return }
         let generation = familyGeneration
         do {
-            let fetched = try await client.fetchFamilyConfig()
+            let fetched = keepingCachedClanHouseholdName(
+                try await client.fetchFamilyConfig())
             guard isCurrentFamily(generation: generation, client: client) else { return }
             familyConfig = fetched
             persistHouseholdName(fetched.trimmedHouseholdName)
@@ -2318,7 +2337,8 @@ public final class AppModel: ObservableObject {
                 if let retryClient = signedClient,
                    isCurrentFamily(generation: generation, client: retryClient) {
                     do {
-                        let retried = try await retryClient.fetchFamilyConfig()
+                        let retried = keepingCachedClanHouseholdName(
+                            try await retryClient.fetchFamilyConfig())
                         guard generation == familyGeneration else { return }
                         familyConfig = retried
                         persistHouseholdName(retried.trimmedHouseholdName)
@@ -2899,7 +2919,14 @@ public final class AppModel: ObservableObject {
                 foundingError = "The box did not confirm the neighborhood was created."
                 return
             }
-            try await ensureClanFamilyRecord(hoodBaseURL: hoodBase, source: home, switchTo: true)
+            // `home` is the copy captured before the inline name
+            // save; that save updated the stored record through
+            // `persistHouseholdName`, so hand the clan record the
+            // stored copy or it inherits the pre-save (empty) name.
+            try await ensureClanFamilyRecord(
+                hoodBaseURL: hoodBase,
+                source: familyStore.record(id: home.id) ?? home,
+                switchTo: true)
             foundingNotice = "“\(name)” is ready. Switched to the neighborhood."
             await loadNeighborhoodMembers()
         } catch {
@@ -3510,6 +3537,16 @@ public final class AppModel: ObservableObject {
         hoodBaseURL: String, source: FamilyRecord, switchTo: Bool
     ) async throws {
         if let existing = families.first(where: { $0.isClan && $0.nodeURLString == hoodBaseURL }) {
+            // Refresh a stale cached household name on the clan
+            // record from the source household before switching,
+            // so the switch's config reload can keep it (above).
+            if let name = source.householdName,
+               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               existing.householdName != name {
+                var updated = existing
+                updated.householdName = name
+                try? familyStore.updateFamily(updated)
+            }
             if switchTo { await switchFamily(id: existing.id) }
             return
         }
