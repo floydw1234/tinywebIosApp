@@ -117,16 +117,40 @@ final class StreetViewModelTests: XCTestCase {
             StreetViewModel.house(forFounderPubkey: other, in: houses)?.householdName, "Zephyrs")
         XCTAssertNil(StreetViewModel.house(forFounderPubkey: mine, in: houses))
     }
+    func testHousesHaveNoPorchSpacesKnockVisitOnly() throws {
+        // No per-house porch/photo/chat entry points exist in the
+        // model: houses present knock/visit only, and the Bulletin
+        // Board is the one shared chat place. Other families'
+        // houses are visitable; your own house is not a visitable
+        // porch entry.
+        let houses = StreetViewModel.houses(
+            members: [
+                try row(founder: nf, name: "Founders"),
+                try row(founder: mine, name: "Mine"),
+                try row(founder: other, name: "Zephyrs"),
+            ],
+            clanConfig: config(), myPubkeyHex: mine)
+        let yours = try XCTUnwrap(houses.first(where: \.isYours))
+        XCTAssertFalse(yours.isVisitable, "own house is not presented as a visitable porch entry")
+        for house in houses where !house.isYours {
+            XCTAssertTrue(house.isVisitable, "other houses present knock/visit")
+        }
+    }
+
+    func testStreetHousesCarryNoSeparatePhotoOrChatSpaces() throws {
+        // The model carries only identity/founding/yours data per
+        // house — no porch, photo, or chat space hangs off a house.
+        let house = try XCTUnwrap(StreetViewModel.houses(
+            members: [try row(founder: other, name: "Zephyrs")],
+            clanConfig: config(), myPubkeyHex: mine).first)
+        XCTAssertEqual(house.householdName, "Zephyrs")
+        XCTAssertTrue(house.isVisitable)
+        XCTAssertFalse(house.isYours)
+    }
+
 }
 
 final class StreetNavigationTests: XCTestCase {
-
-    func testEntryPointsWireToExistingNeighborhoodSpaces() {
-        XCTAssertEqual(StreetEntryPoint.allCases, [.porch, .communityBoard, .blockParty])
-        XCTAssertEqual(StreetEntryPoint.porch.destination, .livingRoom)
-        XCTAssertEqual(StreetEntryPoint.communityBoard.destination, .photoWall)
-        XCTAssertEqual(StreetEntryPoint.blockParty.destination, .kitchen)
-    }
 
     func testStreetDestinationsCarryFounderPubkey() {
         let pubkey = String(repeating: "c", count: 64)

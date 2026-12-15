@@ -12,6 +12,10 @@ public struct StreetHouse: Identifiable, Equatable {
 
     public var id: String { householdFounderPubkey }
 
+    /// Knock/visit is for other families' houses only: your own
+    /// house is not presented as a visitable porch entry.
+    public var isVisitable: Bool { !isYours }
+
     public init(
         householdFounderPubkey: String, householdName: String,
         isFounding: Bool, isYours: Bool
@@ -23,47 +27,13 @@ public struct StreetHouse: Identifiable, Equatable {
     }
 }
 
-/// A shared-space entry point inside one family's home in the
-/// neighborhood. These wire to the existing neighborhood spaces —
-/// the Street rebuilds none of them.
-public enum StreetEntryPoint: CaseIterable, Equatable {
-    case porch
-    case communityBoard
-    case blockParty
-
-    public var title: String {
-        switch self {
-        case .porch: return "Porch"
-        case .communityBoard: return "Community board"
-        case .blockParty: return "Block-party board"
-        }
-    }
-
-    public var subtitle: String {
-        switch self {
-        case .porch: return "Neighborhood bulletin and chat"
-        case .communityBoard: return "Photo wall shared by the street"
-        case .blockParty: return "Neighborhood events and RSVPs"
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .porch: return "bubble.left.and.bubble.right"
-        case .communityBoard: return "photo.on.rectangle.angled"
-        case .blockParty: return "calendar"
-        }
-    }
-
-    /// The existing House destination this entry point opens.
-    public var destination: HouseDestination {
-        switch self {
-        case .porch: return .livingRoom
-        case .communityBoard: return .photoWall
-        case .blockParty: return .kitchen
-        }
-    }
-}
+/// Houses carry no separate photos or chat (Williams live test,
+/// Dec 15): there are no per-house porch entry points. The
+/// Bulletin Board is the one shared chat place for the whole
+/// neighborhood, and photos stay on the shared photo wall inside
+/// it. A house on the Street presents knock/visit only — this
+/// type's absence is the model rule, and `StreetHouse.isVisitable`
+/// keeps the user's own house out of the visitable entries.
 
 /// Pure mapping from the clan roster to the houses on the Street.
 public enum StreetViewModel {

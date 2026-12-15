@@ -2757,10 +2757,14 @@ public final class AppModel: ObservableObject {
             inbox: frontDoorInbox)
     }
 
-    /// Invite tools on the home Front Door (after founding) or in the clan roster (founder).
+    /// Invite tools at the Front Door. Neighborhood invites check
+    /// neighborhood founder status only (Williams ruling, Dec 15):
+    /// family founder status must not matter, so the home side only
+    /// requires a neighborhood record; the send itself enforces the
+    /// neighborhood founder key on the clan config.
     public var showsNeighborhoodInviteTools: Bool {
         if isClanFamily { return isNeighborhoodFounder }
-        return isFamilyFounder && families.contains(where: \.isClan)
+        return families.contains(where: \.isClan)
     }
 
     /// True when this phone is the neighborhood founder on the active clan.
@@ -2901,10 +2905,11 @@ public final class AppModel: ObservableObject {
             foundingError = "Enter the other family’s box address."
             return
         }
-        guard isFamilyFounder else {
-            foundingError = "Only a family founder can invite another family."
-            return
-        }
+        // Neighborhood founder status only (Williams ruling,
+        // Dec 15): family founder status must not gate an invite.
+        // The one gate is the neighborhood founder key check on
+        // the clan config below ("Only the neighborhood founder
+        // can send invites.").
         guard let identity = try? enrollmentManager.identity(),
               let me = myPubkeyHex else {
             foundingError = "Your founder identity is unavailable, so the invite cannot be sent."

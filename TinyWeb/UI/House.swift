@@ -284,6 +284,20 @@ public enum NeighborhoodPolicy {
     public static func showsWatchTV(isClan: Bool) -> Bool { !isClan }
     public static func showsGameRoom(isClan: Bool) -> Bool { !isClan }
     public static func showsBulletin(isClan: Bool) -> Bool { true }
+
+    /// What the bulletin reads as on screen. At home it is the
+    /// Living Room's family bulletin; in the neighborhood it is
+    /// the Bulletin Board — a shared board, not a room from the
+    /// house (Williams live test, Dec 15).
+    public static func bulletinTitle(isClan: Bool) -> String {
+        isClan ? "Bulletin Board" : "Living Room"
+    }
+
+    /// Membership (member families, invite, remove, withdraw)
+    /// lives at the Front Door — join + founder inbox +
+    /// membership — never on the home screen.
+    public static func showsMembershipAtFrontDoor(isClan: Bool) -> Bool { isClan }
+    public static func showsMembershipOnHome(isClan: Bool) -> Bool { false }
     public static func showsMessages(isClan: Bool) -> Bool { true }
     public static func showsPhotoWall(isClan: Bool) -> Bool { true }
     public static func showsEvents(isClan: Bool) -> Bool { true }
