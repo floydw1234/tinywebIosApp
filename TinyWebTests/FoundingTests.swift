@@ -847,3 +847,296 @@ final class RosterPushTriggerTests: XCTestCase {
         XCTAssertNil(model.rosterPushError)
     }
 }
+
+// MARK: - Founding next build: inline naming + invite by family name
+
+final class HouseholdNameRulesTests: XCTestCase {
+    override func setUp() { super.setUp(); SodiumKit.initialize() }
+
+    func testNameValidationMatchesBoxRules() {
+        XCTAssertEqual(HouseholdNameRules.validated("  The Smiths  "),
+                       .success("The Smiths"))
+        XCTAssertEqual(HouseholdNameRules.validated(""), .failure(.empty))
+        XCTAssertEqual(HouseholdNameRules.validated("   "), .failure(.empty))
+        XCTAssertEqual(
+            HouseholdNameRules.validated(String(repeating: "a", count: 80)),
+            .success(String(repeating: "a", count: 80)))
+        XCTAssertEqual(
+            HouseholdNameRules.validated(String(repeating: "a", count: 81)),
+            .failure(.tooLong))
+        XCTAssertTrue(HouseholdNameRules.needsName(currentName: nil))
+        XCTAssertTrue(HouseholdNameRules.needsName(currentName: "  "))
+        XCTAssertFalse(HouseholdNameRules.needsName(currentName: "The Smiths"))
+    }
+
+    func testFoundingPlanSaveThenFoundOnlyWhenUnnamed() {
+        XCTAssertEqual(
+            FoundingNamePlan.plan(currentHouseholdName: "The Smiths",
+                                  inlineFamilyName: nil),
+            .foundWithSavedName("The Smiths"))
+        XCTAssertEqual(
+            FoundingNamePlan.plan(currentHouseholdName: nil,
+                                  inlineFamilyName: " The Smiths "),
+            .saveThenFound("The Smiths"))
+        XCTAssertEqual(
+            FoundingNamePlan.plan(currentHouseholdName: "",
+                                  inlineFamilyName: "  "),
+            .refuseEmptyFamilyName)
+        XCTAssertEqual(
+            FoundingNamePlan.plan(
+                currentHouseholdName: nil,
+                inlineFamilyName: String(repeating: "a", count: 81)),
+            .refuseFamilyNameTooLong)
+    }
+
+    func testSetHouseholdNameRequestShape() async throws {
+        var captured: URLRequest?
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                captured = request
+                return (Data(#"{"enabled_apps":["chat"],"household_name":"The Smiths"}"#.utf8),
+                        HTTPURLResponse(
+                            url: request.url!, statusCode: 200,
+                            httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let identity = TinyWebIdentity(
+            member: try SodiumKit.generateSignKeyPair(),
+            device: try SodiumKit.generateSignKeyPair())
+        let saved = try await client.withIdentity(identity)
+            .setHouseholdName("The Smiths")
+        XCTAssertEqual(captured?.httpMethod, "POST")
+        XCTAssertEqual(captured?.url?.path, "/api/household/config")
+        let body = try XCTUnwrap(captured?.httpBody)
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["household_name"])
+        XCTAssertEqual(json["household_name"] as? String, "The Smiths")
+        XCTAssertEqual(saved.trimmedHouseholdName, "The Smiths")
+    }
+}
+
+final class FoundingNextBuildFlowTests: XCTestCase {
+    override func setUp() { super.setUp(); SodiumKit.initialize() }
+
+    /// One stub box. `calls` records "METHOD path" in order; the
+    /// household name the box holds starts as `initialHouseholdName`.
+    @MainActor
+    private func makeModel(
+        initialHouseholdName: String,
+        saveStatus: Int = 200,
+        inviteReply: (status: Int, body: String)? = nil,
+        calls: UnsafeMutablePointer<[String]>? = nil,
+        foundBodies: UnsafeMutablePointer<[[String: Any]]>? = nil,
+        saveBodies: UnsafeMutablePointer<[[String: Any]]>? = nil,
+        inviteBodies: UnsafeMutablePointer<[[String: Any]]>? = nil
+    ) async throws -> AppModel {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                let method = request.httpMethod ?? "GET"
+                calls?.pointee.append("\(method) \(path)")
+                func jsonBody() -> [String: Any] {
+                    guard let data = request.httpBody,
+                          let obj = try? JSONSerialization.jsonObject(with: data),
+                          let dict = obj as? [String: Any] else { return [:] }
+                    return dict
+                }
+                let reply: (status: Int, body: Data)
+                if path.hasSuffix("/household/config"), method == "POST" {
+                    saveBodies?.pointee.append(jsonBody())
+                    if saveStatus == 200 {
+                        let name = jsonBody()["household_name"] as? String ?? ""
+                        reply = (200, Data("{\"enabled_apps\":[\"chat\"],\"household_name\":\"\(name)\"}".utf8))
+                    } else {
+                        reply = (saveStatus, Data(#"{"error":"Only a household admin may update the household config"}"#.utf8))
+                    }
+                } else if path.hasSuffix("/neighborhood/found") {
+                    foundBodies?.pointee.append(jsonBody())
+                    reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"The Smiths\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
+                } else if path.hasSuffix("/neighborhood/invite") {
+                    inviteBodies?.pointee.append(jsonBody())
+                    if let inviteReply {
+                        reply = (inviteReply.status, Data(inviteReply.body.utf8))
+                    } else {
+                        reply = (200, Data(#"{"transport":"words","delivered":false,"invite_id":"aa"}"#.utf8))
+                    }
+                } else if path.hasSuffix("/neighborhood/admit") {
+                    reply = (200, Data(#"{"status":"pending"}"#.utf8))
+                } else if path.hasSuffix("/neighborhood/clan") {
+                    reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"The Smiths\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}]}".utf8))
+                } else if path.hasSuffix("/neighborhood/members") {
+                    reply = (200, Data(#"{"members":[]}"#.utf8))
+                } else if path.hasSuffix("/frontdoor/inbox") {
+                    reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
+                } else if path.hasSuffix("/family/roles") {
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+                } else if path.hasSuffix("/household/config") {
+                    reply = (200, Data("{\"enabled_apps\":[\"chat\"],\"household_name\":\"\(initialHouseholdName)\"}".utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
+                } else if path.hasSuffix("/users") {
+                    reply = (200, Data(#"{"users":[]}"#.utf8))
+                } else {
+                    reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
+                }
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client,
+            now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-fnb-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        await model.loadFamilyPermissions()
+        return model
+    }
+
+    @MainActor
+    func testUnnamedFamilySavesNameThenFounds() async throws {
+        var calls: [String] = []
+        var foundBodies: [[String: Any]] = []
+        var saveBodies: [[String: Any]] = []
+        let model = try await withUnsafeMutablePointers(
+            &calls, &foundBodies, &saveBodies
+        ) { c, f, s in
+            try await makeModel(initialHouseholdName: "", calls: c,
+                                foundBodies: f, saveBodies: s)
+        }
+        await model.foundNeighborhood(named: "Maple", familyName: " The Smiths ")
+        XCTAssertNil(model.foundingError)
+        XCTAssertEqual(saveBodies.count, 1)
+        XCTAssertEqual(saveBodies.first?["household_name"] as? String, "The Smiths")
+        XCTAssertEqual(foundBodies.count, 1)
+        XCTAssertEqual(
+            foundBodies.first?["founding_household_name"] as? String, "The Smiths")
+        let saveIndex = try XCTUnwrap(calls.firstIndex {
+            $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
+        let foundIndex = try XCTUnwrap(calls.firstIndex {
+            $0.hasSuffix("/neighborhood/found") })
+        XCTAssertLessThan(saveIndex, foundIndex,
+                          "the name must be saved to the box before founding")
+        XCTAssertEqual(model.familyConfig.trimmedHouseholdName, "The Smiths")
+    }
+
+    @MainActor
+    func testNameSaveFailureStopsFounding() async throws {
+        var calls: [String] = []
+        let model = try await withUnsafeMutablePointer(&calls) { c in
+            try await makeModel(initialHouseholdName: "", saveStatus: 403, calls: c)
+        }
+        await model.foundNeighborhood(named: "Maple", familyName: "The Smiths")
+        XCTAssertFalse(calls.contains { $0.hasSuffix("/neighborhood/found") },
+                       "founding must not proceed when the name save fails")
+        let error = try XCTUnwrap(model.foundingError)
+        XCTAssertTrue(error.contains("Could not save your family name"))
+        XCTAssertTrue(error.contains("household admin"))
+    }
+
+    @MainActor
+    func testAlreadyNamedFamilyFoundsWithoutSave() async throws {
+        var calls: [String] = []
+        let model = try await withUnsafeMutablePointer(&calls) { c in
+            try await makeModel(initialHouseholdName: "The Smiths", calls: c)
+        }
+        await model.foundNeighborhood(named: "Maple")
+        XCTAssertNil(model.foundingError)
+        XCTAssertFalse(calls.contains {
+            $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
+        XCTAssertTrue(calls.contains { $0.hasSuffix("/neighborhood/found") })
+    }
+
+    @MainActor
+    func testInviteByNameValidationRefusesBeforeAnyRequest() async throws {
+        var calls: [String] = []
+        let model = try await withUnsafeMutablePointer(&calls) { c in
+            try await makeModel(initialHouseholdName: "The Smiths", calls: c)
+        }
+        calls.removeAll()
+        await model.inviteFamilyByName(rawFamilyName: "   ")
+        XCTAssertEqual(model.foundingError, "Enter the other family’s name.")
+        await model.inviteFamilyByName(
+            rawFamilyName: String(repeating: "a", count: 81))
+        XCTAssertTrue(try XCTUnwrap(model.foundingError).contains("too long"))
+        XCTAssertFalse(calls.contains { $0.hasSuffix("/neighborhood/invite") },
+                       "an invalid name must refuse before any invite request")
+        XCTAssertEqual(InviteByFamilyName.validated("  The Joneses "),
+                       .success("The Joneses"))
+    }
+
+    @MainActor
+    func testInviteByNameUnknownNameFailsLoudly() async throws {
+        var invites: [[String: Any]] = []
+        let model = try await withUnsafeMutablePointer(&invites) { inv in
+            try await makeModel(
+                initialHouseholdName: "The Smiths",
+                inviteReply: (400, #"{"error":"No family with that name was found"}"#),
+                inviteBodies: inv)
+        }
+        await model.inviteFamilyByName(rawFamilyName: "The Nobodies")
+        XCTAssertEqual(invites.count, 1)
+        XCTAssertEqual(invites.first?["target_family_name"] as? String, "The Nobodies")
+        XCTAssertEqual(invites.first?["invited_household_name"] as? String, "The Nobodies")
+        XCTAssertEqual(invites.first?["target_box_url"] as? String, "")
+        let error = try XCTUnwrap(model.foundingError,
+                                  "an unknown name must fail loudly, never silently")
+        XCTAssertTrue(error.contains("Could not invite"))
+        XCTAssertTrue(error.contains("No family with that name was found"))
+        XCTAssertNil(model.foundingInviteWords)
+        XCTAssertNil(model.foundingInviteLink)
+    }
+
+    @MainActor
+    func testInviteByNameWordsFallbackStillSharesLinkAndWords() async throws {
+        let model = try await makeModel(initialHouseholdName: "The Smiths")
+        await model.inviteFamilyByName(rawFamilyName: "The Joneses")
+        XCTAssertNil(model.foundingError)
+        XCTAssertNotNil(model.foundingInviteWords)
+        XCTAssertNotNil(model.foundingInviteLink)
+    }
+}
+
+/// Small helper so flow tests can hand pointers to their recorders
+/// into the model factory without copying the harness.
+@MainActor
+private func withUnsafeMutablePointer<T, R>(
+    _ value: UnsafeMutablePointer<T>,
+    _ body: (UnsafeMutablePointer<T>) async throws -> R
+) async throws -> R { try await body(value) }
+
+@MainActor
+private func withUnsafeMutablePointers<A, B, C, R>(
+    _ a: UnsafeMutablePointer<A>, _ b: UnsafeMutablePointer<B>,
+    _ c: UnsafeMutablePointer<C>,
+    _ body: (UnsafeMutablePointer<A>, UnsafeMutablePointer<B>,
+             UnsafeMutablePointer<C>) async throws -> R
+) async throws -> R { try await body(a, b, c) }
