@@ -586,11 +586,15 @@ final class RosterPushTriggerTests: XCTestCase {
         var rosterBodies: [[String: Any]] = []
         var rosterStatus = 200
         var memberRemoved = false
+        var failRoles = false
+        var joined = false
     }
 
     @MainActor
     private func makeModel(
-        myRole: String, withClan: Bool, capture: Capture
+        myRole: String, withClan: Bool, capture: Capture,
+        clanCount: Int = 1,
+        presenceExchangeHandler: AppModel.PresenceExchangeHandler? = nil
     ) async throws -> AppModel {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
@@ -614,9 +618,21 @@ final class RosterPushTriggerTests: XCTestCase {
                     } else {
                         reply = (capture.rosterStatus, Data(#"{"error":"Family roster is not newer than the stored roster"}"#.utf8))
                     }
+                } else if path.hasSuffix("/enroll/presence-challenge") {
+                    reply = (200, Data("{\"nonce\":\"\(String(repeating: "ab", count: 32))\",\"expires_at\":4102444800}".utf8))
+                } else if path.hasSuffix("/enroll/approve") {
+                    capture.joined = true
+                    let joinerHex = String(repeating: "dd", count: 32)
+                    let joinerDeviceHex = String(repeating: "ee", count: 32)
+                    reply = (200, Data("{\"status\":\"approved\",\"member_pubkey\":\"\(joinerHex)\",\"device_pubkey\":\"\(joinerDeviceHex)\",\"approver\":\"founder\"}".utf8))
                 } else if path.hasSuffix("/family/roles") {
                     if request.httpMethod == "POST" {
                         reply = (200, Data(#"{}"#.utf8))
+                    } else if capture.failRoles {
+                        reply = (500, Data(#"{"error":"Family roles unavailable"}"#.utf8))
+                    } else if capture.joined {
+                        let joinerHex = String(repeating: "dd", count: 32)
+                        reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"\(myRole)\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(otherHex)\",\"username\":\"Bee\",\"role\":\"user\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(joinerHex)\",\"username\":\"Alex\",\"role\":\"user\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(helperHex)\",\"username\":\"Help\",\"role\":\"user\",\"membership_kind\":\"helper\"}]}".utf8))
                     } else if capture.memberRemoved {
                         reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"\(myRole)\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(helperHex)\",\"username\":\"Help\",\"role\":\"user\",\"membership_kind\":\"helper\"}]}".utf8))
                     } else {
@@ -652,10 +668,13 @@ final class RosterPushTriggerTests: XCTestCase {
             memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
         _ = try families.addFamily(record)
         if withClan {
-            let clan = FamilyRecord(
-                nodeURLString: "https://home.test/api/d/hood", meta: meta,
-                memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
-            _ = try families.addFamily(clan, makeActive: false)
+            for index in 0..<max(clanCount, 1) {
+                let hoodPath = index == 0 ? "hood" : "hood\(index + 1)"
+                let clan = FamilyRecord(
+                    nodeURLString: "https://home.test/api/d/\(hoodPath)", meta: meta,
+                    memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
+                _ = try families.addFamily(clan, makeActive: false)
+            }
             try families.setActive(id: record.id)
         }
         let manager = EnrollmentManager(
@@ -667,7 +686,8 @@ final class RosterPushTriggerTests: XCTestCase {
                 stateFileURL: FileManager.default.temporaryDirectory
                     .appendingPathComponent("tw-roster-\(UUID().uuidString).json")),
             configuration: client.configuration,
-            familyStore: families)
+            familyStore: families,
+            presenceExchangeHandler: presenceExchangeHandler)
         await model.bootstrap()
         await model.loadFamilyPermissions()
         capture.paths = []
@@ -744,5 +764,86 @@ final class RosterPushTriggerTests: XCTestCase {
         let second = try XCTUnwrap(
             ((capture.rosterBodies[1]["family_roster"] as? [String: Any])?["updated_at"] as? NSNumber)?.uint64Value)
         XCTAssertGreaterThan(second, first, "retry must send a newer updated_at")
+    }
+
+    @MainActor
+    func testFailedRolesRefetchAbortsPushWithoutSigningStaleRoster() async throws {
+        let capture = Capture()
+        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
+        let otherHex = String(repeating: "bb", count: 32)
+        // The removal succeeds on the box, but every roles
+        // re-fetch after it fails, so the model still holds the
+        // stale roles (which include the removed member). The
+        // push must abort rather than sign that stale roster.
+        capture.failRoles = true
+        let removed = await model.removeFamilyMember(member: otherHex)
+        XCTAssertTrue(removed, "the removal itself still succeeds")
+        XCTAssertTrue(capture.rosterBodies.isEmpty,
+                      "no roster may be signed or sent from stale roles")
+        XCTAssertFalse(capture.paths.contains { $0.hasSuffix("/neighborhood/roster") })
+        let pushError = try XCTUnwrap(model.rosterPushError)
+        XCTAssertTrue(pushError.contains("neighborhood roster could not be updated"))
+        // Once roles load again, Retry pushes the fresh roster
+        // (without the removed member) and clears the error.
+        capture.failRoles = false
+        await model.retryRosterPush()
+        XCTAssertNil(model.rosterPushError)
+        XCTAssertEqual(capture.rosterBodies.count, 1)
+        let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
+        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+        XCTAssertFalse(members.contains(otherHex))
+    }
+
+    @MainActor
+    func testApprovalPushesRosterToClan() async throws {
+        let capture = Capture()
+        let model = try await makeModel(
+            myRole: "founder", withClan: true, capture: capture,
+            presenceExchangeHandler: { _, _, _ in
+                PresenceExchangeResult(
+                    joinerName: "Alex", signature: Data(repeating: 0xCD, count: 64))
+            })
+        let joinerHex = String(repeating: "dd", count: 32)
+        let pending = PendingJoiner(
+            code: "abc123",
+            displayName: "Alex",
+            deviceLabel: "Kid iPhone",
+            memberPubkey: joinerHex,
+            devicePubkey: String(repeating: "ee", count: 32),
+            certHash: String(repeating: "ff", count: 32),
+            expiresAt: 4_102_444_800)
+        let nearby = NearbyJoiner(
+            pending: pending, peripheralId: UUID(), displayName: "Alex", rssi: -50)
+        await model.approveNearbyJoin(nearby)
+        XCTAssertNil(model.joinApprovalError(for: nearby))
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/enroll/approve") })
+        XCTAssertEqual(capture.rosterBodies.count, 1)
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
+        let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
+        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+        XCTAssertTrue(members.contains(joinerHex),
+                      "the newly approved member must reach the neighborhood roster")
+        XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)))
+        XCTAssertNil(model.rosterPushError)
+    }
+
+    @MainActor
+    func testRoleChangePushesRosterToEveryClan() async throws {
+        let capture = Capture()
+        let model = try await makeModel(
+            myRole: "founder", withClan: true, capture: capture, clanCount: 2)
+        let otherHex = String(repeating: "bb", count: 32)
+        await model.setFamilyRole(member: otherHex, role: .superUser)
+        XCTAssertEqual(capture.rosterBodies.count, 2,
+                       "one roster push per clan record")
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood2/neighborhood/roster") })
+        for body in capture.rosterBodies {
+            let roster = try XCTUnwrap(body["family_roster"] as? [String: Any])
+            let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+            XCTAssertTrue(members.contains(otherHex))
+            XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)))
+        }
+        XCTAssertNil(model.rosterPushError)
     }
 }
