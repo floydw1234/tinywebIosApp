@@ -175,6 +175,7 @@ struct FrontDoorInboxCard: View {
 
 struct NeighborhoodMembersCard: View {
     @ObservedObject var model: AppModel
+    @State private var showForgetConfirmation = false
 
     var body: some View {
         GlassCard {
@@ -211,6 +212,29 @@ struct NeighborhoodMembersCard: View {
                         Task { await model.withdrawFromNeighborhood() }
                     }
                     .buttonStyle(.glass)
+                }
+                // Local forget: always offered while a neighborhood
+                // is displayed, even when the box no longer lists
+                // this family (then Withdraw never appears). It
+                // removes the neighborhood from this phone only;
+                // no box answer is needed for it to work.
+                if model.canForgetNeighborhoodLocally {
+                    Button(model.forgetNeighborhoodButtonTitle, role: .destructive) {
+                        showForgetConfirmation = true
+                    }
+                    .buttonStyle(.glass)
+                    .confirmationDialog(
+                        model.forgetNeighborhoodButtonTitle,
+                        isPresented: $showForgetConfirmation,
+                        titleVisibility: .visible
+                    ) {
+                        Button(model.forgetNeighborhoodButtonTitle, role: .destructive) {
+                            Task { await model.forgetNeighborhoodLocally() }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.")
+                    }
                 }
                 if model.isNeighborhoodFounder {
                     NeighborhoodInviteCard(model: model)
