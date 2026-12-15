@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import TinyWeb
 
@@ -194,5 +195,100 @@ final class StreetNavigationTests: XCTestCase {
         XCTAssertEqual(model.neighborhoodName, "Maple Street")
         XCTAssertEqual(model.streetHouse(forFounderPubkey: myHex)?.householdName, "Mine")
         XCTAssertNil(model.streetHouse(forFounderPubkey: goneHex))
+    }
+
+    /// First paint: `loadNeighborhoodMembers()` publishes the roster
+    /// before the clan config arrives, so the config itself must
+    /// publish or SwiftUI never redraws with the neighborhood name
+    /// and founding mark until a later reload. The roster rows here
+    /// name an unknown neighborhood founder, so founding can only
+    /// come from the clan config — the fallback cannot mask it.
+    @MainActor
+    func testClanConfigPublishesAfterRosterSoFirstPaintIsCorrect() async throws {
+        SodiumKit.initialize()
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let nfHex = String(repeating: "a", count: 64)
+        let unknownHex = String(repeating: "f", count: 64)
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://clan.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                let reply: (status: Int, body: Data)
+                if path.hasSuffix("/neighborhood/members") {
+                    reply = (200, Data("""
+                    {"members":[\
+                    {"household_founder_pubkey":"\(nfHex)","household_name":"Founders","neighborhood_founder_pubkey":"\(unknownHex)","status":"active","admitted_at":1,"admit_signature":"aa"},\
+                    {"household_founder_pubkey":"\(myHex)","household_name":"Mine","neighborhood_founder_pubkey":"\(unknownHex)","status":"active","admitted_at":1,"admit_signature":"aa"}]}
+                    """.utf8))
+                } else if path.hasSuffix("/neighborhood/clan") {
+                    reply = (200, Data("""
+                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}
+                    """.utf8))
+                } else {
+                    reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
+                }
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex, phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://clan.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-street-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        XCTAssertNil(model.neighborhoodName)
+        XCTAssertFalse(model.streetHouses.contains(where: \.isFounding))
+
+        var publishedNames: [String?] = []
+        var cancellables: Set<AnyCancellable> = []
+        model.$cachedClanConfig
+            .sink { publishedNames.append($0?.neighborhood_name) }
+            .store(in: &cancellables)
+        // What a view would see on each redraw: `@Published` sends in
+        // `willSet`, so sample on the next main-queue turn, as SwiftUI
+        // does when it re-renders after `objectWillChange`.
+        var redraws: [(name: String?, foundingFirst: Bool)] = []
+        model.objectWillChange
+            .sink { _ in
+                DispatchQueue.main.async {
+                    redraws.append((
+                        name: model.neighborhoodName,
+                        foundingFirst: model.streetHouses.first?.isFounding == true))
+                }
+            }
+            .store(in: &cancellables)
+
+        await model.loadNeighborhoodMembers()
+        // Drain the deferred redraw samples (serial main queue: this
+        // continuation is enqueued after every sample above).
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        XCTAssertEqual(publishedNames, [nil, "Maple Street"])
+        XCTAssertEqual(redraws.last?.name, "Maple Street")
+        XCTAssertEqual(redraws.last?.foundingFirst, true)
+        XCTAssertEqual(model.streetHouses.map(\.householdName), ["Founders", "Mine"])
+        XCTAssertTrue(model.streetHouses[0].isFounding)
+        XCTAssertTrue(model.streetHouses[1].isYours)
     }
 }
