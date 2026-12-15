@@ -450,3 +450,400 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertEqual(calls[inviteIndex], "/api/neighborhood/invite")
     }
 }
+
+final class RosterDigestTests: XCTestCase {
+    override func setUp() { super.setUp(); SodiumKit.initialize() }
+
+    // Vectors computed independently with python3/hashlib from the
+    // identity.rs layout: SHA256("TWNBHROSTER\0" || founder(32) ||
+    // count u64 LE || sorted deduped members || updated_at u64 LE).
+    func testNeighborhoodRosterDigestVectors() throws {
+        let aa = Data(repeating: 0xAA, count: 32)
+        let bb = Data(repeating: 0xBB, count: 32)
+        let cc = Data(repeating: 0xCC, count: 32)
+        // Unsorted input [BB, AA] digests as sorted [AA, BB].
+        XCTAssertEqual(
+            try Digests.neighborhoodRosterDigest(
+                householdFounderPubkey: aa, memberPubkeys: [bb, aa],
+                updatedAt: 1_700_086_400).twHex,
+            "96d71dbf13acf3e13494e58a4c98368935e1211c6c2f1e7fc5e1912f9ee6d916")
+        XCTAssertEqual(
+            try Digests.neighborhoodRosterDigest(
+                householdFounderPubkey: bb, memberPubkeys: [bb],
+                updatedAt: 1).twHex,
+            "5f942220fcdcb4a49a154ad560259824e3d17da6367b42e4aba5c2803824599d")
+        // Duplicates collapse before the count is hashed.
+        XCTAssertEqual(
+            try Digests.neighborhoodRosterDigest(
+                householdFounderPubkey: aa, memberPubkeys: [cc, aa, bb, bb],
+                updatedAt: 1_700_086_500).twHex,
+            "d75dee2cbd799b9339fb90acea40ec2308a0e9931d4e5b0f0cbac4039c4ad7b2")
+    }
+
+    /// One vector recomputed by hand in the test: the byte layout
+    /// is assembled literally and hashed, then compared with the
+    /// digest function — no shared helper builds the expectation.
+    func testNeighborhoodRosterDigestRecomputedByHand() throws {
+        let founder = Data(repeating: 0xAA, count: 32)
+        let other = Data(repeating: 0xBB, count: 32)
+        let updatedAt: UInt64 = 1_700_086_400
+        var bytes = Data("TWNBHROSTER\0".utf8)
+        bytes.append(founder)
+        var count = UInt64(2).littleEndian
+        bytes.append(Data(bytes: &count, count: 8))
+        bytes.append(founder) // sorted: AA before BB
+        bytes.append(other)
+        var stamp = updatedAt.littleEndian
+        bytes.append(Data(bytes: &stamp, count: 8))
+        let expected = Digests.sha256(bytes)
+        let digest = try Digests.neighborhoodRosterDigest(
+            householdFounderPubkey: founder,
+            memberPubkeys: [other, founder, other],
+            updatedAt: updatedAt)
+        XCTAssertEqual(digest, expected)
+    }
+
+    func testNeighborhoodRosterDigestRejectsShortKeys() {
+        XCTAssertThrowsError(try Digests.neighborhoodRosterDigest(
+            householdFounderPubkey: Data(repeating: 1, count: 31),
+            memberPubkeys: [], updatedAt: 1))
+        XCTAssertThrowsError(try Digests.neighborhoodRosterDigest(
+            householdFounderPubkey: Data(repeating: 1, count: 32),
+            memberPubkeys: [Data(repeating: 2, count: 16)], updatedAt: 1))
+    }
+}
+
+final class FamilyRosterBuilderTests: XCTestCase {
+    override func setUp() { super.setUp(); SodiumKit.initialize() }
+
+    private func role(
+        _ hex: String, _ role: FamilyRole, kind: String? = "resident"
+    ) -> FamilyMemberRole {
+        FamilyMemberRole(member: hex, role: role, membershipKind: kind)
+    }
+
+    func testRosterSortsDedupsExcludesHelpersIncludesFounder() throws {
+        let founder = String(repeating: "aa", count: 32)
+        let memberB = String(repeating: "bb", count: 32)
+        let helper = String(repeating: "cc", count: 32)
+        let hexes = try FamilyRosterBuilder.memberPubkeyHexes(
+            roles: [
+                role(memberB, .user),
+                role(helper, .user, kind: "helper"),
+                role(memberB, .user), // duplicate row collapses
+            ],
+            founderHex: founder)
+        XCTAssertEqual(hexes, [founder, memberB])
+    }
+
+    func testRosterIncludesFounderEvenWhenRolesLackFounderRow() throws {
+        let founder = String(repeating: "aa", count: 32)
+        let memberB = String(repeating: "bb", count: 32)
+        let hexes = try FamilyRosterBuilder.memberPubkeyHexes(
+            roles: [role(memberB, .user)], founderHex: founder)
+        XCTAssertEqual(hexes, [founder, memberB])
+    }
+
+    func testRosterRejectsInvalidKeys() {
+        XCTAssertThrowsError(try FamilyRosterBuilder.memberPubkeyHexes(
+            roles: [role("zz", .user)],
+            founderHex: String(repeating: "aa", count: 32)))
+        XCTAssertThrowsError(try FamilyRosterBuilder.memberPubkeyHexes(
+            roles: [], founderHex: "aa"))
+    }
+
+    func testBodyHasExactServerKeysAndVerifiableSignature() throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let identity = TinyWebIdentity(member: member, device: member)
+        let otherHex = String(repeating: "bb", count: 32)
+        let body = try FamilyRosterBuilder.body(
+            identity: identity,
+            roles: [role(otherHex, .user)],
+            updatedAt: 1_700_086_400)
+        XCTAssertEqual(Set(body.keys), ["household_founder_pubkey", "family_roster"])
+        XCTAssertEqual(body["household_founder_pubkey"] as? String, member.publicKey.twHex)
+        let roster = try XCTUnwrap(body["family_roster"] as? [String: Any])
+        XCTAssertEqual(Set(roster.keys), ["member_pubkeys", "updated_at", "signature"])
+        XCTAssertEqual(roster["updated_at"] as? UInt64, 1_700_086_400)
+        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+        XCTAssertEqual(members, [member.publicKey.twHex, otherHex].sorted())
+        let signature = try XCTUnwrap(roster["signature"] as? String)
+        let digest = try Digests.neighborhoodRosterDigest(
+            householdFounderPubkey: member.publicKey,
+            memberPubkeys: members.map { try TinyWebHex.decode($0) },
+            updatedAt: 1_700_086_400)
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: try TinyWebHex.decode(signature),
+            message: digest, publicKey: member.publicKey))
+    }
+}
+
+final class RosterPushTriggerTests: XCTestCase {
+    override func setUp() { super.setUp(); SodiumKit.initialize() }
+
+    private final class Capture {
+        var paths: [String] = []
+        var rosterBodies: [[String: Any]] = []
+        var rosterStatus = 200
+        var memberRemoved = false
+        var failRoles = false
+        var joined = false
+    }
+
+    @MainActor
+    private func makeModel(
+        myRole: String, withClan: Bool, capture: Capture,
+        clanCount: Int = 1,
+        presenceExchangeHandler: AppModel.PresenceExchangeHandler? = nil
+    ) async throws -> AppModel {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let otherHex = String(repeating: "bb", count: 32)
+        let helperHex = String(repeating: "cc", count: 32)
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                capture.paths.append(path)
+                let reply: (status: Int, body: Data)
+                if path.hasSuffix("/neighborhood/roster") {
+                    if let httpBody = request.httpBody,
+                       let json = try? JSONSerialization.jsonObject(with: httpBody) as? [String: Any] {
+                        capture.rosterBodies.append(json)
+                    }
+                    if capture.rosterStatus == 200 {
+                        reply = (200, Data(#"{"household_founder_pubkey":"\#(myHex)","member_pubkeys":["\#(myHex)"],"updated_at":1,"signature":"\#(String(repeating: "ab", count: 64))"}"#.utf8))
+                    } else {
+                        reply = (capture.rosterStatus, Data(#"{"error":"Family roster is not newer than the stored roster"}"#.utf8))
+                    }
+                } else if path.hasSuffix("/enroll/presence-challenge") {
+                    reply = (200, Data("{\"nonce\":\"\(String(repeating: "ab", count: 32))\",\"expires_at\":4102444800}".utf8))
+                } else if path.hasSuffix("/enroll/approve") {
+                    capture.joined = true
+                    let joinerHex = String(repeating: "dd", count: 32)
+                    let joinerDeviceHex = String(repeating: "ee", count: 32)
+                    reply = (200, Data("{\"status\":\"approved\",\"member_pubkey\":\"\(joinerHex)\",\"device_pubkey\":\"\(joinerDeviceHex)\",\"approver\":\"founder\"}".utf8))
+                } else if path.hasSuffix("/family/roles") {
+                    if request.httpMethod == "POST" {
+                        reply = (200, Data(#"{}"#.utf8))
+                    } else if capture.failRoles {
+                        reply = (500, Data(#"{"error":"Family roles unavailable"}"#.utf8))
+                    } else if capture.joined {
+                        let joinerHex = String(repeating: "dd", count: 32)
+                        reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"\(myRole)\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(otherHex)\",\"username\":\"Bee\",\"role\":\"user\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(joinerHex)\",\"username\":\"Alex\",\"role\":\"user\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(helperHex)\",\"username\":\"Help\",\"role\":\"user\",\"membership_kind\":\"helper\"}]}".utf8))
+                    } else if capture.memberRemoved {
+                        reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"\(myRole)\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(helperHex)\",\"username\":\"Help\",\"role\":\"user\",\"membership_kind\":\"helper\"}]}".utf8))
+                    } else {
+                        reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"\(myRole)\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(otherHex)\",\"username\":\"Bee\",\"role\":\"user\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(helperHex)\",\"username\":\"Help\",\"role\":\"user\",\"membership_kind\":\"helper\"}]}".utf8))
+                    }
+                } else if path.hasSuffix("/family/remove") {
+                    capture.memberRemoved = true
+                    reply = (200, Data(#"{}"#.utf8))
+                } else if path.hasSuffix("/household/config") {
+                    reply = (200, Data(#"{"household_name":"Smiths"}"#.utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"settings":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false,"set_by":"","updated_at":0}"#.utf8))
+                } else if path.hasSuffix("/users") {
+                    reply = (200, Data(#"{"users":[]}"#.utf8))
+                } else {
+                    reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
+                }
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+        _ = try families.addFamily(record)
+        if withClan {
+            for index in 0..<max(clanCount, 1) {
+                let hoodPath = index == 0 ? "hood" : "hood\(index + 1)"
+                let clan = FamilyRecord(
+                    nodeURLString: "https://home.test/api/d/\(hoodPath)", meta: meta,
+                    memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
+                _ = try families.addFamily(clan, makeActive: false)
+            }
+            try families.setActive(id: record.id)
+        }
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-roster-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families,
+            presenceExchangeHandler: presenceExchangeHandler)
+        await model.bootstrap()
+        await model.loadFamilyPermissions()
+        capture.paths = []
+        capture.rosterBodies = []
+        return model
+    }
+
+    @MainActor
+    func testRoleChangePushesRosterToClan() async throws {
+        let capture = Capture()
+        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
+        let otherHex = String(repeating: "bb", count: 32)
+        await model.setFamilyRole(member: otherHex, role: .superUser)
+        XCTAssertEqual(capture.rosterBodies.count, 1)
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
+        let body = try XCTUnwrap(capture.rosterBodies.first)
+        let roster = try XCTUnwrap(body["family_roster"] as? [String: Any])
+        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+        XCTAssertTrue(members.contains(otherHex))
+        XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)),
+                       "helpers never propagate to a neighborhood")
+        XCTAssertNil(model.rosterPushError)
+    }
+
+    @MainActor
+    func testRemovalPushesRosterWithoutRemovedMember() async throws {
+        let capture = Capture()
+        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
+        let otherHex = String(repeating: "bb", count: 32)
+        let removed = await model.removeFamilyMember(member: otherHex)
+        XCTAssertTrue(removed)
+        XCTAssertEqual(capture.rosterBodies.count, 1)
+        let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
+        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+        XCTAssertFalse(members.contains(otherHex))
+        XCTAssertNil(model.rosterPushError)
+    }
+
+    @MainActor
+    func testNonFounderNeverPushes() async throws {
+        let capture = Capture()
+        let model = try await makeModel(myRole: "user", withClan: true, capture: capture)
+        await model.pushFamilyRosterToNeighborhoods()
+        XCTAssertTrue(capture.rosterBodies.isEmpty)
+        XCTAssertNil(model.rosterPushError)
+    }
+
+    @MainActor
+    func testNoClanRecordPushesNothing() async throws {
+        let capture = Capture()
+        let model = try await makeModel(myRole: "founder", withClan: false, capture: capture)
+        let otherHex = String(repeating: "bb", count: 32)
+        await model.setFamilyRole(member: otherHex, role: .superUser)
+        XCTAssertTrue(capture.rosterBodies.isEmpty)
+        XCTAssertNil(model.rosterPushError)
+    }
+
+    @MainActor
+    func testFailedPushSurfacesAndRetryClears() async throws {
+        let capture = Capture()
+        capture.rosterStatus = 409
+        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
+        let otherHex = String(repeating: "bb", count: 32)
+        let removed = await model.removeFamilyMember(member: otherHex)
+        XCTAssertTrue(removed, "the removal itself still succeeds")
+        XCTAssertNotNil(model.rosterPushError)
+        XCTAssertTrue(model.rosterPushError?.contains("not newer") == true)
+        capture.rosterStatus = 200
+        await model.retryRosterPush()
+        XCTAssertNil(model.rosterPushError)
+        XCTAssertEqual(capture.rosterBodies.count, 2)
+        let first = try XCTUnwrap(
+            ((capture.rosterBodies[0]["family_roster"] as? [String: Any])?["updated_at"] as? NSNumber)?.uint64Value)
+        let second = try XCTUnwrap(
+            ((capture.rosterBodies[1]["family_roster"] as? [String: Any])?["updated_at"] as? NSNumber)?.uint64Value)
+        XCTAssertGreaterThan(second, first, "retry must send a newer updated_at")
+    }
+
+    @MainActor
+    func testFailedRolesRefetchAbortsPushWithoutSigningStaleRoster() async throws {
+        let capture = Capture()
+        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
+        let otherHex = String(repeating: "bb", count: 32)
+        // The removal succeeds on the box, but every roles
+        // re-fetch after it fails, so the model still holds the
+        // stale roles (which include the removed member). The
+        // push must abort rather than sign that stale roster.
+        capture.failRoles = true
+        let removed = await model.removeFamilyMember(member: otherHex)
+        XCTAssertTrue(removed, "the removal itself still succeeds")
+        XCTAssertTrue(capture.rosterBodies.isEmpty,
+                      "no roster may be signed or sent from stale roles")
+        XCTAssertFalse(capture.paths.contains { $0.hasSuffix("/neighborhood/roster") })
+        let pushError = try XCTUnwrap(model.rosterPushError)
+        XCTAssertTrue(pushError.contains("neighborhood roster could not be updated"))
+        // Once roles load again, Retry pushes the fresh roster
+        // (without the removed member) and clears the error.
+        capture.failRoles = false
+        await model.retryRosterPush()
+        XCTAssertNil(model.rosterPushError)
+        XCTAssertEqual(capture.rosterBodies.count, 1)
+        let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
+        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+        XCTAssertFalse(members.contains(otherHex))
+    }
+
+    @MainActor
+    func testApprovalPushesRosterToClan() async throws {
+        let capture = Capture()
+        let model = try await makeModel(
+            myRole: "founder", withClan: true, capture: capture,
+            presenceExchangeHandler: { _, _, _ in
+                PresenceExchangeResult(
+                    joinerName: "Alex", signature: Data(repeating: 0xCD, count: 64))
+            })
+        let joinerHex = String(repeating: "dd", count: 32)
+        let pending = PendingJoiner(
+            code: "abc123",
+            displayName: "Alex",
+            deviceLabel: "Kid iPhone",
+            memberPubkey: joinerHex,
+            devicePubkey: String(repeating: "ee", count: 32),
+            certHash: String(repeating: "ff", count: 32),
+            expiresAt: 4_102_444_800)
+        let nearby = NearbyJoiner(
+            pending: pending, peripheralId: UUID(), displayName: "Alex", rssi: -50)
+        await model.approveNearbyJoin(nearby)
+        XCTAssertNil(model.joinApprovalError(for: nearby))
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/enroll/approve") })
+        XCTAssertEqual(capture.rosterBodies.count, 1)
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
+        let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
+        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+        XCTAssertTrue(members.contains(joinerHex),
+                      "the newly approved member must reach the neighborhood roster")
+        XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)))
+        XCTAssertNil(model.rosterPushError)
+    }
+
+    @MainActor
+    func testRoleChangePushesRosterToEveryClan() async throws {
+        let capture = Capture()
+        let model = try await makeModel(
+            myRole: "founder", withClan: true, capture: capture, clanCount: 2)
+        let otherHex = String(repeating: "bb", count: 32)
+        await model.setFamilyRole(member: otherHex, role: .superUser)
+        XCTAssertEqual(capture.rosterBodies.count, 2,
+                       "one roster push per clan record")
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood2/neighborhood/roster") })
+        for body in capture.rosterBodies {
+            let roster = try XCTUnwrap(body["family_roster"] as? [String: Any])
+            let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
+            XCTAssertTrue(members.contains(otherHex))
+            XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)))
+        }
+        XCTAssertNil(model.rosterPushError)
+    }
+}

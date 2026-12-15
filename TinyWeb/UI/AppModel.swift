@@ -183,6 +183,12 @@ public final class AppModel: ObservableObject {
     public let presenceAdvertiser = PresenceAdvertiser()
     /// Parent side: scans for joining phones while approving.
     public let presenceScanner = PresenceScanner()
+    /// GATT presence exchange seam: nil runs the real exchange
+    /// on `presenceScanner`; tests inject a fake exchange so the
+    /// approval flow can run without Bluetooth hardware.
+    public typealias PresenceExchangeHandler =
+        (UUID, Data, Data?) async throws -> PresenceExchangeResult
+    private let presenceExchangeHandler: PresenceExchangeHandler?
     /// Pending enrollments this parent can see (each came from a
     /// signed `GET /enroll/pending` lookup), matched against the
     /// identity read over GATT from each nearby joining phone.
@@ -255,6 +261,14 @@ public final class AppModel: ObservableObject {
     /// (never this phone's last issued invite link).
     @Published public var redeemFoundingLink: String = ""
     @Published public private(set) var neighborhoodMembersNotice: String?
+    /// Last roster-push failure, shown in People & permissions
+    /// with a Retry button. Never set for non-founders.
+    @Published public private(set) var rosterPushError: String?
+    @Published public private(set) var isRosterPushing: Bool = false
+    /// Monotonic `updated_at` for roster pushes: the server
+    /// refuses a push that is not newer than the stored roster
+    /// (409), so two pushes in the same second must not collide.
+    private var lastRosterUpdatedAt: UInt64 = 0
 
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
@@ -714,11 +728,13 @@ public final class AppModel: ObservableObject {
         announcementDismissStore: AnnouncementDismissStore = AnnouncementDismissStore(),
         locationSharingStore: LocationSharingStore = LocationSharingStore(),
         parentInviteDefaults: UserDefaults = .standard,
-        parentInviteNow: @escaping () -> Date = { Date() }
+        parentInviteNow: @escaping () -> Date = { Date() },
+        presenceExchangeHandler: PresenceExchangeHandler? = nil
     ) {
         self.enrollmentManager = enrollmentManager
         self.groupSessions = groupSessions
         self.configuration = configuration
+        self.presenceExchangeHandler = presenceExchangeHandler
         self.houseBadgeStore = houseBadgeStore
         self.announcementDismissStore = announcementDismissStore
         self.locationSharingStore = locationSharingStore
@@ -2027,9 +2043,16 @@ public final class AppModel: ObservableObject {
             throw TinyWebClientError.decoding(
                 "This phone could not start the in-person check. Try again.")
         }
-        let exchange = try await presenceScanner.runPresenceExchange(
-            peripheralId: nearby.peripheralId, challengeValue: challengeValue,
-            expectedToken: Presence.expectedToken(for: nearby.pending))
+        let exchange: PresenceExchangeResult
+        if let presenceExchangeHandler {
+            exchange = try await presenceExchangeHandler(
+                nearby.peripheralId, challengeValue,
+                Presence.expectedToken(for: nearby.pending))
+        } else {
+            exchange = try await presenceScanner.runPresenceExchange(
+                peripheralId: nearby.peripheralId, challengeValue: challengeValue,
+                expectedToken: Presence.expectedToken(for: nearby.pending))
+        }
         Self.presenceLog.info(
             "Presence exchange step: GATT exchange done, approving with proof")
         _ = try await enrollmentManager.approvePendingJoin(
@@ -2131,6 +2154,7 @@ public final class AppModel: ObservableObject {
         joinApprovalStatus =
             "\(nearby.pending.displayName) can now open the app on their \(nearby.pending.deviceLabel)."
         await loadUsers()
+        await pushFamilyRosterToNeighborhoods()
     }
 
     /// Leaves the ACTIVE family on this phone: its record is
@@ -2549,6 +2573,7 @@ public final class AppModel: ObservableObject {
             return
         }
         await loadFamilyPermissions()
+        await pushFamilyRosterToNeighborhoods()
     }
 
     /// Sets a member's visibility level (omits `monitored`, so
@@ -3535,7 +3560,85 @@ public final class AppModel: ObservableObject {
             return false
         }
         await loadFamilyPermissions()
+        await pushFamilyRosterToNeighborhoods()
         return true
+    }
+
+    // MARK: Neighborhood roster push
+
+    /// Neighborhoods (clan records) this phone pushes the home
+    /// family's roster to. Empty when the family belongs to none.
+    public var rosterPushNeighborhoods: [FamilyRecord] {
+        families.filter { $0.isClan }
+    }
+
+    /// Pushes the current home-family roster to every neighborhood
+    /// the family belongs to, signed with the founder member key
+    /// (`POST /neighborhood/roster` on each hood dataset). Founder
+    /// only, and only while managing the home family: non-founders
+    /// and clan-family views never push. Roles are re-fetched first
+    /// so the roster is the box's confirmed state. If that re-fetch
+    /// fails, the push aborts: a roster built from stale roles is
+    /// never signed, because the hood accepts any newer stamp and
+    /// stale membership would grant or revoke access wrongly. Any
+    /// failure is kept in `rosterPushError` for the Retry button —
+    /// never silent — and never fails the membership change itself.
+    public func pushFamilyRosterToNeighborhoods() async {
+        guard isFamilyFounder, !isClanFamily else { return }
+        let neighborhoods = rosterPushNeighborhoods
+        guard !neighborhoods.isEmpty else { return }
+        guard let identity = try? enrollmentManager.identity() else {
+            rosterPushError = "Your founder identity is unavailable, so the neighborhood roster could not be updated. Tap Retry."
+            return
+        }
+        await loadFamilyPermissions()
+        // `loadFamilyPermissions` publishes fresh roles only when
+        // the whole fetch succeeded; on failure the previous roles
+        // stay in place, flagged by `familyPermissionsError`.
+        // Signing those stale roles would push wrong membership
+        // with a newer `updated_at`, so abort before building,
+        // stamping, or signing anything.
+        if let loadError = familyPermissionsError {
+            rosterPushError = "Your family changed, but the neighborhood roster could not be updated: \(loadError) Tap Retry to push it again."
+            return
+        }
+        let now = UInt64(Date().timeIntervalSince1970)
+        let updatedAt = max(now, lastRosterUpdatedAt + 1)
+        lastRosterUpdatedAt = updatedAt
+        let body: [String: Any]
+        do {
+            body = try FamilyRosterBuilder.body(
+                identity: identity, roles: familyRoles, updatedAt: updatedAt)
+        } catch {
+            rosterPushError = "The neighborhood roster could not be built. Tap Retry."
+            return
+        }
+        isRosterPushing = true
+        defer { isRosterPushing = false }
+        var failures: [String] = []
+        for neighborhood in neighborhoods {
+            do {
+                let hoodClient = try signedClient(
+                    baseURLString: neighborhood.nodeURLString)
+                let reply = try await hoodClient.pushNeighborhoodRoster(body: body)
+                if let serverError = reply.error {
+                    failures.append(serverError)
+                }
+            } catch {
+                failures.append(Self.foundingBoxMessage(for: error))
+            }
+        }
+        if failures.isEmpty {
+            rosterPushError = nil
+        } else {
+            rosterPushError = "Your family changed, but the neighborhood roster could not be updated: \(failures[0]) Tap Retry to push it again."
+        }
+    }
+
+    /// Retry button: re-pushes the current roster (fresh
+    /// `updated_at`, re-fetched roles).
+    public func retryRosterPush() async {
+        await pushFamilyRosterToNeighborhoods()
     }
 
     public func loadConversations() async {

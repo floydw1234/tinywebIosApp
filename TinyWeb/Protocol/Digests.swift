@@ -1072,6 +1072,33 @@ public enum Digests {
         ]))
     }
 
+    /// `SHA256("TWNBHROSTER\0" || household_founder (32) ||
+    /// member_count (u64 LE) || member pubkeys (32 each, sorted
+    /// ascending, deduplicated) || updated_at (u64 LE))`.
+    /// Byte-identical to `identity::neighborhood_roster_digest`;
+    /// signed by the household founder's member key.
+    public static func neighborhoodRosterDigest(
+        householdFounderPubkey: Data,
+        memberPubkeys: [Data],
+        updatedAt: UInt64
+    ) throws -> Data {
+        try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        var sorted: [Data] = []
+        for member in memberPubkeys {
+            try require32(member, .invalidMemberPubkeyLength)
+            if !sorted.contains(member) { sorted.append(member) }
+        }
+        sorted.sort { $0.twHex < $1.twHex }
+        var parts: [Data] = [
+            Data("TWNBHROSTER\0".utf8),
+            householdFounderPubkey,
+            u64le(UInt64(sorted.count)),
+        ]
+        for member in sorted { parts.append(member) }
+        parts.append(u64le(updatedAt))
+        return sha256(concat(parts))
+    }
+
     /// `SHA256("TWNBHDECLIN\0" || nf (32) || hf (32) ||
     /// SHA256(invite_id) || declined_at (u64 LE))`
     public static func neighborhoodDeclineDigest(
