@@ -37,6 +37,12 @@ final class HoodRemovalPurgeTests: XCTestCase {
                     reply = (200, Data(capture.clanJSON.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\",\"membership_kind\":\"resident\"}]}".utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
+                } else if path.hasSuffix("/household/config") {
+                    reply = (200, Data(#"{"household_name":"Mine"}"#.utf8))
                 } else {
                     reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
                 }
@@ -198,5 +204,8 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertFalse(NeighborhoodStaleCheck.shouldForgetNeighborhood(
             clanConfig: nil, members: [], myHouseholdFounderPubkey: nil),
             "without a known identity the check must stay its hand")
+        XCTAssertFalse(NeighborhoodStaleCheck.shouldForgetNeighborhood(
+            clanConfig: config, members: [], myHouseholdFounderPubkey: me),
+            "an empty roster while the box still reports a neighborhood is not proof of removal (mid-founding lag)")
     }
 }

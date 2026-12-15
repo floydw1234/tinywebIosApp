@@ -2887,17 +2887,22 @@ public final class AppModel: ObservableObject {
             // this family on it — proves the local record is stale.
             // A failed load never reaches this check, so an
             // unreachable box can never wipe the phone's record.
+            // Consult both rosters the box sent: the clan reply
+            // carries its own member list, and either one showing
+            // this family (or both being empty while a config is
+            // present, e.g. mid-founding) proves the record live.
             if NeighborhoodStaleCheck.shouldForgetNeighborhood(
                 clanConfig: clanReply.clan_config,
-                members: reply.members,
+                members: reply.members + (clanReply.members ?? []),
                 myHouseholdFounderPubkey: myPubkeyHex),
                let staleId = activeFamilyId {
-                removeLocalNeighborhoodRecord(
+                await removeLocalNeighborhoodRecord(
                     id: staleId,
                     notice: "That neighborhood is no longer on your box, so it has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
                 return
             }
-            neighborhoodMembers = reply.members
+            neighborhoodMembers = reply.members.isEmpty
+                ? (clanReply.members ?? reply.members) : reply.members
             if let clan = clanReply.clan_config {
                 cachedClanConfig = clan
             }
@@ -2958,7 +2963,7 @@ public final class AppModel: ObservableObject {
         let notice = name.map {
             "“\($0)” has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
         } ?? "The neighborhood has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
-        removeLocalNeighborhoodRecord(id: record.id, notice: notice)
+        await removeLocalNeighborhoodRecord(id: record.id, notice: notice)
         await bestEffort()
     }
 
@@ -2971,7 +2976,7 @@ public final class AppModel: ObservableObject {
     /// teardown), deletes its group-session state file, switches
     /// to the next remaining family, and leaves `notice` where the
     /// returned "Start a neighborhood" card shows it.
-    private func removeLocalNeighborhoodRecord(id: String, notice: String) {
+    private func removeLocalNeighborhoodRecord(id: String, notice: String) async {
         let wasActive = familyStore.activeFamilyId == id
         try? familyStore.removeFamily(id: id)
         neighborhoodMembers = []
@@ -2981,6 +2986,12 @@ public final class AppModel: ObservableObject {
         if wasActive {
             if let next = familyStore.activeRecord {
                 activateFamily(next)
+                // Reload like `switchFamily(id:)` does: activation
+                // clears per-family state (roles included), so
+                // without this the Front Door founding gate
+                // (`isFamilyFounder`) stays false and founding
+                // looks still blocked after the forget.
+                await refreshAll()
             } else {
                 familyGeneration += 1
                 signedClient = nil
