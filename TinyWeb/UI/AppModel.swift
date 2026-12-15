@@ -2780,7 +2780,11 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private var cachedClanConfig: ClanConfig?
+    /// Published so the Street redraws when the clan config lands
+    /// after the roster in `loadNeighborhoodMembers()`: without a
+    /// change notice the first paint keeps the stale title and can
+    /// miss the founding mark until a later reload.
+    @Published public private(set) var cachedClanConfig: ClanConfig?
 
     /// Neighborhood name from the loaded clan config, if any.
     public var neighborhoodName: String? { cachedClanConfig?.neighborhood_name }
