@@ -2339,27 +2339,6 @@ public extension TinyWebClient {
         ))
     }
 
-    /// POST `/neighborhood/admit`
-    func admitNeighborhoodMember(
-        neighborhoodFounderPubkey: String,
-        householdFounderPubkey: String,
-        householdName: String,
-        admittedAt: UInt64,
-        admitSignature: String
-    ) async throws -> NeighborhoodMemberMutationResponse {
-        try await performJSON(makeRequest(
-            method: "POST", nodePath: "/neighborhood/admit",
-            body: jsonBody([
-                "neighborhood_founder_pubkey": neighborhoodFounderPubkey,
-                "household_founder_pubkey": householdFounderPubkey,
-                "household_name": householdName,
-                "admitted_at": admittedAt,
-                "admit_signature": admitSignature,
-            ]),
-            contentType: "application/json", signed: true
-        ))
-    }
-
     /// POST `/neighborhood/remove`
     func removeNeighborhoodMember(
         neighborhoodFounderPubkey: String,
