@@ -2818,7 +2818,13 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    public func foundNeighborhood(named rawName: String) async {
+    /// Found a neighborhood. When the family has no name on the box
+    /// yet, `familyName` is the name the founder typed right on the
+    /// founding screen: it is saved to the box first
+    /// (`POST /household/config`), and founding only proceeds with
+    /// the saved name. A save failure stops founding and shows the
+    /// box's reason — founding never dead-ends on an unnamed family.
+    public func foundNeighborhood(named rawName: String, familyName inlineFamilyName: String? = nil) async {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             foundingError = "Enter a neighborhood name."
@@ -2828,8 +2834,39 @@ public final class AppModel: ObservableObject {
             foundingError = "Only a family founder can start a neighborhood from the front door."
             return
         }
-        guard let home = activeFamily, let household = familyConfig.trimmedHouseholdName else {
-            foundingError = "Name your household on the box before founding a neighborhood."
+        guard let home = activeFamily else {
+            foundingError = "Your family is unavailable, so the neighborhood cannot be started."
+            return
+        }
+        let household: String
+        switch FoundingNamePlan.plan(
+            currentHouseholdName: familyConfig.householdName,
+            inlineFamilyName: inlineFamilyName) {
+        case .foundWithSavedName(let saved):
+            household = saved
+        case .saveThenFound(let newName):
+            guard let saver = try? primarySignedClient() else {
+                foundingError = "Could not reach your box to save your family name."
+                return
+            }
+            isFoundingBusy = true
+            foundingError = nil
+            foundingNotice = nil
+            do {
+                let saved = try await saver.setHouseholdName(newName)
+                familyConfig = saved
+                persistHouseholdName(saved.trimmedHouseholdName)
+                household = saved.trimmedHouseholdName ?? newName
+            } catch {
+                isFoundingBusy = false
+                foundingError = "Could not save your family name: \(Self.foundingBoxMessage(for: error))"
+                return
+            }
+        case .refuseEmptyFamilyName:
+            foundingError = "Give your family a name below, then found the neighborhood."
+            return
+        case .refuseFamilyNameTooLong:
+            foundingError = "That family name is too long. Keep it to \(HouseholdNameRules.maxLength) characters or fewer."
             return
         }
         isFoundingBusy = true
@@ -2988,7 +3025,7 @@ public final class AppModel: ObservableObject {
                         founderHex: learnedFounder, householdName: knownName,
                         identity: identity) else { return }
                 } else {
-                    foundingNotice = "Invite sent. The roster admission still needs the invited family’s household name, so send it again with the name once you know it."
+                    foundingNotice = "Invite sent. Adding them to the member list still needs the invited family’s name, so send it again with the name once you know it."
                 }
             }
             if inviteReply.transport == "direct", inviteReply.delivered == true {
@@ -3005,6 +3042,126 @@ public final class AppModel: ObservableObject {
             await loadNeighborhoodMembers()
         } catch {
             foundingError = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    /// Invite a family by its name — the primary way to invite.
+    /// The box resolves the name within its configured directory,
+    /// checks the found box's founder key against the directory
+    /// record, and only then delivers the sealed invite. That
+    /// server behavior is UNPROVEN until the server slice lands:
+    /// until then the box answers with the link-and-words invite or
+    /// a clear refusal, and either way the answer is shown. An
+    /// unknown or ambiguous name fails loudly, never silently.
+    public func inviteFamilyByName(rawFamilyName: String) async {
+        let familyName: String
+        switch InviteByFamilyName.validated(rawFamilyName) {
+        case .success(let name):
+            familyName = name
+        case .failure(.empty):
+            foundingError = "Enter the other family’s name."
+            return
+        case .failure(.tooLong):
+            foundingError = "That family name is too long. Keep it to \(HouseholdNameRules.maxLength) characters or fewer."
+            return
+        }
+        guard isFamilyFounder else {
+            foundingError = "Only a family founder can invite another family."
+            return
+        }
+        guard let identity = try? enrollmentManager.identity(),
+              let me = myPubkeyHex else {
+            foundingError = "Your founder identity is unavailable, so the invite cannot be sent."
+            return
+        }
+        let dataset = activeFamily?.hostedDatasetName
+            ?? families.first(where: \.isClan)?.hostedDatasetName
+            ?? NeighborhoodFoundingURLs.defaultDatasetName
+        let hoodBase = activeFamily.map {
+            NeighborhoodFoundingURLs.hoodBase(from: $0.nodeURLString, dataset: dataset)
+        } ?? NeighborhoodFoundingURLs.hoodBase(
+            from: families.first(where: { $0.kind == .home })?.nodeURLString ?? "",
+            dataset: dataset)
+        let foundingBox = NeighborhoodFoundingURLs.primaryBase(from: hoodBase)
+        guard let hoodClient = try? signedClient(baseURLString: hoodBase),
+              let primaryClient = try? signedClient(baseURLString: foundingBox) else {
+            foundingError = "Could not reach your box."
+            return
+        }
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        foundingError = nil
+        foundingNotice = nil
+        lastInviteTransportMessage = nil
+        foundingInviteWords = nil
+        foundingInviteLink = nil
+        do {
+            let clan = try await hoodClient.getNeighborhoodClan()
+            guard let config = clan.clan_config else {
+                foundingError = "Found a neighborhood on your box first."
+                return
+            }
+            guard config.neighborhood_founder_pubkey == me else {
+                foundingError = "Only the neighborhood founder can send invites."
+                return
+            }
+            cachedClanConfig = config
+            let members: [NeighborhoodMemberRow]
+            if let clanMembers = clan.members {
+                members = clanMembers
+            } else {
+                members = try await hoodClient.getNeighborhoodMembers().members
+            }
+            let memberFamilies = members
+                .filter { $0.status == "active" || $0.status == "pending" }
+                .map {
+                    NeighborhoodMemberFamily(
+                        household_founder_pubkey: $0.household_founder_pubkey,
+                        household_name: $0.household_name)
+                }
+            let now = UInt64(Date().timeIntervalSince1970)
+            let built = try NeighborhoodInviteBuilder.build(
+                identity: identity,
+                neighborhoodName: config.neighborhood_name,
+                neighborhoodDataset: dataset,
+                foundingBoxURL: foundingBox,
+                targetBoxURL: "",
+                invitedFounderHex: nil,
+                invitedHouseholdName: familyName,
+                memberFamilies: memberFamilies,
+                now: now)
+            var body = built.body
+            for (key, value) in InviteByFamilyName.requestFields(familyName: familyName) {
+                body[key] = value
+            }
+            let inviteReply = try await primaryClient.issueNeighborhoodInvite(body: body)
+            if let err = inviteReply.error {
+                foundingError = InviteByFamilyName.refusalMessage(
+                    boxError: err, familyName: familyName)
+                return
+            }
+            if let learnedFounder = inviteReply.invited_household_founder_pubkey,
+               !learnedFounder.isEmpty {
+                guard try await admitNeighborhoodOnHood(
+                    hoodClient: hoodClient, neighborhoodFounderHex: me,
+                    founderHex: learnedFounder, householdName: familyName,
+                    identity: identity) else { return }
+            }
+            if inviteReply.transport == "direct", inviteReply.delivered == true {
+                lastInviteTransportMessage =
+                    "Delivered to their Front Door inbox. They can accept or decline there."
+                foundingNotice = (foundingNotice ?? "") + " " + (lastInviteTransportMessage ?? "")
+            } else {
+                foundingInviteWords = built.words
+                foundingInviteLink = built.link
+                lastInviteTransportMessage =
+                    "Your box could not deliver by name yet. Share the link and three words below."
+            }
+            await loadFrontDoorInbox()
+            await loadNeighborhoodMembers()
+        } catch {
+            foundingError = InviteByFamilyName.refusalMessage(
+                boxError: Self.foundingBoxMessage(for: error), familyName: familyName)
         }
     }
 
@@ -3282,7 +3439,7 @@ public final class AppModel: ObservableObject {
             foundingError = err
             return false
         }
-        foundingNotice = "Admitted \(householdName) on the neighborhood roster (pending their buy-in)."
+        foundingNotice = "Added \(householdName) to the member list (waiting for them to accept)."
         return true
     }
 

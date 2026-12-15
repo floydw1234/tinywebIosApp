@@ -5,13 +5,24 @@ import SwiftUI
 struct FoundNeighborhoodCard: View {
     @ObservedObject var model: AppModel
     @State private var neighborhoodName = ""
+    @State private var familyName = ""
+
+    private var familyNeedsName: Bool {
+        model.familyConfig.trimmedHouseholdName == nil
+    }
 
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Start a neighborhood").font(.title3).bold()
-                Text("Found a clan on your box’s hood dataset. Your household becomes the founding family.")
+                Text("Your family becomes the founding family of the new neighborhood.")
                     .font(.subheadline).foregroundStyle(.secondary)
+                if familyNeedsName {
+                    Text("Your family needs a name first. Give it a name here — we save it to your box, then start the neighborhood.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    TextField("Your family name", text: $familyName)
+                        .textInputAutocapitalization(.words)
+                }
                 TextField("Neighborhood name", text: $neighborhoodName)
                     .textInputAutocapitalization(.words)
                 if let err = model.foundingError {
@@ -21,13 +32,20 @@ struct FoundNeighborhoodCard: View {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
                 Button {
-                    Task { await model.foundNeighborhood(named: neighborhoodName) }
+                    Task {
+                        await model.foundNeighborhood(
+                            named: neighborhoodName,
+                            familyName: familyName.isEmpty ? nil : familyName)
+                    }
                 } label: {
                     Label("Found neighborhood", systemImage: "building.2")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(model.isFoundingBusy || neighborhoodName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(model.isFoundingBusy
+                            || neighborhoodName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || (familyNeedsName
+                                && familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
         }
     }
@@ -38,21 +56,41 @@ struct NeighborhoodInviteCard: View {
     @State private var targetURL = ""
     @State private var invitedFounder = ""
     @State private var invitedName = ""
+    @State private var familyName = ""
+    @State private var showOtherWays = false
 
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Invite a family").font(.title3).bold()
-                Text("Enter their box address. Their founder key and household name are optional: when blank, the box learns the founder from their box. We admit them on the hood roster, then deliver the invite to their Front Door.")
+                Text("Invite them by their family name. Your box finds their box, checks it is really theirs, and delivers the invite to their Front Door.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                TextField("Their box URL", text: $targetURL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("Their founder public key (hex, optional)", text: $invitedFounder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("Their household name (optional)", text: $invitedName)
+                TextField("Their family name", text: $familyName)
                     .textInputAutocapitalization(.words)
+                Button {
+                    Task { await model.inviteFamilyByName(rawFamilyName: familyName) }
+                } label: {
+                    Label("Send invite by family name", systemImage: "paperplane")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(model.isFoundingBusy
+                            || familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                DisclosureGroup("Other ways to invite", isExpanded: $showOtherWays) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("You can still invite by box address. Their founder key and family name are optional: when blank, the box learns the founder from their box. We add them to the member list, then deliver the invite to their Front Door.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        TextField("Their box address", text: $targetURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Their founder public key (hex, optional)", text: $invitedFounder)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Their family name (optional)", text: $invitedName)
+                            .textInputAutocapitalization(.words)
+                    }
+                    .padding(.top, 8)
+                }
                 if let transport = model.lastInviteTransportMessage {
                     Text(transport).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -81,7 +119,7 @@ struct NeighborhoodInviteCard: View {
                             invitedHouseholdName: invitedName)
                     }
                 } label: {
-                    Label("Send neighborhood invite", systemImage: "paperplane")
+                    Label("Send invite by box address", systemImage: "paperplane")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
@@ -123,8 +161,8 @@ struct FrontDoorInboxCard: View {
                 TextField("Received founding invite link", text: $model.redeemFoundingLink)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Three words (words transport redeem)", text: $model.redeemFoundingWords)
-                Button("Redeem words into inbox") {
+                TextField("Three words from the invite", text: $model.redeemFoundingWords)
+                Button("Add invite to inbox") {
                     Task { await model.redeemFoundingInviteWords() }
                 }
                 .disabled(model.isFoundingBusy)
@@ -179,7 +217,7 @@ struct NeighborhoodMembersCard: View {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
                 if model.neighborhoodMembers.isEmpty {
-                    Text("No households on the roster yet.").font(.subheadline).foregroundStyle(.secondary)
+                    Text("No families on the member list yet.").font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     ForEach(model.neighborhoodMembers) { row in
                         HStack {

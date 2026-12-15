@@ -2018,6 +2018,21 @@ public extension TinyWebClient {
         }
     }
 
+    /// POST /household/config (signed, household admin only) —
+    /// set the family's household name on the box. Body is exactly
+    /// `{"household_name": "<name>"}`, matching the box parser: the
+    /// name is trimmed, must be non-empty, and at most 80
+    /// characters. Returns the box's full current config. A refused
+    /// write throws with the box's reason; nothing fails silently.
+    @discardableResult
+    func setHouseholdName(_ name: String) async throws -> FamilyConfig {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/household/config",
+            body: jsonBody(["household_name": name]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     /// GET /household/devices (signed).
     func getHouseholdDevices() async throws -> [HouseholdMember] {
         struct Reply: Decodable { var members: [HouseholdMember] }
