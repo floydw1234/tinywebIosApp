@@ -737,3 +737,97 @@ public enum NeighborhoodInviteBuilder {
         return BuiltInvite(body: payload.body(), words: words, link: link)
     }
 }
+
+// MARK: - Founding next build: family naming + invite by family name
+
+/// The box's household-name rules, mirrored from the server parser
+/// (`POST /household/config`): trimmed, non-empty, at most 80
+/// characters.
+public enum HouseholdNameRules {
+    public static let maxLength = 80
+
+    public enum Problem: Error, Equatable {
+        case empty
+        case tooLong
+    }
+
+    /// The trimmed name, or the reason it cannot be used.
+    public static func validated(_ raw: String) -> Result<String, Problem> {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return .failure(.empty) }
+        if name.count > maxLength { return .failure(.tooLong) }
+        return .success(name)
+    }
+
+    /// True when the family still needs a name before founding.
+    public static func needsName(currentName: String?) -> Bool {
+        guard let currentName else { return true }
+        return currentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// What founding must do about the family name, decided before any
+/// request is sent. `saveThenFound` is the inline-naming path: the
+/// name the founder typed on the founding screen is saved to the box
+/// first, and founding only proceeds with the saved name.
+public enum FoundingNamePlan: Equatable {
+    case foundWithSavedName(String)
+    case saveThenFound(String)
+    case refuseEmptyFamilyName
+    case refuseFamilyNameTooLong
+
+    public static func plan(
+        currentHouseholdName: String?, inlineFamilyName: String?
+    ) -> FoundingNamePlan {
+        if !HouseholdNameRules.needsName(currentName: currentHouseholdName) {
+            return .foundWithSavedName(
+                currentHouseholdName!
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        switch HouseholdNameRules.validated(inlineFamilyName ?? "") {
+        case .success(let name): return .saveThenFound(name)
+        case .failure(.empty): return .refuseEmptyFamilyName
+        case .failure(.tooLong): return .refuseFamilyNameTooLong
+        }
+    }
+}
+
+/// Invite-by-family-name form: validation plus the proposed
+/// name-resolution request fields. UNPROVEN against a live box until
+/// the server name-resolution slice lands; the validation and the
+/// loud-error behavior below do not depend on it.
+public enum InviteByFamilyName {
+    public enum Problem: Error, Equatable {
+        case empty
+        case tooLong
+    }
+
+    public static func validated(_ raw: String) -> Result<String, Problem> {
+        switch HouseholdNameRules.validated(raw) {
+        case .success(let name): return .success(name)
+        case .failure(.empty): return .failure(.empty)
+        case .failure(.tooLong): return .failure(.tooLong)
+        }
+    }
+
+    /// Fields merged into the founding invite body for a name invite:
+    /// the invited family's name is set, no box address is sent, and
+    /// `target_family_name` asks the box to resolve the name within
+    /// its configured directory and check the founder key before
+    /// delivering. Today's parser ignores the extra field, so this
+    /// degrades to the link-and-words invite until the server lands.
+    public static func requestFields(familyName: String) -> [String: Any] {
+        [
+            "invited_household_name": familyName,
+            "target_family_name": familyName,
+            "target_box_url": "",
+        ]
+    }
+
+    /// The message shown when the box refuses a name invite. The
+    /// box's own words always lead, so an unknown or ambiguous name
+    /// fails loudly and is never mistaken for success.
+    public static func refusalMessage(boxError: String, familyName: String) -> String {
+        "Could not invite \u{201C}\(familyName)\u{201D} by name: \(boxError)"
+    }
+}
