@@ -25,24 +25,9 @@ public struct NeighborhoodMembership: Codable, Equatable, Identifiable, Hashable
     }
 }
 
-/// Neighborhood refresh must not hit household-only routes.
-public enum NeighborhoodLoadSet {
-    public static let forbiddenPathSuffixes = [
-        "/household/devices",
-        "/household/config",
-        "/household/members",
-        "/locations",
-        "/chores",
-        "/games",
-    ]
-
-    public static func containsForbiddenHouseRoute(_ paths: [String]) -> Bool {
-        paths.contains { path in
-            forbiddenPathSuffixes.contains { path.hasSuffix($0) }
-                || (path.contains("/household/") && !path.contains("/d/hood"))
-        }
-    }
-}
+// The hood refresh step list lives with the other refresh steps in
+// AppModel.performRefreshAll — the one owner of signedClient and of
+// which steps run in which view context. No second copy here.
 
 public enum NeighborhoodMembershipStore {
     /// Convert legacy clan family records into membership rows on the

@@ -27,18 +27,6 @@ final class HoodTileTests: XCTestCase {
             "https://box.test/api/d/hood")
     }
 
-    func testNeighborhoodRefreshSkipsHouseholdRoutes() {
-        let housePaths = [
-            "/household/config",
-            "/household/members",
-            "/users",
-            "/neighborhood/members",
-        ]
-        XCTAssertTrue(NeighborhoodLoadSet.containsForbiddenHouseRoute(["/household/config"]))
-        XCTAssertFalse(NeighborhoodLoadSet.containsForbiddenHouseRoute(["/users", "/neighborhood/members"]))
-        XCTAssertFalse(NeighborhoodLoadSet.containsForbiddenHouseRoute(housePaths.dropLast()))
-    }
-
     @MainActor
     func testFoundingDoesNotSwitchFamily() async throws {
         let member = try SodiumKit.generateSignKeyPair()
@@ -131,10 +119,135 @@ final class HoodTileTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
+        seen.paths.removeAll()
         await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
         await model.refreshAll()
-        XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/household/members") })
+        XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/household/config") })
+        XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/household/devices") })
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/chores") })
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/locations") })
+    }
+
+    @MainActor
+    func testLeaveNeighborhoodReloadsHomeState() async throws {
+        final class Seen: @unchecked Sendable { var paths: [String] = [] }
+        let seen = Seen()
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let hoodBase = "https://home.test/api/d/hood"
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                seen.paths.append(request.url?.path ?? "")
+                let path = request.url?.path ?? ""
+                if path.hasSuffix("/family/roles") {
+                    return (Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8),
+                            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+                }
+                return (Data(#"{"users":[]}"#.utf8),
+                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [NeighborhoodMembership(hoodBaseURLString: hoodBase)])
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-hoodtile-leave-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        let homeClient = try XCTUnwrap(model.signedClient)
+        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
+        XCTAssertTrue(model.isInNeighborhoodView)
+        XCTAssertFalse(model.signedClient === homeClient)
+        seen.paths.removeAll()
+        await model.leaveNeighborhoodViewAndReloadHome()
+        XCTAssertFalse(model.isInNeighborhoodView)
+        XCTAssertTrue(model.signedClient === homeClient)
+        XCTAssertTrue(seen.paths.contains { $0.hasSuffix("/household/config") })
+        XCTAssertTrue(seen.paths.contains { $0.hasSuffix("/household/devices") })
+    }
+
+    @MainActor
+    func testMigrationFailureSurfacesError() async throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                if path.hasSuffix("/family/roles") {
+                    return (Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8),
+                            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+                }
+                return (Data(#"{"users":[]}"#.utf8),
+                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let persisting = HoodTileFailingPersisting()
+        let families = try FamilyStore(persisting: persisting, legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        _ = try families.addFamily(FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home))
+        let homeId = try XCTUnwrap(families.activeFamilyId)
+        _ = try families.addFamily(FamilyRecord(
+            nodeURLString: "https://home.test/api/d/hood", meta: meta, kind: .clan),
+            makeActive: false)
+        persisting.failureArmed = true
+        let manager = EnrollmentManager(
+            store: families.store(for: homeId), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-hoodtile-migration-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        XCTAssertTrue(model.errorMessage?.contains("could not be moved") == true)
+        XCTAssertTrue(model.families.contains(where: \.isClan))
+    }
+}
+
+/// Persistence that saves until armed, then fails every save:
+/// lets a test set up legacy clan state, then fail the
+/// bootstrap migration's writes.
+private final class HoodTileFailingPersisting: FamilyPersisting {
+    enum StubError: Error { case saveFailed }
+    private var saved: FamilyPersistedState?
+    private let lock = NSLock()
+    var failureArmed = false
+
+    func loadState() throws -> FamilyPersistedState? {
+        lock.lock(); defer { lock.unlock() }
+        return saved
+    }
+
+    func saveState(_ state: FamilyPersistedState) throws {
+        lock.lock(); defer { lock.unlock() }
+        if failureArmed { throw StubError.saveFailed }
+        saved = state
     }
 }

@@ -102,7 +102,7 @@ struct NeighborhoodHomeView: View {
             }
             model.refreshHouseBadges()
         }
-        .onDisappear { model.leaveNeighborhoodView() }
+        .onDisappear { Task { await model.leaveNeighborhoodViewAndReloadHome() } }
     }
 
     private func neighborhoodRoomCard(
