@@ -705,21 +705,24 @@ public enum Digests {
     /// SHA256("TWTV\0" || item_id raw || status lp ||
     /// position_seconds u64LE || stamped_at u64LE ||
     /// remote_member raw || remote_device raw || session_id raw ||
-    /// updated_at u64LE || actor_member raw || actor_device raw).
+    /// updated_at u64LE || actor_member raw || actor_device raw ||
+    /// playback_rate f64LE (0/absent = 1.0)).
     public static func tvStateDigest(state: TvState) throws -> Data {
         try tvStateDigest(
             itemId: state.itemId, status: state.status,
             positionSeconds: state.positionSeconds, stampedAt: state.stampedAt,
             remoteMemberPubkey: state.remoteMemberPubkey, remoteDevicePubkey: state.remoteDevicePubkey,
             sessionId: state.sessionId, updatedAt: state.updatedAt,
-            actorMemberPubkey: state.actorMemberPubkey, actorDevicePubkey: state.actorDevicePubkey
+            actorMemberPubkey: state.actorMemberPubkey, actorDevicePubkey: state.actorDevicePubkey,
+            playbackRate: state.playbackRate
         )
     }
 
     public static func tvStateDigest(
         itemId: Data, status: String, positionSeconds: UInt64, stampedAt: UInt64,
         remoteMemberPubkey: Data, remoteDevicePubkey: Data, sessionId: Data,
-        updatedAt: UInt64, actorMemberPubkey: Data, actorDevicePubkey: Data
+        updatedAt: UInt64, actorMemberPubkey: Data, actorDevicePubkey: Data,
+        playbackRate: Double = 0
     ) throws -> Data {
         try requireEmptyOr16(itemId, "item_id")
         try requireEmptyOr16(sessionId, "session_id")
@@ -740,6 +743,7 @@ public enum Digests {
         parts.append(u64le(updatedAt))
         parts.append(actorMemberPubkey)
         parts.append(actorDevicePubkey)
+        parts.append(f64le(TV.playbackRateEffective(playbackRate)))
         return sha256(concat(parts))
     }
 
@@ -1115,6 +1119,48 @@ public enum Digests {
             householdFounderPubkey,
             sha256(Data(inviteId.utf8)),
             u64le(declinedAt),
+        ]))
+    }
+
+    /// `SHA256("TWVISITKNOCK\0" || visitor (32) || visitor_household_founder (32) ||
+    /// host_household_founder (32) || knocked_at (u64 LE))`
+    public static func neighborhoodVisitKnockDigest(
+        visitor: Data,
+        visitorHouseholdFounder: Data,
+        hostHouseholdFounder: Data,
+        knockedAt: UInt64
+    ) throws -> Data {
+        try require32(visitor, .invalidMemberPubkeyLength)
+        try require32(visitorHouseholdFounder, .invalidMemberPubkeyLength)
+        try require32(hostHouseholdFounder, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWVISITKNOCK\0".utf8),
+            visitor,
+            visitorHouseholdFounder,
+            hostHouseholdFounder,
+            u64le(knockedAt),
+        ]))
+    }
+
+    /// `SHA256("TWVISITADMIT\0" || SHA256(visit_id) || visitor (32) ||
+    /// host_household_founder (32) || admitted_at (u64 LE) ||
+    /// expires_at (u64 LE, 0 when none))`
+    public static func neighborhoodVisitAdmitDigest(
+        visitId: String,
+        visitor: Data,
+        hostHouseholdFounder: Data,
+        admittedAt: UInt64,
+        expiresAt: UInt64?
+    ) throws -> Data {
+        try require32(visitor, .invalidMemberPubkeyLength)
+        try require32(hostHouseholdFounder, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWVISITADMIT\0".utf8),
+            sha256(Data(visitId.utf8)),
+            visitor,
+            hostHouseholdFounder,
+            u64le(admittedAt),
+            u64le(expiresAt ?? 0),
         ]))
     }
 }

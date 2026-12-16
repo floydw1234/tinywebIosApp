@@ -302,8 +302,12 @@ public final class EnrollmentManager {
     /// hash from the same fetch. Nil when the probe fetch fails
     /// (including a trust that fails system evaluation).
     private func probeNodeInfo() async -> (presented: String?, published: String?)? {
-        let probe = PresentedCertificateProbe(baseURL: client.configuration.baseURL)
-        guard let url = URL(string: client.baseURLString + "/node/info") else {
+        guard let baseURL = client.configuration.baseURL,
+              let baseString = client.baseURLString else {
+            return nil
+        }
+        let probe = PresentedCertificateProbe(baseURL: baseURL)
+        guard let url = URL(string: baseString + "/node/info") else {
             return nil
         }
         var request = URLRequest(url: url)
@@ -324,9 +328,10 @@ public final class EnrollmentManager {
     /// nothing was captured (including stub transports with no
     /// handshake and no test seam).
     public func reprobePresentedPin() async -> String? {
+        guard let baseURL = client.configuration.baseURL else { return nil }
         if let probeForTesting = presentedFingerprintProbeForTesting {
             return TlsPinning.normalizeFingerprint(
-                await probeForTesting(client.configuration.baseURL))
+                await probeForTesting(baseURL))
         }
         if client.usesInjectedTransport { return nil }
         guard let probed = await probeNodeInfo() else { return nil }
@@ -341,8 +346,9 @@ public final class EnrollmentManager {
     /// refreshes the client pin) and true is returned. Otherwise
     /// nothing changes and false is returned.
     public func healTlsPinIfRejected() async -> Bool {
+        guard let baseURL = client.configuration.baseURL else { return false }
         guard TlsPinRejectionLog.shared.recentRejection(
-            for: client.configuration.baseURL, within: 5 * 60) != nil else {
+            for: baseURL, within: 5 * 60) != nil else {
             return false
         }
         let storedRaw: String?
@@ -396,8 +402,11 @@ public final class EnrollmentManager {
         }
         let presented: String?
         let published: String?
+        // No box named: nothing to probe (the pin-refresh above
+        // already handled any stored pin without needing a URL).
+        guard let probeBaseURL = client.configuration.baseURL else { return }
         if let probeForTesting = presentedFingerprintProbeForTesting {
-            presented = await probeForTesting(client.configuration.baseURL)
+            presented = await probeForTesting(probeBaseURL)
             published = (try? await client.nodeInfo())?.tls_cert_sha256
         } else if client.usesInjectedTransport {
             // Stub transport: no handshake to capture from.
@@ -441,10 +450,12 @@ public final class EnrollmentManager {
     }
 
     /// A manager for one family: the given scoped store, this
-    /// manager's transport/API key/clock, pointed at `nodeURL`.
+    /// manager's transport/API key/clock, pointed at `nodeURL`
+    /// (`nil` when the family's stored URL is blank — the manager
+    /// then refuses before transport until a scan names a box).
     /// Switching families is simply constructing this.
     public func managerForFamily(
-        store: EnrollmentStoring, nodeURL: URL
+        store: EnrollmentStoring, nodeURL: URL?
     ) -> EnrollmentManager {
         let manager = EnrollmentManager(
             store: store, client: client.withBaseURL(nodeURL), now: nowProvider

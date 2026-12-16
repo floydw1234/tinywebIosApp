@@ -16,26 +16,55 @@ public enum TV {
     public static let maxChatTextLength = 500
     /// Seconds after the end of an item before standby turns the TV off.
     public static let standbyAutoOffDelaySeconds: UInt64 = 60
+    /// Inclusive playback-rate bounds for TvState field 12.
+    public static let playbackRateMin: Double = 0.25
+    public static let playbackRateMax: Double = 4.0
+    /// Effective rate when proto field 12 is unset (0.0).
+    public static let playbackRateDefault: Double = 1.0
+    /// Holder speed presets (matches bench `PLAYBACK_RATES`).
+    public static let playbackRates: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 2]
+
+    /// 0 or absent on the wire → 1.0×.
+    public static func playbackRateEffective(_ rate: Double) -> Double {
+        rate == 0 ? playbackRateDefault : rate
+    }
+
+    public static func isValidPlaybackRate(_ rate: Double) -> Bool {
+        let effective = playbackRateEffective(rate)
+        return effective >= playbackRateMin && effective <= playbackRateMax
+    }
 
     // MARK: Live position (pure)
 
     /// Where the TV is at `now`: while playing, the stamped
-    /// position advances with the wall clock; paused/off stay
-    /// put. A `now` before `stamped_at` (clock skew) clamps
-    /// to the stamped position, never backwards past it.
+    /// position advances with the wall clock times playback rate;
+    /// paused/off stay put. A `now` before `stamped_at` (clock
+    /// skew) clamps to the stamped position, never backwards past it.
     public static func livePositionSeconds(state: NodeTVState, now: UInt64) -> UInt64 {
-        guard state.status == "playing" else { return state.position_seconds }
-        guard now > state.stamped_at else { return state.position_seconds }
-        return state.position_seconds + (now - state.stamped_at)
+        livePositionSeconds(
+            status: state.status, positionSeconds: state.position_seconds,
+            stampedAt: state.stamped_at, playbackRate: state.playback_rate, now: now
+        )
     }
 
     /// Same computation over raw fields (proto record form).
     public static func livePositionSeconds(
         status: String, positionSeconds: UInt64, stampedAt: UInt64, now: UInt64
     ) -> UInt64 {
+        livePositionSeconds(
+            status: status, positionSeconds: positionSeconds, stampedAt: stampedAt,
+            playbackRate: 0, now: now
+        )
+    }
+
+    public static func livePositionSeconds(
+        status: String, positionSeconds: UInt64, stampedAt: UInt64,
+        playbackRate: Double, now: UInt64
+    ) -> UInt64 {
         guard status == "playing" else { return positionSeconds }
         guard now > stampedAt else { return positionSeconds }
-        return positionSeconds + (now - stampedAt)
+        let elapsed = Double(now - stampedAt) * playbackRateEffective(playbackRate)
+        return positionSeconds + UInt64(elapsed)
     }
 
     public static func livePositionSeconds(state: NodeTVState, now: Date = Date()) -> UInt64 {
@@ -50,7 +79,9 @@ public enum TV {
     public static func endTimeSeconds(state: NodeTVState, runtimeSeconds: UInt64) -> UInt64? {
         guard runtimeSeconds > 0, state.status == "playing" else { return nil }
         if state.position_seconds >= runtimeSeconds { return state.stamped_at }
-        return state.stamped_at + (runtimeSeconds - state.position_seconds)
+        let rate = playbackRateEffective(state.playback_rate)
+        let remaining = Double(runtimeSeconds - state.position_seconds) / rate
+        return state.stamped_at + UInt64(remaining)
     }
 
     /// True when playing and the live position has reached the runtime.
@@ -167,15 +198,23 @@ public enum TV {
     public static func buildTVStateEnvelope(
         itemId: Data, status: String, positionSeconds: UInt64, stampedAt: UInt64,
         remoteMemberPubkey: Data, remoteDevicePubkey: Data, sessionId: Data,
-        identity: TinyWebIdentity, updatedAt: UInt64
+        identity: TinyWebIdentity, updatedAt: UInt64, playbackRate: Double = 0
     ) throws -> Data {
+        let effective = playbackRateEffective(playbackRate)
+        guard effective >= playbackRateMin, effective <= playbackRateMax else {
+            throw TinyWebClientError.decoding(
+                "playback_rate must be between \(playbackRateMin) and \(playbackRateMax)"
+            )
+        }
+        let wireRate: Double = effective == playbackRateDefault ? 0 : effective
         var record = TvState(
             itemId: itemId, status: status, positionSeconds: positionSeconds,
             stampedAt: stampedAt, remoteMemberPubkey: remoteMemberPubkey,
             remoteDevicePubkey: remoteDevicePubkey, sessionId: sessionId,
             updatedAt: updatedAt,
             actorMemberPubkey: identity.member.publicKey,
-            actorDevicePubkey: identity.device.publicKey
+            actorDevicePubkey: identity.device.publicKey,
+            playbackRate: wireRate
         )
         record.signature = try SodiumKit.signDetached(
             message: try Digests.tvStateDigest(state: record), secretKey: identity.device.secretKey

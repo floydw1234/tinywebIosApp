@@ -8,10 +8,17 @@ public struct FeatureHostServices {
 
     public init(model: AppModel) { self.model = model }
 
-    /// Enrollment state machine (Keychain-backed in the app).
+    /// Enrollment state machine for the ACTIVE family, via the
+    /// model's guarded accessor (Keychain-backed in the app):
+    /// never a previous family's manager in-session.
     @MainActor public var enrollmentManager: EnrollmentManager { model.currentEnrollmentManager() }
-    /// Signed client when enrolled, else nil.
-    @MainActor public var client: TinyWebClient? { model.signedClient }
+    /// Signed client when enrolled, else nil. Resolved through
+    /// the model's guarded accessor so it always carries the
+    /// active family's keys at the active family's box.
+    @MainActor public var client: TinyWebClient? {
+        guard model.signedClient != nil else { return nil }
+        return try? model.activeSignedClient()
+    }
     /// Group ratchet/share manager.
     @MainActor public var groupSessions: GroupSessionManager { model.groupSessions }
     /// Latest family configuration (unrestricted on failure).

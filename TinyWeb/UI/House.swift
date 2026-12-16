@@ -68,8 +68,14 @@ public final class HouseBadgeStore {
         self.defaults = defaults
     }
 
+    /// Shared prefix of every badge key for one family (the
+    /// manifest erases by prefix on forget; room keys are dynamic).
+    public func keyPrefix(familyId: String) -> String {
+        "house.lastEntered.v1.\(familyId)."
+    }
+
     public func key(familyId: String, room: HouseRoomID) -> String {
-        "house.lastEntered.v1.\(familyId).\(room.storageKey)"
+        "\(keyPrefix(familyId: familyId))\(room.storageKey)"
     }
 
     /// The stored last-entered time, or nil when this room has
@@ -128,7 +134,7 @@ public final class AnnouncementDismissStore {
         self.defaults = defaults
     }
 
-    private func key(familyId: String) -> String {
+    func key(familyId: String) -> String {
         "house.announcement.dismissed.v1.\(familyId)"
     }
 

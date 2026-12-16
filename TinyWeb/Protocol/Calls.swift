@@ -393,8 +393,14 @@ public final class MissedCallStore {
         self.defaults = defaults
     }
 
+    /// Shared prefix of every missed mark for one family (the
+    /// manifest erases by prefix on forget).
+    func keyPrefix(familyId: String) -> String {
+        "calls.missed.v1.\(familyId)."
+    }
+
     private func key(familyId: String, memberHex: String) -> String {
-        "calls.missed.v1.\(familyId).\(memberHex)"
+        "\(keyPrefix(familyId: familyId))\(memberHex)"
     }
 
     public func hasMissed(familyId: String, memberHex: String) -> Bool {

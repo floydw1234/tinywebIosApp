@@ -312,7 +312,7 @@ final class InviteJoinFlowTests: XCTestCase {
         let payload = try XCTUnwrap(model.parentInvitePayload)
         XCTAssertEqual(
             try EntryCode.parse(payload),
-            .invite(nodeURL: model.configuration.baseURL, inviteId: inviteIdValue))
+            .invite(nodeURL: try XCTUnwrap(model.configuration.baseURL), inviteId: inviteIdValue))
         // Leaving the screen keeps the invite: the joins it
         // started must still be able to appear on return.
         model.stopParentInvite()

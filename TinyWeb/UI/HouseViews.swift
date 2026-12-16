@@ -57,7 +57,7 @@ struct HouseView: View {
                 }
                 .refreshable { await model.refreshAll() }
             }
-            .navigationTitle("House")
+            .navigationTitle(model.isClanFamily ? "Neighborhood" : "House")
             .toolbar {
                 if model.canPostAnnouncement {
                     ToolbarItem(placement: .topBarTrailing) {

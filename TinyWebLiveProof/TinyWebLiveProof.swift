@@ -37,7 +37,14 @@ final class TinyWebLiveProofTests: XCTestCase {
 
     func testLiveProof() async throws {
         _ = SodiumKit.initialize()
-        let configuration = try TinyWebClientConfiguration.fromInfoPlist()
+        let configuration: TinyWebClientConfiguration
+        do {
+            configuration = try TinyWebClientConfiguration.fromInfoPlist()
+        } catch TinyWebClientError.missingBaseURL {
+            // Unconfigured build (blank TW_NODE_BASE): the live
+            // proof needs a named box, same as its no-key skip.
+            throw XCTSkip("No TW_NODE_BASE configured (Local.xcconfig absent); skipping live proof.")
+        }
         guard !configuration.apiKey.isEmpty else {
             throw XCTSkip("No TW_API_KEY configured (Local.xcconfig absent); skipping live proof.")
         }
