@@ -258,6 +258,63 @@ final class LocationSharingTests: XCTestCase {
         ))
     }
 
+    // MARK: Approximate accuracy widening (row 26)
+
+    func testSubmittedAccuracyWidensApproximateOnly() {
+        // Approximate: never tighter than the 1 km grid.
+        XCTAssertEqual(Locations.submittedAccuracy(25, precise: false), 1_000)
+        XCTAssertEqual(Locations.submittedAccuracy(999.9, precise: false), 1_000)
+        XCTAssertEqual(Locations.submittedAccuracy(1_000, precise: false), 1_000)
+        XCTAssertEqual(Locations.submittedAccuracy(1_500, precise: false), 1_500)
+        // Precise: reported accuracy passes through unchanged.
+        XCTAssertEqual(Locations.submittedAccuracy(25, precise: true), 25)
+        XCTAssertEqual(Locations.submittedAccuracy(1_500, precise: true), 1_500)
+        // Sharing-off tombstone: passes through unchanged.
+        XCTAssertEqual(Locations.submittedAccuracy(0, precise: false, sharingOff: true), 0)
+        XCTAssertEqual(Locations.submittedAccuracy(25, precise: false, sharingOff: true), 25)
+    }
+
+    func testApproximateEnvelopeWidensAccuracyToGrid() throws {
+        let (identity, _, device) = try identity()
+        // The proof-report fixture shape: a 25 m fix snapped approximate.
+        let bytes = try Locations.buildLocationEnvelope(
+            latitude: 39.7392, longitude: -104.9903, accuracy: 25,
+            precise: false, identity: identity, now: 1_700_000_500
+        )
+        let record = try Locations.location(inEnvelopeBytes: bytes)
+        XCTAssertEqual(record.accuracy, 1_000, accuracy: 1e-9)
+        let expected = Locations.approximate(latitude: 39.7392, longitude: -104.9903)
+        XCTAssertEqual(record.latitude, expected.latitude, accuracy: 1e-12)
+        XCTAssertEqual(record.longitude, expected.longitude, accuracy: 1e-12)
+        // The signature covers the widened accuracy, not the reported one.
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: record.signature, message: try Digests.locationDigest(location: record), publicKey: device.publicKey
+        ))
+        // A reported accuracy already above the grid is kept, not clamped.
+        let wideBytes = try Locations.buildLocationEnvelope(
+            latitude: 39.7392, longitude: -104.9903, accuracy: 1_500,
+            precise: false, identity: identity, now: 1_700_000_500
+        )
+        XCTAssertEqual(try Locations.location(inEnvelopeBytes: wideBytes).accuracy, 1_500, accuracy: 1e-9)
+    }
+
+    func testPreciseEnvelopePassesAccuracyThroughUnchanged() throws {
+        let (identity, _, _) = try identity()
+        for accuracy in [12.5, 1_500.0] {
+            let bytes = try Locations.buildLocationEnvelope(
+                latitude: 37.7749, longitude: -122.4194, accuracy: accuracy,
+                precise: true, identity: identity, now: 1_700_000_500
+            )
+            let record = try Locations.location(inEnvelopeBytes: bytes)
+            XCTAssertEqual(record.latitude, 37.7749, accuracy: 1e-9)
+            XCTAssertEqual(record.longitude, -122.4194, accuracy: 1e-9)
+            XCTAssertEqual(record.accuracy, accuracy, accuracy: 1e-9)
+        }
+        // Tombstone accuracy stays 0.
+        let tombstone = try Locations.buildTombstoneEnvelope(identity: identity, now: 1_700_000_900)
+        XCTAssertEqual(try Locations.location(inEnvelopeBytes: tombstone).accuracy, 0, accuracy: 1e-9)
+    }
+
     // MARK: Preferences (default Off, persisted on-device)
 
     private func freshDefaults() -> UserDefaults {
