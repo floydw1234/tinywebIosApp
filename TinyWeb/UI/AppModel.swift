@@ -585,7 +585,10 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isReconnecting = false
     /// Latest sampled connection quality, for the call screen.
     @Published public private(set) var callQuality: CallQuality = .good
-    public let turnCredentialsResolver = TurnCredentialsResolver()
+    /// TURN credentials cached per family (`FamilyStateManifest`
+    /// owns the map): one family's relay servers can never be
+    /// served to another family's call setup.
+    public let turnCaches = FamilyStateManifest.TurnCaches()
     private var restartMachine = CallRestartStateMachine(isCaller: true)
     private var isOriginalCaller = true
     private var reconnectTask: Task<Void, Never>?
@@ -773,7 +776,11 @@ public final class AppModel: ObservableObject {
                 await self?.relayIceServers() ?? CallIceConfiguration.servers(relay: [])
             },
             onError: { [weak self] message in
-                self?.errorMessage = message
+                // A leave landing after a family switch (captured
+                // client posts to the old box) must not paint its
+                // error onto the new family's fresh state.
+                guard let self, self.isInGameRoomLobby else { return }
+                self.errorMessage = message
             }
         )
         restorePersistedParentInvite()
@@ -789,7 +796,10 @@ public final class AppModel: ObservableObject {
     }
 
     private func parentInviteKey(_ suffix: String) -> String {
-        "parentInvite.v1.\(parentInviteFamilyKey).\(suffix)"
+        // Format owned by FamilyStateManifest (single builder);
+        // the family-key resolution above stays here.
+        FamilyStateManifest.parentInviteKey(
+            familyKey: parentInviteFamilyKey, suffix: suffix)
     }
 
     private func persistParentInvite(id: String, createdAt: Date) {
@@ -1310,34 +1320,65 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Drops everything that belongs to the family on screen:
-    /// people, threads, events and pending-join state. Nothing
-    /// from one family may appear in another.
-    private func clearPerFamilyUIState() {
+    /// FamilyStateManifest, projection half (brief
+    /// `briefs/BRIEF-shim-switchforget-ios`): drops everything that
+    /// belongs to the family on screen. Every per-family
+    /// `@Published` field is assigned its declaration default here
+    /// exactly once. Declared keepers are NOT touched:
+    /// `enrollmentManager`/`groupSessions`/`signedClient`/`meta`/
+    /// `statusText` (rebuilt/re-derived by `activateFamily` right
+    /// after this runs), `displayNameDraft`/`deviceLabelDraft`
+    /// (setup-form drafts), `selectedFeatureId` (navigation;
+    /// `resetEnrollment` resets it explicitly), `locationPreferences`
+    /// (device-global opt-in), and `remoteJoin*` (pre-join flow).
+    /// Owner-keyed caches (`posterCache`, `wallPhotoImageCache`,
+    /// `householdDeviceCache`) are deliberately not wiped: they
+    /// survive a switch unreachable under the new family and are
+    /// erased on forget (`eraseBlobCaches(forFamilyId:)`).
+    /// Engine teardowns below are the existing stop sites, kept
+    /// here because this reset is where engines die.
+    private func resetPerFamilyProjection() {
+        // Engine teardowns: stop them under the OLD family first.
+        if callPhase.isActive || activeCallIdHex != nil {
+            teardownCall(reason: "family switch")
+        }
+        teardownGroupCallLocally()
+        if gameRoomLobbySession.isJoined {
+            Task { await gameRoomLobbySession.leave() }
+        }
+        voiceNotePlayer.stop()
+        cancelTVStandbyAutoOff()
+        locationPublisher.stop()
+        stopGamePolling()
+        parentInviteTask?.cancel(); parentInviteTask = nil
+        FamilyStateManifest.deleteBackupTempFile()
+
+        // Per-family projection back to declaration defaults.
         users = []; conversations = []; groups = []; events = []
         rsvpsByEvent = [:]; rsvpErrorsByEvent = [:]; rsvpPostingEventIds = []
         directThread = []; groupThread = []
         selectedPartnerHex = nil; selectedGroupId = nil
         chatPath = []
         housePath = []; houseBadges = [:]; houseRecentMessages = []
-        householdMembers = []; householdDeviceCache = [:]
+        householdMembers = []
         myDevices = []; myDevicesError = nil; isLoadingMyDevices = false
         backupKeyStatus = nil; backupKeyError = nil; isBackupKeyBusy = false
         pendingBackupFileData = nil; pendingBackupFileURL = nil
         backupRecoveryError = nil; isRecoveringWithBackup = false
         announcements = []; intercomNotice = nil
+        chores = []; choresError = nil; choreNotice = nil
         locations = []
-        watchItems = []; watchProgress = []; posterCache = [:]
-        wallPosts = []; feedComments = [:]; feedCommentErrors = [:]; unseenPhotoCount = 0; wallPhotoImageCache = [:]
-        tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil; couchChatCursor = 0
-        cancelTVStandbyAutoOff()
-        locationPublisher.stop()
+        watchItems = []; watchProgress = []
+        wallPosts = []; feedComments = [:]; feedCommentErrors = [:]; unseenPhotoCount = 0
+        photoWallError = nil; wallPhotoFailedIds = []; isPostingWallPhoto = false
+        wallPhotoPostError = nil
+        tvState = nil; couchSeats = []; couchChatLines = []; tvNotice = nil
+        couchChatCursor = 0
         pendingJoiner = nil; joinApprovalStatus = nil
         knownPendingJoiners = []
         joinApprovalErrors = [:]; approvingJoinerCode = nil
         isCheckingJoin = false
         isPresenceApproving = false
-        parentInviteTask?.cancel(); parentInviteTask = nil
         parentInviteId = nil; parentInvitePayload = nil; parentInviteCreatedAt = nil
         familyConfig = .unrestricted; configWarning = nil
         setupStatus = nil
@@ -1345,11 +1386,28 @@ public final class AppModel: ObservableObject {
         familyRoles = []; familyVisibility = []; familyMonitoring = nil
         familyVisibilityMonitoringEnabled = nil; familyVisibilityNotice = nil
         familyPermissionsError = nil; isLoadingFamilyPermissions = false
+        isChangingFamilyMonitoring = false
+        monitoringFlagCounts = [:]
+        remoteAddEnabled = nil; remoteInviteStatus = nil; remoteInviteWords = nil
+        remoteInviteLink = nil; remoteInviteError = nil; isRemoteInviteBusy = false
         syncStatus = nil; syncStatusError = nil
         games = []; openGameIdHex = ""; gameChatLines = []
-        stopGamePolling()
         groupCallRostersByGroup = [:]
+        groupCallMesh = nil; groupCallGroupId = nil; groupCallMedia = .voice
+        groupCallRemoteTracks = [:]; groupCallMinimized = false
+        gameRoomLobbyOccupants = []; isInGameRoomLobby = false
+        gameRoomLobbyMuted = false
         reactionsByTarget = [:]; resolvedReactions = []; lastReactionUpdatedAt = [:]
+        // Call projection (engines torn down above; defaults are
+        // re-asserted so no teardown path can leave stale fields).
+        callPhase = .idle; isMuted = false; isSpeakerOn = false; isCameraOn = true
+        localVideoTrack = nil; remoteVideoTrack = nil
+        missedNotes = []; voiceNoteOffer = nil; isReconnecting = false
+        callQuality = .good
+        // Presentation / loader state from the old family.
+        errorMessage = nil; warningMessage = nil
+        loaderErrors = [:]; loaderErrorKinds = [:]; refreshStepErrors = [:]
+        isLoading = false; loadingCount = 0
     }
 
     /// Tears the current session down and builds it for
@@ -1362,7 +1420,7 @@ public final class AppModel: ObservableObject {
         cancelPolling()
         stopJoinerPresence()
         stopNearbyPresenceScan()
-        clearPerFamilyUIState()
+        resetPerFamilyProjection()
         signedClient = nil
         let newManager = enrollmentManager.managerForFamily(
             store: familyStore.store(for: record.id),
@@ -1401,6 +1459,10 @@ public final class AppModel: ObservableObject {
             errorMessage = "That family is no longer on this phone."
             return
         }
+        // Graceful network leaves while the OLD family's client and
+        // identity are still the active ones (manifest brief);
+        // local engine teardown happens in the projection reset.
+        await leaveEnginesForFamilyChange()
         do {
             try familyStore.setActive(id: id)
         } catch { surface(error); return }
@@ -1413,6 +1475,25 @@ public final class AppModel: ObservableObject {
             startPolling()
         case .keys:
             break
+        }
+    }
+
+    /// Graceful network leaves run before a family switch rebuilds
+    /// anything: lobby leave, group-call leave, and the 1:1 end
+    /// signal all post through the OLD family's client/identity.
+    /// Each branch is a no-op when its engine is idle, so switching
+    /// with nothing live changes no behavior. Local teardown
+    /// (engines, CallKit) happens synchronously in
+    /// `resetPerFamilyProjection`.
+    private func leaveEnginesForFamilyChange() async {
+        if isInGameRoomLobby {
+            await leaveGameRoomLobby()
+        }
+        if groupCallMesh != nil {
+            await leaveGroupCall()
+        }
+        if callPhase.isActive {
+            await sendSignalToPeer(kind: "end")
         }
     }
 
@@ -2002,11 +2083,15 @@ public final class AppModel: ObservableObject {
         stopJoinerPresence()
         stopNearbyPresenceScan()
         stopParentInvite()
-        // Leaving the family forgets its invite for good; a
-        // merely closed card keeps it (see `stopParentInvite`).
-        clearPersistedParentInvite()
-        parentInviteId = nil; parentInvitePayload = nil; parentInviteCreatedAt = nil
-        knownPendingJoiners = []
+        // Capture the removed id and any graceful ends BEFORE the
+        // rebuild (FamilyStateManifest brief): ends are signed and
+        // submitted under the family being left, from this
+        // captured snapshot, never under the next family. The
+        // lobby leave needs no snapshot — `LobbySession` captured
+        // its client at join — and is launched by the projection
+        // reset below.
+        let removedFamilyId = familyStore.activeFamilyId
+        let leaveEnds = capturedFamilyLeaveEnds()
         do {
             if let activeId = familyStore.activeFamilyId {
                 // Scoped reset removes the record (and mirrors
@@ -2028,10 +2113,25 @@ public final class AppModel: ObservableObject {
             }
             try groupSessions.resetAllState()
         } catch { surface(error); return }
+        // Record is gone: now post the captured ends (best-effort;
+        // the old box also converges via roster/timeout if a post
+        // fails) and erase the removed family's manifest state.
+        // The persisted parent invite dies with the manifest erase
+        // below; a merely closed card keeps it (see
+        // `stopParentInvite`).
+        if let leaveEnds {
+            Task { await Self.postCapturedFamilyLeaveEnds(leaveEnds) }
+        }
         familyGeneration += 1
         signedClient = nil
         meta = nil
-        clearPerFamilyUIState()
+        resetPerFamilyProjection()
+        if let removedFamilyId {
+            FamilyStateManifest.eraseFamilyDurableState(
+                defaults: .standard, familyId: removedFamilyId)
+            turnCaches.eraseFamily(removedFamilyId)
+            eraseBlobCaches(forFamilyId: removedFamilyId)
+        }
         selectedFeatureId = FeatureRegistry.peopleId
         statusText = "Not enrolled yet."
         if let next = familyStore.activeRecord {
@@ -2040,6 +2140,83 @@ public final class AppModel: ObservableObject {
                 Task { await refreshAll() }
             } else if next.meta.phase == .pending {
                 startPolling()
+            }
+        }
+    }
+
+    /// Erases one family's entries from every owner-keyed in-memory
+    /// blob cache (forget path; switch keeps them unreachable).
+    private func eraseBlobCaches(forFamilyId familyId: String) {
+        FamilyStateManifest.eraseBlobCacheEntries(cache: &posterCache, familyId: familyId)
+        FamilyStateManifest.eraseBlobCacheEntries(
+            cache: &wallPhotoImageCache, familyId: familyId)
+        FamilyStateManifest.eraseBlobCacheEntries(
+            cache: &householdDeviceCache, familyId: familyId)
+    }
+
+    /// End signals captured under the family being left: the 1:1
+    /// call (when addressed) and every group pair, each with the
+    /// client+identity that owned them at capture time.
+    private struct CapturedFamilyLeaveEnds {
+        struct End {
+            var client: TinyWebClient
+            var identity: TinyWebIdentity
+            var callId: Data
+            var toMember: Data
+            var toDevice: Data
+        }
+        var ends: [End] = []
+    }
+
+    private func capturedFamilyLeaveEnds() -> CapturedFamilyLeaveEnds? {
+        guard let client = signedClient,
+              let identity = try? enrollmentManager.identity() else { return nil }
+        var snapshot = CapturedFamilyLeaveEnds()
+        if callPhase.isActive,
+           let activeCallIdHex, let activePeerMemberHex, let activePeerDeviceHex,
+           let callId = try? TinyWebHex.decode(activeCallIdHex),
+           let toMember = try? TinyWebHex.decode(activePeerMemberHex),
+           let toDevice = try? TinyWebHex.decode(activePeerDeviceHex) {
+            snapshot.ends.append(CapturedFamilyLeaveEnds.End(
+                client: client, identity: identity, callId: callId,
+                toMember: toMember, toDevice: toDevice))
+        }
+        if let mesh = groupCallMesh {
+            for pairId in mesh.pairCallIds {
+                guard let peer = mesh.peerByPair[pairId],
+                      let pairData = try? TinyWebHex.decode(pairId),
+                      let memberData = try? TinyWebHex.decode(peer) else { continue }
+                let deviceHex = groupCallPeerDeviceHex[pairId]
+                    ?? activeFamilyId.flatMap { familyId in
+                        householdDeviceCache[FamilyStateManifest.blobCacheKey(
+                            familyId: familyId, blobId: peer)]?.first
+                    }
+                guard let deviceHex,
+                      let deviceData = try? TinyWebHex.decode(deviceHex) else { continue }
+                snapshot.ends.append(CapturedFamilyLeaveEnds.End(
+                    client: client, identity: identity, callId: pairData,
+                    toMember: memberData, toDevice: deviceData))
+            }
+        }
+        return snapshot.ends.isEmpty ? nil : snapshot
+    }
+
+    /// Posts captured end signals. Failures are logged, never
+    /// surfaced: the family is already forgotten locally and the
+    /// old box converges without them.
+    private static func postCapturedFamilyLeaveEnds(
+        _ snapshot: CapturedFamilyLeaveEnds
+    ) async {
+        for end in snapshot.ends {
+            do {
+                let bytes = try Calls.buildSignalEnvelope(
+                    callId: end.callId, kind: "end",
+                    toMemberPubkey: end.toMember, toDevicePubkey: end.toDevice,
+                    mediaFingerprint: "", payload: "", identity: end.identity)
+                try await end.client.submitCallSignal(bytes)
+            } catch {
+                Self.callsLog.error(
+                    "Family-leave end signal could not be sent: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -3023,12 +3200,19 @@ public final class AppModel: ObservableObject {
     /// Poster bytes for one item, cached in memory; nil when
     /// the item has no poster or the fetch fails.
     public func posterData(for item: NodeWatchItem) async -> Data? {
-        guard !item.poster_blob_id.isEmpty else { return nil }
-        if let cached = posterCache[item.poster_blob_id] { return cached }
+        guard !item.poster_blob_id.isEmpty,
+              let familyId = activeFamilyId else { return nil }
+        let key = FamilyStateManifest.blobCacheKey(
+            familyId: familyId, blobId: item.poster_blob_id)
+        if let cached = posterCache[key] { return cached }
         guard let client = signedClient else { return nil }
+        let generation = familyGeneration
         do {
             let data = try await client.fetchBlob(blobId: item.poster_blob_id)
-            posterCache[item.poster_blob_id] = data
+            // A fetch that lands after a switch belongs to the old
+            // family: drop it instead of caching/returning it here.
+            guard isCurrentFamily(generation: generation, client: client) else { return nil }
+            posterCache[key] = data
             return data
         } catch {
             Self.watchProgressLog.error("Poster fetch failed: \(error.localizedDescription, privacy: .public)")
@@ -3038,8 +3222,10 @@ public final class AppModel: ObservableObject {
 
     /// Cached poster without fetching (for synchronous views).
     public func cachedPosterData(for item: NodeWatchItem) -> Data? {
-        guard !item.poster_blob_id.isEmpty else { return nil }
-        return posterCache[item.poster_blob_id]
+        guard !item.poster_blob_id.isEmpty,
+              let familyId = activeFamilyId else { return nil }
+        return posterCache[FamilyStateManifest.blobCacheKey(
+            familyId: familyId, blobId: item.poster_blob_id)]
     }
 
     /// Mints a stream token and returns the playback URL.
@@ -3721,10 +3907,15 @@ public final class AppModel: ObservableObject {
             let members = try await client.getHouseholdDevices()
             guard isCurrentFamily(generation: generation, client: client) else { return }
             householdMembers = members
-            householdDeviceCache = [:]
-            for member in members {
-                householdDeviceCache[member.member] = member.devices
-                    .filter { $0.status == "active" }.map(\.device_pubkey)
+            if let familyId = activeFamilyId {
+                FamilyStateManifest.eraseBlobCacheEntries(
+                    cache: &householdDeviceCache, familyId: familyId)
+                for member in members {
+                    let key = FamilyStateManifest.blobCacheKey(
+                        familyId: familyId, blobId: member.member)
+                    householdDeviceCache[key] = member.devices
+                        .filter { $0.status == "active" }.map(\.device_pubkey)
+                }
             }
         } catch {
             guard isCurrentFamily(generation: generation, client: client) else { return }
@@ -3850,8 +4041,7 @@ public final class AppModel: ObservableObject {
             )
             let data = try file.encoded()
             guard familyGeneration == generation else { return }
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("tinyweb-backup.json")
+            let url = FamilyStateManifest.backupTempFileURL()
             try data.write(to: url, options: .atomic)
             pendingBackupFileData = data
             pendingBackupFileURL = url
@@ -4201,11 +4391,13 @@ public final class AppModel: ObservableObject {
     }
 
     private func devices(forMemberHex memberHex: String) async -> [String] {
-        if let cached = householdDeviceCache[memberHex], !cached.isEmpty { return cached }
+        guard let familyId = activeFamilyId else { return [] }
+        let key = FamilyStateManifest.blobCacheKey(familyId: familyId, blobId: memberHex)
+        if let cached = householdDeviceCache[key], !cached.isEmpty { return cached }
         if householdMembers.isEmpty {
             await loadHouseholdMembers()
         }
-        return householdDeviceCache[memberHex] ?? []
+        return householdDeviceCache[key] ?? []
     }
 
     private func sendSignal(
@@ -4281,7 +4473,7 @@ public final class AppModel: ObservableObject {
     /// to an hour; empty on any fetch failure (local-network ICE
     /// only; never blocks the call). Only the relay count is logged.
     private func relayIceServers() async -> [IceServerConfig] {
-        let relay = await turnCredentialsResolver.resolve { [weak self] in
+        let relay = await turnCaches.cacheFor(familyId: activeFamilyId).resolve { [weak self] in
             guard let client = self?.signedClient else {
                 throw TinyWebClientError.missingIdentity
             }
@@ -5244,15 +5436,22 @@ public final class AppModel: ObservableObject {
     }
 
     public func fetchWallPhotoImage(blobIdHex: String) async -> Data? {
-        guard let client = signedClient else { return nil }
+        guard let client = signedClient,
+              let familyId = activeFamilyId else { return nil }
         let id = blobIdHex.lowercased()
-        if let cached = wallPhotoImageCache[id] { return cached }
+        let key = FamilyStateManifest.blobCacheKey(familyId: familyId, blobId: id)
+        if let cached = wallPhotoImageCache[key] { return cached }
+        let generation = familyGeneration
         do {
             let data = try await client.fetchBlob(blobId: id)
-            wallPhotoImageCache[id] = data
+            // Landed after a switch: belongs to the old family.
+            // Drop it (and never touch the new family's failed set).
+            guard isCurrentFamily(generation: generation, client: client) else { return nil }
+            wallPhotoImageCache[key] = data
             wallPhotoFailedIds.remove(id)
             return data
         } catch {
+            guard isCurrentFamily(generation: generation, client: client) else { return nil }
             Self.callsLog.error("Wall photo fetch failed for blob \(String(id.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
             wallPhotoFailedIds.insert(id)
             return nil
@@ -5267,7 +5466,9 @@ public final class AppModel: ObservableObject {
 
     public func wallPhotoImage(for blobIdHex: String) -> UIImage? {
         let id = blobIdHex.lowercased()
-        guard let data = wallPhotoImageCache[id] else { return nil }
+        guard let familyId = activeFamilyId,
+              let data = wallPhotoImageCache[FamilyStateManifest.blobCacheKey(
+                familyId: familyId, blobId: id)] else { return nil }
         return UIImage(data: data)
     }
 
@@ -5534,11 +5735,23 @@ public final class AppModel: ObservableObject {
     // MARK: - Battleship local fleets and automatic answers
 
     /// The fleet and salt live only on this phone, under the
-    /// game id, until the end-of-game reveal.
+    /// owning family + game id (`FamilyStateManifest`), until the
+    /// end-of-game reveal. Pre-manifest global keys are adopted
+    /// one-way (copy + delete) on first read; a missing secret is
+    /// missing (nil), exactly as before.
     public func battleshipLocalFleet(gameIdHex: String) -> (salt: Data, fleet: [Battleship.Ship])? {
+        guard let familyId = activeFamilyId else { return nil }
         let defaults = UserDefaults.standard
-        guard let saltHex = defaults.string(forKey: "battleship.salt.\(gameIdHex)"),
-              let fleetHex = defaults.string(forKey: "battleship.fleet.\(gameIdHex)"),
+        guard let saltHex = FamilyStateManifest.namespacedOrAdoptLegacy(
+                defaults: defaults,
+                namespacedKey: FamilyStateManifest.battleshipSaltKey(
+                    familyId: familyId, gameIdHex: gameIdHex),
+                legacyKey: FamilyStateManifest.legacyBattleshipSaltKey(gameIdHex: gameIdHex)),
+              let fleetHex = FamilyStateManifest.namespacedOrAdoptLegacy(
+                defaults: defaults,
+                namespacedKey: FamilyStateManifest.battleshipFleetKey(
+                    familyId: familyId, gameIdHex: gameIdHex),
+                legacyKey: FamilyStateManifest.legacyBattleshipFleetKey(gameIdHex: gameIdHex)),
               let salt = try? TinyWebHex.decode(saltHex),
               let fleetData = try? TinyWebHex.decode(fleetHex),
               let fleet = Battleship.decodeFleet(fleetData) else {
@@ -5548,9 +5761,15 @@ public final class AppModel: ObservableObject {
     }
 
     public func saveBattleshipLocal(gameIdHex: String, salt: Data, fleet: [Battleship.Ship]) {
+        guard let familyId = activeFamilyId else {
+            Self.callsLog.error("Battleship secret not stored: no active family")
+            return
+        }
         let defaults = UserDefaults.standard
-        defaults.set(salt.twHex, forKey: "battleship.salt.\(gameIdHex)")
-        defaults.set(Battleship.fleetBytes(fleet).twHex, forKey: "battleship.fleet.\(gameIdHex)")
+        defaults.set(salt.twHex, forKey: FamilyStateManifest.battleshipSaltKey(
+            familyId: familyId, gameIdHex: gameIdHex))
+        defaults.set(Battleship.fleetBytes(fleet).twHex, forKey: FamilyStateManifest.battleshipFleetKey(
+            familyId: familyId, gameIdHex: gameIdHex))
     }
 
     /// Commit the drafted fleet: store it locally, then post
@@ -5624,10 +5843,17 @@ public final class AppModel: ObservableObject {
         await postGameRecord(game: game, kind: "move", payload: payload)
     }
 
-    /// The salt lives only on this phone, under the game id,
-    /// until it is revealed.
+    /// The salt lives only on this phone, under the owning family
+    /// + game id (`FamilyStateManifest`), until it is revealed.
+    /// Pre-manifest global keys are adopted one-way (copy + delete)
+    /// on first read; a missing salt is missing (nil).
     public func crazySalt(gameIdHex: String) -> Data? {
-        guard let hex = UserDefaults.standard.string(forKey: "eights.salt.\(gameIdHex)"),
+        guard let familyId = activeFamilyId,
+              let hex = FamilyStateManifest.namespacedOrAdoptLegacy(
+                defaults: .standard,
+                namespacedKey: FamilyStateManifest.crazySaltKey(
+                    familyId: familyId, gameIdHex: gameIdHex),
+                legacyKey: FamilyStateManifest.legacyCrazySaltKey(gameIdHex: gameIdHex)),
               let salt = try? TinyWebHex.decode(hex) else {
             return nil
         }
@@ -5641,8 +5867,15 @@ public final class AppModel: ObservableObject {
         guard let meHex = myPubkeyHex,
               let member = try? TinyWebHex.decode(meHex),
               let gid = try? TinyWebHex.decode(game.gameIdHex) else { return }
+        guard let familyId = activeFamilyId else {
+            // Committing without a stored salt would strand the
+            // game (the reveal could never be posted): abort here.
+            Self.callsLog.error("Crazy Eights salt not stored: no active family")
+            return
+        }
         let salt = Data((0..<32).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
-        UserDefaults.standard.set(salt.twHex, forKey: "eights.salt.\(game.gameIdHex)")
+        UserDefaults.standard.set(salt.twHex, forKey: FamilyStateManifest.crazySaltKey(
+            familyId: familyId, gameIdHex: game.gameIdHex))
         let hash = CrazyEights.saltCommitment(gameId: gid, member: member, salt: salt)
         await postCrazyAction(game: game, payload: CrazyEights.encodeCommit(hash))
     }
