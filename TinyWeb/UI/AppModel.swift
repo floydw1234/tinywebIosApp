@@ -3726,7 +3726,10 @@ public final class AppModel: ObservableObject {
             signedClient = hood
             isInNeighborhoodView = true
             activeNeighborhoodMembership = membership
-            housePath = []
+            // Never reset housePath here: this runs in the pushed
+            // view's appear-task, mid-push-transition, so a write
+            // would pop the caller. Path resets belong only at
+            // explicit user-action sites (switch/forget).
             await drainInFlightRefresh()
             await refreshAll()
         } catch {

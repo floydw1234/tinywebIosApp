@@ -229,6 +229,59 @@ final class HoodTileTests: XCTestCase {
         XCTAssertTrue(model.errorMessage?.contains("could not be moved") == true)
         XCTAssertTrue(model.families.contains(where: \.isClan))
     }
+
+    @MainActor
+    func testEnterAndLeavePreserveNavigationPath() async throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let hoodBase = "https://home.test/api/d/hood"
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                if path.hasSuffix("/family/roles") {
+                    return (Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8),
+                            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+                }
+                return (Data(#"{"users":[]}"#.utf8),
+                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [NeighborhoodMembership(hoodBaseURLString: hoodBase)])
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-hoodtile-path-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        // The tile push puts the neighborhood destination on the
+        // live path before the appear-task enters: entering must
+        // not mutate the path that presented it, and leaving must
+        // not touch the path either (the pop already happened).
+        model.housePath = [.neighborhood(hoodBase)]
+        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
+        XCTAssertTrue(model.isInNeighborhoodView)
+        XCTAssertEqual(model.housePath, [.neighborhood(hoodBase)])
+        await model.leaveNeighborhoodViewAndReloadHome()
+        XCTAssertFalse(model.isInNeighborhoodView)
+        XCTAssertEqual(model.housePath, [.neighborhood(hoodBase)])
+    }
 }
 
 /// Persistence that saves until armed, then fails every save:
