@@ -482,6 +482,39 @@ final class EnrollmentApprovalTests: XCTestCase {
             familyManager.client.configuration.tlsCertSha256, Self.edgeHash)
     }
 
+    /// Hosted trust: a fresh family (no meta yet, or a meta
+    /// with no pin) must inherit nothing from the template
+    /// family's pin — it learns its own trust from its own
+    /// route, which on a public-name route means no pin at all.
+    func testManagerForFamilyInheritsNothingFromTemplatePin() throws {
+        let templateClient = stubClient(tlsCertSha256: Self.nodeHash) { _ in
+            (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let template = EnrollmentManager(
+            store: InMemoryEnrollmentStore(), client: templateClient,
+            now: { self.fixedNow })
+
+        // No meta in the target store at all.
+        let freshManager = template.managerForFamily(
+            store: InMemoryEnrollmentStore(),
+            nodeURL: URL(string: "https://home.tinyweb.win/api")!)
+        XCTAssertNil(freshManager.client.configuration.tlsCertSha256)
+
+        // A meta with no pin: still nothing inherited.
+        let unpinnedStore = InMemoryEnrollmentStore()
+        try unpinnedStore.saveMeta(EnrollmentMeta(
+            displayName: "Bee", deviceLabel: "Kid iPhone",
+            memberPubkey: String(repeating: "a", count: 64),
+            devicePubkey: String(repeating: "b", count: 64),
+            phase: .keys, tlsCertSha256: nil))
+        let unpinnedManager = template.managerForFamily(
+            store: unpinnedStore,
+            nodeURL: URL(string: "https://home.tinyweb.win/api")!)
+        XCTAssertNil(unpinnedManager.client.configuration.tlsCertSha256)
+        XCTAssertNotEqual(
+            unpinnedManager.client.configuration.tlsCertSha256, Self.nodeHash)
+    }
+
     /// (b) `begin()`: a reply `tls_cert_sha256` differing from
     /// the established presented pin must not replace it.
     func testBeginReplyHashDoesNotOverwriteEstablishedPin() async throws {

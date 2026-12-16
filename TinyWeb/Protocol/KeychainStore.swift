@@ -34,7 +34,8 @@ public struct EnrollmentMeta: Codable, Equatable {
     public var inviteId: String?
     /// SHA-256 (hex) of the family box TLS leaf certificate,
     /// learned from `GET /node/info` or enrollment/pairing
-    /// replies. When set, all HTTPS to the box host is pinned.
+    /// replies. When set, it is a fallback anchor only: publicly
+    /// trusted routes to the box host are accepted without it.
     public var tlsCertSha256: String?
 
     public init(

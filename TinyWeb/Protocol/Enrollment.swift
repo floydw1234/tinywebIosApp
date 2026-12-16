@@ -425,11 +425,19 @@ public final class EnrollmentManager {
     /// which per-family managers (and their signed clients) are
     /// built when the phone switches families.
     public func clientForNode(_ baseURL: URL) -> TinyWebClient {
-        client.withConfiguration(TinyWebClientConfiguration(
+        // The stored pin (when the store loads) is this family's
+        // own trust state, including no pin at all; only a load
+        // failure keeps the client's current pin rather than
+        // silently downgrading to unpinned.
+        let pin: String?
+        do {
+            pin = TlsPinning.normalizeFingerprint(try storedTlsPin())
+        } catch {
+            pin = client.configuration.tlsCertSha256
+        }
+        return client.withConfiguration(TinyWebClientConfiguration(
             baseURL: baseURL, apiKey: client.configuration.apiKey,
-            // On a Keychain failure keep the client's current pin
-            // rather than silently downgrading to unpinned.
-            tlsCertSha256: (try? storedTlsPin()) ?? client.configuration.tlsCertSha256))
+            tlsCertSha256: pin))
     }
 
     /// A manager for one family: the given scoped store, this
@@ -443,14 +451,22 @@ public final class EnrollmentManager {
         )
         manager.presentedFingerprintProbeForTesting = presentedFingerprintProbeForTesting
         // `withBaseURL` copies the TEMPLATE client's pin, not
-        // this family's: apply the family's own stored pin when
-        // it exists and differs. No stored pin (or a load
-        // failure) keeps the template's pin, never a downgrade.
-        if let storedPin = try? store.loadMeta()?.tlsCertSha256,
-           TlsPinning.normalizeFingerprint(storedPin)
-            != TlsPinning.normalizeFingerprint(
-                manager.client.configuration.tlsCertSha256) {
-            _ = try? manager.refreshClientTlsPin()
+        // this family's. The target family's own stored trust is
+        // authoritative: when its store loads (with or without a
+        // meta/pin), the new manager carries exactly that family's
+        // pin — a fresh family with no pin inherits nothing from
+        // the template and learns its own trust from its own
+        // route (on a public-name route that means no pin at
+        // all). Only a load FAILURE keeps the template's pin, so
+        // a Keychain error never silently downgrades a client.
+        do {
+            let targetMeta = try store.loadMeta()
+            var config = manager.client.configuration
+            config.tlsCertSha256 = TlsPinning.normalizeFingerprint(
+                targetMeta?.tlsCertSha256)
+            manager.client = manager.client.withConfiguration(config)
+        } catch {
+            // Fail closed: keep the template client's pin.
         }
         return manager
     }
@@ -1016,9 +1032,13 @@ public final class EnrollmentManager {
         // fails, and the app loads nobody (the multi-family
         // switch bug: people lists came back empty).
         var config = configuration
-        if let pin = try storedTlsPin() {
-            config.tlsCertSha256 = pin
-        }
+        // This family's own stored pin is authoritative (a load
+        // failure still throws and fails closed): a caller-built
+        // configuration carrying another family's pin must never
+        // leak into this family's signed client, and a family
+        // with no stored pin gets no pin.
+        config.tlsCertSha256 = TlsPinning.normalizeFingerprint(
+            try storedTlsPin())
         return client.withConfiguration(config).withIdentity(try identity())
     }
 

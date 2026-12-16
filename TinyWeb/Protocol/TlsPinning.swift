@@ -2,15 +2,21 @@ import Foundation
 import Network
 import Security
 
-/// TLS certificate pinning for the family box: the box publishes
-/// SHA-256 (hex) of its leaf certificate; connections to the box's
-/// own host must match that fingerprint or fail in plain words —
-/// never silently fall back to the system trust store.
+/// TLS trust for the family box. A publicly trusted certificate
+/// for the exact hostname (for example the Cloudflare edge cert
+/// for a `tinyweb.win` name) is always accepted on its own: a
+/// stored pin never overrides or rejects it. The stored pin is
+/// only a fallback anchor for routes system trust cannot verify
+/// (a self-signed box cert on a direct route): then the presented
+/// leaf must match the pin or the connection fails in plain
+/// words.
 public enum TlsPinning {
     public static let mismatchPlainMessage =
-        "This phone does not trust the family box's security certificate. Check you scanned the right code, or ask a parent for a fresh one."
+        "The box at this address does not match this family's box. Try again in a moment, or check the box address with a family member."
     public static let unparsableCertificateMessage =
-        "Could not verify the family box's security certificate. Try again in a moment."
+        "Could not reach the box to check it. Try again in a moment."
+    public static let unreachablePlainMessage =
+        "Could not reach the box. Check it is plugged in and you are online."
 
     /// Normalizes a fingerprint from the node or enrollment JSON:
     /// lowercase hex without spaces or colons, 64 chars (32 bytes).
@@ -52,26 +58,61 @@ public enum TlsPinning {
         case rejectUnparseable
     }
 
-    /// Pure pinning decision used by the session delegate and tests.
+    /// True when system trust evaluation for the exact hostname
+    /// succeeds (a publicly trusted cert for that host). The SSL
+    /// policy is pinned to `host` so a cert for another name never
+    /// counts.
+    public static func systemTrustPasses(serverTrust: SecTrust, host: String) -> Bool {
+        let policy = SecPolicyCreateSSL(true, host as CFString)
+        SecTrustSetPolicies(serverTrust, policy)
+        var trustError: CFError?
+        return SecTrustEvaluateWithError(serverTrust, &trustError)
+    }
+
+    /// Pure trust decision used by the shared session delegate,
+    /// the NW transport and tests. System trust for the exact
+    /// hostname wins outright: a publicly trusted connection is
+    /// accepted even when a stored pin conflicts with it, and no
+    /// rejection is recorded for it. Only when system trust does
+    /// not succeed does the pin decide.
     public static func evaluatePin(
         requestHost: String,
         baseURL: URL,
         expectedFingerprint: String?,
-        serverTrust: SecTrust?
+        presentedFingerprint: String?,
+        systemTrustPassed: Bool
     ) -> PinDecision {
-        guard let expected = normalizeFingerprint(expectedFingerprint) else {
-            return .notApplicable
-        }
         guard isBoxHost(requestHost: requestHost, baseURL: baseURL) else {
             return .notApplicable
         }
-        guard let serverTrust else { return .rejectUnparseable }
-        guard let actual = leafCertificateFingerprintHex(serverTrust: serverTrust) else {
+        if systemTrustPassed { return .accept }
+        guard let expected = normalizeFingerprint(expectedFingerprint) else {
+            return .notApplicable
+        }
+        guard let actual = normalizeFingerprint(presentedFingerprint) else {
             return .rejectUnparseable
         }
         return fingerprintsMatch(expected: expected, actual: actual)
             ? .accept
             : .rejectMismatch(expected: expected, actual: actual)
+    }
+
+    /// Pure pinning decision used by the session delegate and tests.
+    public static func evaluatePin(
+        requestHost: String,
+        baseURL: URL,
+        expectedFingerprint: String?,
+        serverTrust: SecTrust?,
+        systemTrustPassed: Bool = false
+    ) -> PinDecision {
+        let presented = serverTrust.map {
+            leafCertificateFingerprintHex(serverTrust: $0)
+        } ?? nil
+        return evaluatePin(
+            requestHost: requestHost, baseURL: baseURL,
+            expectedFingerprint: expectedFingerprint,
+            presentedFingerprint: presented,
+            systemTrustPassed: systemTrustPassed)
     }
 
     // MARK: Presented-cert capture + setup pin decisions
@@ -266,11 +307,17 @@ final class TlsPinningSessionDelegate: NSObject, URLSessionDelegate, @unchecked 
             completionHandler(.performDefaultHandling, nil)
             return
         }
+        let host = challenge.protectionSpace.host
+        let trust = challenge.protectionSpace.serverTrust
+        let systemTrustPassed = trust.map {
+            TlsPinning.systemTrustPasses(serverTrust: $0, host: host)
+        } ?? false
         let decision = TlsPinning.evaluatePin(
-            requestHost: challenge.protectionSpace.host,
+            requestHost: host,
             baseURL: baseURL,
             expectedFingerprint: expectedFingerprint,
-            serverTrust: challenge.protectionSpace.serverTrust
+            serverTrust: trust,
+            systemTrustPassed: systemTrustPassed
         )
         switch decision {
         case .notApplicable:
@@ -344,8 +391,8 @@ public final class PresentedCertificateCapture: NSObject, URLSessionDelegate, @u
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        var trustError: CFError?
-        let systemTrustPassed = SecTrustEvaluateWithError(trust, &trustError)
+        let systemTrustPassed = TlsPinning.systemTrustPasses(
+            serverTrust: trust, host: challenge.protectionSpace.host)
         let decision = TlsPinning.evaluatePresentedCapture(
             requestHost: challenge.protectionSpace.host,
             baseURL: baseURL,
@@ -389,7 +436,10 @@ public final class PresentedCertificateProbe {
 }
 
 /// HTTP/1.1 over a Network-framework TLS connection whose trust
-/// decision is the pinned leaf fingerprint alone. URLSession's
+/// decision is the shared hosted-trust rule: a publicly trusted
+/// cert for the exact hostname is accepted outright (a stored
+/// pin never rejects it), and only when system trust fails does
+/// the pinned leaf fingerprint decide. URLSession's
 /// delegate-credential override no longer survives CFNetwork's own
 /// re-evaluation for a self-signed box leaf with no IP SAN (the
 /// connection dies with -9802 after a pin accept), so pinned box
@@ -410,12 +460,25 @@ public enum PinnedNWTransport {
                 let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
                 let actual = TlsPinning.leafCertificateFingerprintHex(
                     serverTrust: trust)
-                if let actual, TlsPinning.fingerprintsMatch(
-                    expected: pin, actual: actual) {
+                let systemTrustPassed = TlsPinning.systemTrustPasses(
+                    serverTrust: trust, host: host)
+                let decision = TlsPinning.evaluatePin(
+                    requestHost: host, baseURL: baseURL,
+                    expectedFingerprint: pin,
+                    presentedFingerprint: actual,
+                    systemTrustPassed: systemTrustPassed)
+                switch decision {
+                case .accept:
                     complete(true)
-                } else {
+                case .rejectMismatch(let expected, let failedActual):
+                    TlsPinRejectionLog.shared.record(
+                        expected: expected, actual: failedActual, baseURL: baseURL)
+                    complete(false)
+                case .rejectUnparseable:
                     TlsPinRejectionLog.shared.record(
                         expected: pin, actual: actual, baseURL: baseURL)
+                    complete(false)
+                case .notApplicable:
                     complete(false)
                 }
             }, DispatchQueue.global(qos: .userInitiated))
