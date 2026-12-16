@@ -23,14 +23,24 @@ struct AppShell: View {
 
     var body: some View {
         Group {
-            switch model.shellRoute {
-            case .startGate, .pendingGate:
-                EnrollmentGateView(model: model)
-            case .house:
-                ZStack {
-                    HouseView(model: model)
-                    CallOverlayView(model: model)
-                    GroupCallOverlayView(model: model)
+            // shim-familystore-fatal-visible: an unreadable persisted
+            // family store blocks the whole app — no gate, house, or
+            // overlay is reachable on an assumed-empty store.
+            if let storeFatalMessage = model.storeFatalMessage {
+                StoreFatalView(
+                    message: storeFatalMessage,
+                    onRetry: { Task { await model.retryStoreOpen() } },
+                    onErase: { model.resetEnrollment() })
+            } else {
+                switch model.shellRoute {
+                case .startGate, .pendingGate:
+                    EnrollmentGateView(model: model)
+                case .house:
+                    ZStack {
+                        HouseView(model: model)
+                        CallOverlayView(model: model)
+                        GroupCallOverlayView(model: model)
+                    }
                 }
             }
         }
@@ -42,5 +52,30 @@ struct AppShell: View {
         .onChange(of: scenePhase) { _, phase in
             model.setAppActive(phase == .active)
         }
+    }
+}
+
+/// Blocking store-open failure (shim-familystore-fatal-visible): the
+/// saved families could not be opened, so nothing else in the app is
+/// reachable. Retry re-opens the store; erasing is the existing
+/// explicit reset and is the only path that discards the unreadable
+/// record.
+struct StoreFatalView: View {
+    let message: String
+    var onRetry: () -> Void
+    var onErase: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Your saved families can't be opened")
+                .font(.headline)
+            Text(message)
+                .foregroundColor(.red)
+            Button("Try again", action: onRetry)
+                .buttonStyle(.borderedProminent)
+            Button("Erase saved families and start over", role: .destructive, action: onErase)
+                .buttonStyle(.bordered)
+        }
+        .padding()
     }
 }

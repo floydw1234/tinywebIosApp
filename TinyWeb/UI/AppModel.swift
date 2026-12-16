@@ -207,6 +207,15 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var familyConfig: FamilyConfig = .unrestricted
     @Published public private(set) var configWarning: String?
 
+    // Family-store fatal gate (shim-familystore-fatal-visible)
+    /// Non-nil when the persisted family store could not be opened:
+    /// `AppShell` blocks on this full-screen and nothing proceeds on
+    /// an assumed-empty store — no signed client, no poller, no push
+    /// registration, no location publish, no store write. Cleared
+    /// only by a successful `retryStoreOpen()` or the explicit erase
+    /// in `resetEnrollment()`.
+    @Published public private(set) var storeFatalMessage: String?
+
     // Box sync (Utility Room)
     @Published public private(set) var syncStatus: SyncStatus?
     @Published public private(set) var syncStatusError: String?
@@ -541,6 +550,8 @@ public final class AppModel: ObservableObject {
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Presence")
     private static let groupLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Groups")
+    private static let storeLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "FamilyStore")
 
     // Calls (1:1 voice/video on the call-signal rails)
     @Published public var callPhase: CallPhase = .idle
@@ -749,12 +760,25 @@ public final class AppModel: ObservableObject {
         } else {
             let created = FamilyStore.inMemory(
                 legacyStore: enrollmentManager.store)
-            _ = try? created.migrateIfNeeded(
-                defaultNodeURL: configuration.baseURL)
+            do {
+                _ = try created.migrateIfNeeded(
+                    defaultNodeURL: configuration.baseURL)
+            } catch let failure as FamilyStoreOpenException {
+                created.enterFailedOpen(failure)
+            } catch {
+                // A persist failure while migrating is not an open
+                // failure: `bootstrap()` re-attempts the migration
+                // (the store only marks it done after a successful
+                // persist) and surfaces the error there.
+            }
             resolvedStore = created
         }
         self.familyStore = resolvedStore
         self.initialFamilyId = resolvedStore.activeFamilyId
+        if let failure = resolvedStore.openFailure {
+            storeFatalMessage = failure.errorDescription
+                ?? FamilyStoreOpenException.blockingMessage
+        }
         // Views observe this model, so republish when either
         // Bluetooth role reports a change (sightings, radio
         // state, advertising, a signing failure).
@@ -882,10 +906,32 @@ public final class AppModel: ObservableObject {
                 baseURL: URL(string: TinyWebClientConfiguration.defaultBaseURLString)!
             )
         let legacyStore = KeychainEnrollmentStore()
-        let families = (try? FamilyStore()) ?? FamilyStore.inMemory(
-            legacyStore: legacyStore)
-        _ = try? families.migrateIfNeeded(
-            defaultNodeURL: configuration.baseURL)
+        // A failed open is fatal, never an in-memory substitute: the
+        // failed-open store refuses every write behind the blocking
+        // gate `AppShell` shows from `storeFatalMessage`.
+        let families: FamilyStore
+        do {
+            families = try FamilyStore()
+        } catch let failure as FamilyStoreOpenException {
+            families = FamilyStore.failedOpen(
+                persisting: KeychainFamilyPersisting(),
+                legacyStore: legacyStore, failure: failure)
+        } catch {
+            families = FamilyStore.failedOpen(
+                persisting: KeychainFamilyPersisting(),
+                legacyStore: legacyStore,
+                failure: FamilyStoreOpenException(cause: error))
+        }
+        do {
+            _ = try families.migrateIfNeeded(
+                defaultNodeURL: configuration.baseURL)
+        } catch let failure as FamilyStoreOpenException {
+            families.enterFailedOpen(failure)
+        } catch {
+            // A persist failure while migrating is not an open
+            // failure: `bootstrap()` re-attempts the migration and
+            // surfaces the error there.
+        }
         let unsigned = TinyWebClient(configuration: configuration)
         let template = EnrollmentManager(
             store: legacyStore, client: unsigned)
@@ -1210,6 +1256,12 @@ public final class AppModel: ObservableObject {
     public func dismissWarning() { warningMessage = nil }
 
     private func surface(_ error: Error) {
+        // Store-open failures block the app; they are never a
+        // per-action banner over an assumed-empty store.
+        if let failure = error as? FamilyStoreOpenException {
+            enterStoreFatal(failure)
+            return
+        }
         // Every path goes through FriendlyError: raw bodies, status
         // codes and Swift descriptions are logged, never shown.
         // The specific good copy below is already plain words.
@@ -1285,7 +1337,46 @@ public final class AppModel: ObservableObject {
 
     // MARK: Bootstrap + enrollment
 
+    /// Blocks the app on a store-open failure: stops every producer
+    /// this model owns (both polls, game poll, parent invite,
+    /// presence, location), drops the signed client, and sets the
+    /// gate `AppShell` renders full-screen. Technical detail stays
+    /// in the log; the screen shows only the blocking message.
+    private func enterStoreFatal(_ failure: FamilyStoreOpenException) {
+        Self.storeLog.error(
+            "family store could not be opened; blocking: \(failure.causeDescription, privacy: .public)")
+        cancelPolling()
+        stopCallPolling()
+        stopGamePolling()
+        stopParentInvite()
+        stopJoinerPresence()
+        stopNearbyPresenceScan()
+        locationPublisher.stop()
+        signedClient = nil
+        voiceNoteOffer = nil
+        errorMessage = nil
+        storeFatalMessage = FamilyStoreOpenException.blockingMessage
+    }
+
+    /// Re-open the persisted store after a fatal open failure (Retry
+    /// on the blocking screen). Success clears the gate and restores
+    /// the session exactly like launch; failure stays blocked.
+    public func retryStoreOpen() async {
+        do {
+            try familyStore.reopen()
+        } catch let failure as FamilyStoreOpenException {
+            enterStoreFatal(failure)
+            return
+        } catch {
+            enterStoreFatal(FamilyStoreOpenException(cause: error))
+            return
+        }
+        storeFatalMessage = nil
+        await bootstrap()
+    }
+
     public func bootstrap() async {
+        guard storeFatalMessage == nil else { return }
         _ = SodiumKit.initialize()
         #if DEBUG
         if let documentsDirectory = FileManager.default.urls(
@@ -1300,9 +1391,22 @@ public final class AppModel: ObservableObject {
             UIApplication.shared.applicationState == .active
         voIPPushManager.start()
         // An existing single enrollment becomes record #1
-        // before anything reads it (same keys, same meta).
-        _ = try? familyStore.migrateIfNeeded(
-            defaultNodeURL: configuration.baseURL)
+        // before anything reads it (same keys, same meta). An
+        // unreadable legacy record is a store-open fatal: block
+        // visibly instead of proceeding on an assumed identity.
+        do {
+            _ = try familyStore.migrateIfNeeded(
+                defaultNodeURL: configuration.baseURL)
+        } catch let failure as FamilyStoreOpenException {
+            enterStoreFatal(failure)
+            return
+        } catch {
+            // Persist failure while migrating is not unreadable:
+            // surface it and fall through on the legacy identity
+            // itself (migration retried next launch). The open
+            // failure above is the only fatal class here.
+            surface(error)
+        }
         if let active = familyStore.activeRecord {
             configuration = TinyWebClientConfiguration(
                 baseURL: active.nodeURL, apiKey: configuration.apiKey,
@@ -1328,6 +1432,9 @@ public final class AppModel: ObservableObject {
     }
 
     private func buildSignedClient() {
+        // While the persisted store is unreadable no wire identity
+        // may be built on an assumed store.
+        guard storeFatalMessage == nil else { return }
         do {
             signedClient = try currentEnrollmentManager().signedClient(configuration: configuration)
             applyLocationSharing()
@@ -1404,6 +1511,9 @@ public final class AppModel: ObservableObject {
         do {
             guard let loadedMeta = try enrollmentManager.meta() else { return }
             currentMeta = loadedMeta
+        } catch let failure as FamilyStoreOpenException {
+            enterStoreFatal(failure)
+            return
         } catch { return }
         let seeds: (member: Data?, device: Data?)
         do {
@@ -1422,7 +1532,9 @@ public final class AppModel: ObservableObject {
             record.meta = currentMeta
             if let memberSeed { record.memberSeed = memberSeed }
             if let deviceSeed { record.deviceSeed = deviceSeed }
-            try? familyStore.updateFamily(record)
+            do {
+                try familyStore.updateFamily(record)
+            } catch { surface(error) }
         } else {
             let record = FamilyRecord(
                 nodeURLString: configuration.baseURL.absoluteString,
@@ -1430,7 +1542,9 @@ public final class AppModel: ObservableObject {
                 memberSeed: memberSeed,
                 deviceSeed: deviceSeed
             )
-            try? familyStore.addFamily(record)
+            do {
+                try familyStore.addFamily(record)
+            } catch { surface(error) }
         }
     }
 
@@ -1859,6 +1973,8 @@ public final class AppModel: ObservableObject {
                 await self.handleEnrollmentCheck(result, fromPolling: true)
             } catch is CancellationError {
                 // Cancelled on reset/new begin: nothing to surface.
+            } catch let failure as FamilyStoreOpenException {
+                if !Task.isCancelled { self.enterStoreFatal(failure) }
             } catch {
                 if !Task.isCancelled { self.surface(error) }
             }
@@ -2017,6 +2133,10 @@ public final class AppModel: ObservableObject {
                 deduped.contains(where: { $0.approvalKey == key })
             }
             presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
+        } catch let failure as FamilyStoreOpenException {
+            Self.presenceLog.error(
+                "Presence pending lookup halted: family store could not be opened; blocking")
+            enterStoreFatal(failure)
         } catch {
             Self.presenceLog.error(
                 "Presence pending lookup failed, will retry: \(error.localizedDescription, privacy: .public)")
@@ -2248,6 +2368,12 @@ public final class AppModel: ObservableObject {
         parentInviteId = nil; parentInvitePayload = nil; parentInviteCreatedAt = nil
         knownPendingJoiners = []
         do {
+            if storeFatalMessage != nil {
+                // The blocking screen's explicit erase: discard the
+                // unreadable record at its owner, then fall through
+                // to the normal fresh-start cleanup below.
+                try familyStore.eraseAll()
+            }
             if let activeId = familyStore.activeFamilyId {
                 // Scoped reset removes the record (and mirrors
                 // the legacy accounts for record #1); removing
@@ -2271,6 +2397,7 @@ public final class AppModel: ObservableObject {
         familyGeneration += 1
         signedClient = nil
         meta = nil
+        storeFatalMessage = nil
         clearPerFamilyUIState()
         selectedFeatureId = FeatureRegistry.peopleId
         statusText = "Not enrolled yet."
@@ -4101,6 +4228,7 @@ public final class AppModel: ObservableObject {
     /// (approximate rounding happens before signing when the
     /// person chose approximate).
     public func publishCurrentLocation(latitude: Double, longitude: Double, accuracy: Double) async {
+        guard storeFatalMessage == nil else { return }
         guard locationPreferences.mode.isOn, !locationPublisher.isDenied else { return }
         guard let client = signedClient else { return }
         do {
@@ -4119,6 +4247,7 @@ public final class AppModel: ObservableObject {
     /// Best-effort tombstone: a failed publish is a warning,
     /// never a blocker for turning sharing off on this phone.
     public func publishLocationTombstone() async {
+        guard storeFatalMessage == nil else { return }
         guard let client = signedClient else { return }
         do {
             let identity = try currentEnrollmentManager().identity()
@@ -4625,6 +4754,9 @@ public final class AppModel: ObservableObject {
                 guard handledCallSignals.markIfNew(signal) else { continue }
                 await handleCallSignal(signal)
             }
+        } catch let failure as FamilyStoreOpenException {
+            Self.callsLog.error("Call signal poll halted: family store could not be opened; blocking")
+            enterStoreFatal(failure)
         } catch {
             // Signaling poll failures stay quiet in the banner;
             // the next pass retries in ~2s — but they are logged,
@@ -4662,6 +4794,10 @@ public final class AppModel: ObservableObject {
     /// a no-op before enrollment. Failures are logged, never
     /// shown — the next launch or token change retries.
     private func registerPendingPushToken() {
+        guard storeFatalMessage == nil else {
+            VoIPPushManager.log.error("Push registration refused: family store could not be opened")
+            return
+        }
         guard let hex = pendingPushTokenHex, let client = signedClient else { return }
         Task {
             do {
@@ -4700,6 +4836,14 @@ public final class AppModel: ObservableObject {
     /// tests; the PushKit delegate calls it through the manager.
     public func handleVoIPWake() async -> WakeDecision {
         Self.callsLog.info("Wake received in the app at \(Date().timeIntervalSince1970, privacy: .public)")
+        // Unreadable store: refuse before any identity read or wire
+        // fetch. CallKit still requires a report inside the wake
+        // window, so the refusal takes the placeholder form.
+        guard storeFatalMessage == nil else {
+            VoIPPushManager.log.error("Wake refused: family store could not be opened; reporting a placeholder call")
+            Self.callsLog.error("Wake refused on family-store fatal; reporting a placeholder call")
+            return .reportPlaceholder
+        }
         // Can this woken process read its own identity? The
         // Keychain class is after-first-unlock, so a normally
         // locked phone can; log the answer either way and never
