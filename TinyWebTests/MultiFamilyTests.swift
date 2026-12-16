@@ -282,6 +282,132 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(usersBackOnA, ["Ay Person"])
     }
 
+    // MARK: Manager rebind (BRIEF-manager-rebind)
+
+    /// The Dec 15 founding failure, at the model layer: founding
+    /// completes in-session (no relaunch) and the manager must
+    /// end up bound to the family founding just made active —
+    /// scoped to its record, signing with its keys — not left on
+    /// the pre-founding store.
+    @MainActor
+    func testFounderSetupCompletionRebindsManagerToNewFamily() async throws {
+        let families = FamilyStore.inMemory(
+            legacyStore: InMemoryEnrollmentStore())
+        let client = multiBoxClient()
+        let manager = EnrollmentManager(
+            store: InMemoryEnrollmentStore(), client: client,
+            now: { 1_700_000_000 })
+        let model = makeModel(familyStore: families, manager: manager, client: client)
+        await model.bootstrap()
+        XCTAssertTrue(model.families.isEmpty)
+
+        model.displayNameDraft = "Founder"
+        await model.submitFounderSetup()
+
+        let record = try XCTUnwrap(model.activeFamily)
+        XCTAssertEqual(model.activeFamilyId, record.id)
+        XCTAssertTrue(model.isEnrolled)
+        // The stored manager is now scoped to the new record…
+        XCTAssertEqual(
+            (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
+            record.id)
+        // …and the identity it signs with is the NEW family's
+        // member key, with no relaunch.
+        let identity = try model.currentEnrollmentManager().identity()
+        XCTAssertEqual(identity.member.publicKey.twHex, record.meta.memberPubkey)
+        XCTAssertEqual(identity.device.publicKey.twHex, record.meta.devicePubkey)
+        let storedIdentity = try model.enrollmentManager.identity()
+        XCTAssertEqual(storedIdentity.member.publicKey, identity.member.publicKey)
+        XCTAssertEqual(
+            model.signedClient?.identity?.memberPubkeyHex, record.meta.memberPubkey)
+    }
+
+    /// Switching (and an active-family change the model was not
+    /// told about, the founding-completion class) must never
+    /// leave identity access on the previous family: the guarded
+    /// accessor rebinds the stored manager and the group
+    /// sessions follow it to the new family's state file.
+    /// Forgetting the last family then fails closed.
+    @MainActor
+    func testGuardRebindsAfterSwitchAndForgetWithoutRelaunch() async throws {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let memberA = try SodiumKit.generateSignKeyPair()
+        let deviceA = try SodiumKit.generateSignKeyPair()
+        let memberB = try SodiumKit.generateSignKeyPair()
+        let deviceB = try SodiumKit.generateSignKeyPair()
+        let metaA = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "iPhone",
+            memberPubkey: memberA.publicKey.twHex,
+            devicePubkey: deviceA.publicKey.twHex, phase: .enrolled)
+        let metaB = EnrollmentMeta(
+            displayName: "Bee Name", deviceLabel: "iPhone",
+            memberPubkey: memberB.publicKey.twHex,
+            devicePubkey: deviceB.publicKey.twHex, phase: .enrolled)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: metaA,
+            memberSeed: memberA.seed, deviceSeed: deviceA.seed)
+        let recordB = FamilyRecord(
+            nodeURLString: "https://node-b.test/api", meta: metaB,
+            memberSeed: memberB.seed, deviceSeed: deviceB.seed)
+        _ = try families.addFamily(recordA)
+        _ = try families.addFamily(recordB, makeActive: false)
+
+        let client = multiBoxClient()
+        let managerA = EnrollmentManager(
+            store: families.store(for: recordA.id), client: client,
+            now: { 1_700_000_000 })
+        let stateURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tw-rebind-\(UUID().uuidString).json")
+        let sessions = GroupSessionManager(
+            identityProvider: { try managerA.identity() },
+            stateFileURL: stateURL)
+        let model = AppModel(
+            enrollmentManager: managerA, groupSessions: sessions,
+            configuration: client.configuration, familyStore: families)
+        await model.bootstrap()
+        var identity = try model.enrollmentManager.identity()
+        XCTAssertEqual(identity.member.publicKey, memberA.publicKey)
+
+        // Eager rebind on switch: manager, identity and group
+        // sessions all move to family B in the same session.
+        await model.switchFamily(id: recordB.id)
+        XCTAssertEqual(
+            (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
+            recordB.id)
+        identity = try model.enrollmentManager.identity()
+        XCTAssertEqual(identity.member.publicKey, memberB.publicKey)
+        XCTAssertEqual(identity.device.publicKey, deviceB.publicKey)
+        XCTAssertFalse(model.groupSessions === sessions)
+        let expectedBFile = stateURL.deletingLastPathComponent()
+            .appendingPathComponent(
+                "\(stateURL.deletingPathExtension().lastPathComponent)-\(recordB.id).json")
+        XCTAssertEqual(model.groupSessions.stateFileURL, expectedBFile)
+
+        // The stale-manager class itself: the active family
+        // changes underneath the model (founding completion did
+        // this), and the next identity access through the guard
+        // must be the newly active family's key, never A's
+        // predecessor's. The rebind sticks on the model.
+        try families.setActive(id: recordA.id)
+        identity = try model.currentEnrollmentManager().identity()
+        XCTAssertEqual(identity.member.publicKey, memberA.publicKey)
+        XCTAssertNotEqual(identity.member.publicKey, memberB.publicKey)
+        XCTAssertEqual(
+            (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
+            recordA.id)
+        XCTAssertEqual(model.groupSessions.stateFileURL, stateURL)
+
+        // Forget completion: the non-active family goes without
+        // touching A's identity; forgetting the last family
+        // leaves no stale keys to sign with.
+        await model.forgetFamily(id: recordB.id)
+        identity = try model.currentEnrollmentManager().identity()
+        XCTAssertEqual(identity.member.publicKey, memberA.publicKey)
+        await model.forgetFamily(id: recordA.id)
+        XCTAssertNil(model.signedClient)
+        XCTAssertThrowsError(try model.currentEnrollmentManager().identity())
+    }
+
     // MARK: Cold relaunch + switch pin preservation (spec 4)
 
     @MainActor
