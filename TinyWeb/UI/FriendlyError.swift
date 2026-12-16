@@ -71,6 +71,8 @@ public enum FriendlyError {
                 return "missingIdentity"
             case .invalidBaseURL(let value):
                 return "invalidBaseURL \(trimmed(value))"
+            case .missingBaseURL:
+                return "missingBaseURL"
             }
         }
         return "\(type(of: error)) \(trimmed(error.localizedDescription))"
@@ -158,6 +160,8 @@ public enum FriendlyError {
             return notPartOfFamily
         case .invalidBaseURL:
             return cantReachBox
+        case .missingBaseURL:
+            return TinyWebClientConfiguration.missingBaseURLMessage
         }
     }
 

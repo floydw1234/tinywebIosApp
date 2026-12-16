@@ -103,7 +103,8 @@ public final class AppModel: ObservableObject {
     /// Every family on this phone, plus which one is active.
     public let familyStore: FamilyStore
     /// Where this phone talks. Starts from the build settings and
-    /// follows any code the person scans.
+    /// follows any code the person scans; `baseURL == nil` while
+    /// neither names a box (unconfigured — wire/push refuse).
     public private(set) var configuration: TinyWebClientConfiguration
     /// Signed client, built once enrollment is approved/loaded.
     @Published public private(set) var signedClient: TinyWebClient?
@@ -413,7 +414,7 @@ public final class AppModel: ObservableObject {
                 return "garbled reply"
             case .transport, .transportURLError:
                 return "connection problem"
-            case .node, .http, .missingIdentity, .invalidBaseURL:
+            case .node, .http, .missingIdentity, .invalidBaseURL, .missingBaseURL:
                 return nil
             }
         }
@@ -766,16 +767,20 @@ public final class AppModel: ObservableObject {
         } else {
             let created = FamilyStore.inMemory(
                 legacyStore: enrollmentManager.store)
-            do {
-                _ = try created.migrateIfNeeded(
-                    defaultNodeURL: configuration.baseURL)
-            } catch let failure as FamilyStoreOpenException {
-                created.enterFailedOpen(failure)
-            } catch {
-                // A persist failure while migrating is not an open
-                // failure: `bootstrap()` re-attempts the migration
-                // (the store only marks it done after a successful
-                // persist) and surfaces the error there.
+            // Migration names the legacy box from the build seed —
+            // only when a build URL exists; never an invented host.
+            if let baseURL = configuration.baseURL {
+                do {
+                    _ = try created.migrateIfNeeded(
+                        defaultNodeURL: baseURL)
+                } catch let failure as FamilyStoreOpenException {
+                    created.enterFailedOpen(failure)
+                } catch {
+                    // A persist failure while migrating is not an open
+                    // failure: `bootstrap()` re-attempts the migration
+                    // (the store only marks it done after a successful
+                    // persist) and surfaces the error there.
+                }
             }
             resolvedStore = created
         }
@@ -854,29 +859,40 @@ public final class AppModel: ObservableObject {
     /// Storage scope for the current invite: the active family
     /// when there is one, otherwise this phone's family box, so
     /// one family's invite never appears in another family.
-    private var parentInviteFamilyKey: String {
-        familyStore.activeFamilyId ?? configuration.baseURL.absoluteString
+    /// `nil` when neither exists: there is no box to scope an
+    /// invite to, so nothing is persisted, loaded, or cleared —
+    /// never an invented placeholder scope.
+    private var parentInviteFamilyKey: String? {
+        familyStore.activeFamilyId
+            ?? configuration.baseURL?.absoluteString
     }
 
-    private func parentInviteKey(_ suffix: String) -> String {
-        "parentInvite.v1.\(parentInviteFamilyKey).\(suffix)"
+    private func parentInviteKey(_ suffix: String) -> String? {
+        guard let parentInviteFamilyKey else { return nil }
+        return "parentInvite.v1.\(parentInviteFamilyKey).\(suffix)"
     }
 
     private func persistParentInvite(id: String, createdAt: Date) {
-        parentInviteDefaults.set(id, forKey: parentInviteKey("id"))
+        guard let idKey = parentInviteKey("id"),
+              let createdAtKey = parentInviteKey("createdAt") else { return }
+        parentInviteDefaults.set(id, forKey: idKey)
         parentInviteDefaults.set(
-            createdAt.timeIntervalSince1970, forKey: parentInviteKey("createdAt"))
+            createdAt.timeIntervalSince1970, forKey: createdAtKey)
     }
 
     private func clearPersistedParentInvite() {
-        parentInviteDefaults.removeObject(forKey: parentInviteKey("id"))
-        parentInviteDefaults.removeObject(forKey: parentInviteKey("createdAt"))
+        guard let idKey = parentInviteKey("id"),
+              let createdAtKey = parentInviteKey("createdAt") else { return }
+        parentInviteDefaults.removeObject(forKey: idKey)
+        parentInviteDefaults.removeObject(forKey: createdAtKey)
     }
 
     private func loadPersistedParentInvite() -> (id: String, createdAt: Date)? {
-        guard let id = parentInviteDefaults.string(forKey: parentInviteKey("id")),
+        guard let idKey = parentInviteKey("id"),
+              let createdAtKey = parentInviteKey("createdAt"),
+              let id = parentInviteDefaults.string(forKey: idKey),
               EntryCode.isWellFormedInviteId(id) else { return nil }
-        let stamp = parentInviteDefaults.double(forKey: parentInviteKey("createdAt"))
+        let stamp = parentInviteDefaults.double(forKey: createdAtKey)
         guard stamp > 0 else { return nil }
         return (id, Date(timeIntervalSince1970: stamp))
     }
@@ -896,10 +912,13 @@ public final class AppModel: ObservableObject {
             clearPersistedParentInvite()
             return
         }
+        // No box named: no payload to show (a QR against an
+        // unnamed box must never be minted).
+        guard let nodeBase = configuration.baseURL?.absoluteString else { return }
         parentInviteId = persisted.id
         parentInviteCreatedAt = persisted.createdAt
         parentInvitePayload = EntryCode.inviteString(
-            nodeBase: configuration.baseURL.absoluteString, inviteId: persisted.id)
+            nodeBase: nodeBase, inviteId: persisted.id)
     }
 
     /// App entry: Keychain family store + Info.plist config.
@@ -907,9 +926,15 @@ public final class AppModel: ObservableObject {
     /// migrates to record #1 before anything is built, and the
     /// first manager is constructed for the active family.
     public convenience init() {
+        // Unconfigured build (blank TW_NODE_BASE): carry the
+        // explicit nil base — never an invented dev host. The
+        // first scanned code names the family's own box and
+        // configures the phone from there.
         let configuration = (try? TinyWebClientConfiguration.fromInfoPlist())
             ?? TinyWebClientConfiguration(
-                baseURL: URL(string: TinyWebClientConfiguration.defaultBaseURLString)!
+                baseURL: nil,
+                apiKey: TinyWebClientConfiguration.apiKeyValue(
+                    Bundle.main.infoDictionary ?? [:])
             )
         let legacyStore = KeychainEnrollmentStore()
         // A failed open is fatal, never an in-memory substitute: the
@@ -928,15 +953,19 @@ public final class AppModel: ObservableObject {
                 legacyStore: legacyStore,
                 failure: FamilyStoreOpenException(cause: error))
         }
-        do {
-            _ = try families.migrateIfNeeded(
-                defaultNodeURL: configuration.baseURL)
-        } catch let failure as FamilyStoreOpenException {
-            families.enterFailedOpen(failure)
-        } catch {
-            // A persist failure while migrating is not an open
-            // failure: `bootstrap()` re-attempts the migration and
-            // surfaces the error there.
+        // Migration names the legacy box from the build seed —
+        // only when a build URL exists; never an invented host.
+        if let buildBaseURL = configuration.baseURL {
+            do {
+                _ = try families.migrateIfNeeded(
+                    defaultNodeURL: buildBaseURL)
+            } catch let failure as FamilyStoreOpenException {
+                families.enterFailedOpen(failure)
+            } catch {
+                // A persist failure while migrating is not an open
+                // failure: `bootstrap()` re-attempts the migration and
+                // surfaces the error there.
+            }
         }
         let unsigned = TinyWebClient(configuration: configuration)
         let template = EnrollmentManager(
@@ -1426,18 +1455,22 @@ public final class AppModel: ObservableObject {
         // before anything reads it (same keys, same meta). An
         // unreadable legacy record is a store-open fatal: block
         // visibly instead of proceeding on an assumed identity.
-        do {
-            _ = try familyStore.migrateIfNeeded(
-                defaultNodeURL: configuration.baseURL)
-        } catch let failure as FamilyStoreOpenException {
-            enterStoreFatal(failure)
-            return
-        } catch {
-            // Persist failure while migrating is not unreadable:
-            // surface it and fall through on the legacy identity
-            // itself (migration retried next launch). The open
-            // failure above is the only fatal class here.
-            surface(error)
+        // Migration runs only when a build URL names its box;
+        // never against an invented host.
+        if let baseURL = configuration.baseURL {
+            do {
+                _ = try familyStore.migrateIfNeeded(
+                    defaultNodeURL: baseURL)
+            } catch let failure as FamilyStoreOpenException {
+                enterStoreFatal(failure)
+                return
+            } catch {
+                // Persist failure while migrating is not unreadable:
+                // surface it and fall through on the legacy identity
+                // itself (migration retried next launch). The open
+                // failure above is the only fatal class here.
+                surface(error)
+            }
         }
         let migrationError: Error?
         do {
@@ -1478,6 +1511,14 @@ public final class AppModel: ObservableObject {
         // While the persisted store is unreadable no wire identity
         // may be built on an assumed store.
         guard storeFatalMessage == nil else { return }
+        // Unconfigured (no family box URL named): refuse visibly.
+        // No signed wire/push identity is built against an
+        // unnamed box, and the person sees why (CB-7).
+        guard configuration.baseURL != nil else {
+            signedClient = nil
+            errorMessage = TinyWebClientConfiguration.missingBaseURLMessage
+            return
+        }
         do {
             signedClient = try currentEnrollmentManager().signedClient(configuration: configuration)
             applyLocationSharing()
@@ -1578,9 +1619,12 @@ public final class AppModel: ObservableObject {
             do {
                 try familyStore.updateFamily(record)
             } catch { surface(error) }
-        } else {
+        } else if let nodeURLString = configuration.baseURL?.absoluteString {
+            // No box named: a registry record cannot be created
+            // without its box (enrollment via a scanned code
+            // creates the record instead, with that code's URL).
             let record = FamilyRecord(
-                nodeURLString: configuration.baseURL.absoluteString,
+                nodeURLString: nodeURLString,
                 meta: currentMeta,
                 memberSeed: memberSeed,
                 deviceSeed: deviceSeed
@@ -2033,6 +2077,12 @@ public final class AppModel: ObservableObject {
 
     /// Cancellable polling via EnrollmentManager.pollUntilApproved.
     public func startPolling() {
+        // Unconfigured: polling an unnamed box is refused
+        // visibly, never spun against an invented host.
+        guard configuration.baseURL != nil else {
+            errorMessage = TinyWebClientConfiguration.missingBaseURLMessage
+            return
+        }
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             guard let self else { return }
@@ -2129,6 +2179,16 @@ public final class AppModel: ObservableObject {
     /// the remembered joiners keyed to the old invite dropped.
     /// Approving a joiner never consumes the invite.
     public func startParentInvite() {
+        // Unconfigured (no family box named): refuse visibly at
+        // this owner before anything is minted, persisted, or
+        // watched — no invite id, no pending-join loop against
+        // an unnamed box (CB-7).
+        guard configuration.baseURL != nil else {
+            parentInviteTask?.cancel()
+            parentInviteTask = nil
+            errorMessage = TinyWebClientConfiguration.missingBaseURLMessage
+            return
+        }
         Self.presenceLog.info("Presence parent invite flow starting")
         parentInviteTask?.cancel()
         restorePersistedParentInvite()
@@ -2149,9 +2209,10 @@ public final class AppModel: ObservableObject {
             joinApprovalErrors = [:]
             pendingJoiner = nil
         }
-        if let inviteId = parentInviteId {
+        if let inviteId = parentInviteId,
+           let nodeBase = configuration.baseURL?.absoluteString {
             parentInvitePayload = EntryCode.inviteString(
-                nodeBase: configuration.baseURL.absoluteString, inviteId: inviteId)
+                nodeBase: nodeBase, inviteId: inviteId)
         }
         // Rebuild the scanner's watched set from the kept invite
         // and the joiners already remembered for it.
@@ -2973,9 +3034,10 @@ public final class AppModel: ObservableObject {
             let status = try await client.getRemoteInviteStatus()
             remoteInviteStatus = status.hasInvite ? status : nil
             if let status = remoteInviteStatus, let sealed = status.sealed_payload,
-               let inviteId = status.invite_id {
+               let inviteId = status.invite_id,
+               let nodeBase = configuration.baseURL?.absoluteString {
                 remoteInviteLink = RemoteInviteLinkCodec.buildLink(
-                    nodeBase: configuration.baseURL.absoluteString,
+                    nodeBase: nodeBase,
                     inviteId: inviteId, sealedPayload: sealed)
             }
         } catch let error as TinyWebClientError where error.status == 404 {
@@ -3048,9 +3110,11 @@ public final class AppModel: ObservableObject {
                 sealed_payload: sealed)
             try await client.issueRemoteInvite(body)
             remoteInviteWords = words
-            remoteInviteLink = RemoteInviteLinkCodec.buildLink(
-                nodeBase: configuration.baseURL.absoluteString,
-                inviteId: inviteIdHex, sealedPayload: sealed)
+            if let nodeBase = configuration.baseURL?.absoluteString {
+                remoteInviteLink = RemoteInviteLinkCodec.buildLink(
+                    nodeBase: nodeBase,
+                    inviteId: inviteIdHex, sealedPayload: sealed)
+            }
             remoteInviteStatus = RemoteInviteStatus(
                 invite_id: inviteIdHex, role: role.rawValue,
                 membership_kind: kind.rawValue, sponsor: sponsor, issuer: me,
@@ -3602,8 +3666,12 @@ public final class AppModel: ObservableObject {
             let hoodDataset = invite.neighborhood_dataset
                 .flatMap { $0.isEmpty ? nil : $0 }
                 ?? NeighborhoodFoundingURLs.defaultDatasetName
+            guard let nodeBase = activeFamily?.nodeURLString ?? client.baseURLString else {
+                foundingError = TinyWebClientConfiguration.missingBaseURLMessage
+                return
+            }
             let hoodBase = NeighborhoodFoundingURLs.hoodBase(
-                from: activeFamily?.nodeURLString ?? client.baseURLString,
+                from: nodeBase,
                 dataset: hoodDataset)
             if let home = homeFamilyOnSameBox(as: activeFamily) ?? activeFamily {
                 try upsertNeighborhoodMembership(
@@ -4435,7 +4503,7 @@ public final class AppModel: ObservableObject {
         guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
         let result = try await client.requestStreamToken(blobId: item.media_blob_id)
         guard let url = client.playbackURL(mediaBlobId: item.media_blob_id, streamToken: result.stream_token) else {
-            throw TinyWebClientError.invalidBaseURL(client.baseURLString)
+            throw TinyWebClientError.invalidBaseURL(client.baseURLString ?? "")
         }
         return url
     }
@@ -4979,7 +5047,10 @@ public final class AppModel: ObservableObject {
             buildSignedClient()
         }
         guard let client = signedClient else {
-            VoIPPushManager.log.info("Wake arrived before enrollment; fetched 0 signals, 0 invites; reporting a placeholder call")
+            let why = configuration.baseURL == nil
+                ? "with no family box URL configured"
+                : "before enrollment"
+            VoIPPushManager.log.info("Wake arrived \(why, privacy: .public); fetched 0 signals, 0 invites; reporting a placeholder call")
             Self.callsLog.info("Wake found no signed connection; reporting a placeholder call")
             return .reportPlaceholder
         }
@@ -5384,7 +5455,12 @@ public final class AppModel: ObservableObject {
             backupRecoveryError = Self.backupPlainMessage(for: error)
             return
         }
-        let nodeURL = configuration.baseURL
+        // Recovery blesses against the configured box only: with
+        // no box named, refuse visibly (nothing is kept locally).
+        guard let nodeURL = configuration.baseURL else {
+            backupRecoveryError = TinyWebClientConfiguration.missingBaseURLMessage
+            return
+        }
         let label = Self.currentDeviceLabel()
         let tempStore = InMemoryEnrollmentStore()
         let tempManager = enrollmentManager.managerForFamily(

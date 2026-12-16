@@ -94,9 +94,13 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         }
     }
 
-    public var nodeURL: URL {
-        URL(string: nodeURLString)
-            ?? URL(string: TinyWebClientConfiguration.defaultBaseURLString)!
+    /// This family's box URL, or `nil` when the stored string is
+    /// blank/malformed — the unconfigured state. Never invents a
+    /// host (CB-7): callers refuse wire/push visibly until a scan
+    /// names this family's own box. Validation is the shared
+    /// `EntryCode.validatedNodeURL` rule.
+    public var nodeURL: URL? {
+        EntryCode.validatedNodeURL(nodeURLString)
     }
 
     /// List label: this family's box + your display name in it.

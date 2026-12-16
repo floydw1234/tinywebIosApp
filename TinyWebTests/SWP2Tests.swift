@@ -567,19 +567,39 @@ final class SWP2Tests: XCTestCase {
             "TWNodeBase": "https://example.test/api",
             "TWApiKey": "unit-test-key",
         ])
-        XCTAssertEqual(config.baseURL.absoluteString, "https://example.test/api")
+        XCTAssertEqual(config.baseURL?.absoluteString, "https://example.test/api")
         XCTAssertEqual(config.apiKey, "unit-test-key")
 
-        let fallback = try TinyWebClientConfiguration.fromInfoPlist(infoDictionary: [:])
-        XCTAssertEqual(fallback.baseURL.absoluteString, TinyWebClientConfiguration.defaultBaseURLString)
-        XCTAssertEqual(fallback.apiKey, "")
+        // CB-7 (shim-no-dev-url-default): a blank build base
+        // refuses with missingBaseURL instead of defaulting to
+        // any host — absent, empty, whitespace, and a blank
+        // override over a valid plist alike.
+        let blanks: [[String: Any]] = [
+            [:],
+            ["TWNodeBase": ""],
+            ["TWNodeBase": "   "],
+        ]
+        for info in blanks {
+            XCTAssertThrowsError(
+                try TinyWebClientConfiguration.fromInfoPlist(infoDictionary: info)
+            ) { error in
+                XCTAssertEqual(error as? TinyWebClientError, .missingBaseURL)
+            }
+        }
+        XCTAssertThrowsError(
+            try TinyWebClientConfiguration.fromInfoPlist(
+                baseURLOverride: " ",
+                infoDictionary: ["TWNodeBase": "https://example.test/api"])
+        ) { error in
+            XCTAssertEqual(error as? TinyWebClientError, .missingBaseURL)
+        }
 
         let overridden = try TinyWebClientConfiguration.fromInfoPlist(
             baseURLOverride: "http://localhost:8000",
             apiKeyOverride: "override-key",
             infoDictionary: ["TWNodeBase": "https://example.test/api", "TWApiKey": "plist-key"]
         )
-        XCTAssertEqual(overridden.baseURL.absoluteString, "http://localhost:8000")
+        XCTAssertEqual(overridden.baseURL?.absoluteString, "http://localhost:8000")
         XCTAssertEqual(overridden.apiKey, "override-key")
     }
 
