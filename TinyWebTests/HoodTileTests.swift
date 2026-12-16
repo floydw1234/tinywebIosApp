@@ -250,4 +250,9 @@ private final class HoodTileFailingPersisting: FamilyPersisting {
         if failureArmed { throw StubError.saveFailed }
         saved = state
     }
+
+    func eraseState() throws {
+        lock.lock(); defer { lock.unlock() }
+        saved = nil
+    }
 }
