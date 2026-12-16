@@ -480,9 +480,9 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertNil(families.record(id: record.id))
         XCTAssertTrue(families.families.isEmpty)
         XCTAssertNil(families.activeFamilyId)
-        XCTAssertNil(families.store(for: record.id).loadMeta()?.tlsCertSha256)
-        XCTAssertNil(families.store(for: record.id).loadMemberSeed())
-        XCTAssertNil(families.store(for: record.id).loadDeviceSeed())
+        XCTAssertNil(try families.store(for: record.id).loadMeta()?.tlsCertSha256)
+        XCTAssertNil(try families.store(for: record.id).loadMemberSeed())
+        XCTAssertNil(try families.store(for: record.id).loadDeviceSeed())
     }
 
     @MainActor
