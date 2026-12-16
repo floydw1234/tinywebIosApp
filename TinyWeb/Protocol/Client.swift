@@ -321,8 +321,10 @@ public enum TransportRetry {
 public struct TinyWebClientConfiguration: Equatable {
     public var baseURL: URL
     public var apiKey: String
-    /// When set, HTTPS to `baseURL`'s host is pinned to this
-    /// leaf-certificate SHA-256 (hex). Omit until the box
+    /// Fallback anchor for HTTPS to `baseURL`'s host: this
+    /// leaf-certificate SHA-256 (hex) decides only when system
+    /// trust cannot verify the route; a publicly trusted cert
+    /// for the host is accepted regardless. Omit until the box
     /// identity is learned.
     public var tlsCertSha256: String?
 

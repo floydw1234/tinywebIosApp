@@ -1488,6 +1488,43 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// Forgets one family on this phone, per family (Settings):
+    /// its record — keys and TLS pin included — goes through
+    /// `FamilyStore.removeFamily`, and the node-side enrollment
+    /// is untouched. Forgetting a family that is not on screen
+    /// leaves the active family alone; forgetting the active one
+    /// hands over to the first remaining family (or, with none
+    /// left, returns to the gate).
+    public func forgetFamily(id: String) async {
+        guard familyStore.record(id: id) != nil else { return }
+        let wasActive = familyStore.activeFamilyId == id
+        do {
+            try familyStore.removeFamily(id: id)
+        } catch { surface(error); return }
+        try? FileManager.default.removeItem(at: groupStateFile(for: id))
+        objectWillChange.send()
+        guard wasActive else { return }
+        if let next = familyStore.activeRecord {
+            activateFamily(next)
+            switch next.meta.phase {
+            case .enrolled:
+                await refreshAll()
+            case .pending:
+                startPolling()
+            case .keys:
+                break
+            }
+        } else {
+            cancelPolling()
+            familyGeneration += 1
+            signedClient = nil
+            meta = nil
+            clearPerFamilyUIState()
+            selectedFeatureId = FeatureRegistry.peopleId
+            statusText = "Not enrolled yet."
+        }
+    }
+
     /// Switches the phone to another family it already holds:
     /// tear down, rebuild for the chosen record, clear
     /// per-family UI state, reload. A pending family resumes

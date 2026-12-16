@@ -73,6 +73,87 @@ final class TlsPinningTests: XCTestCase {
         )
     }
 
+    // MARK: Hosted trust (public-name route wins over a stored pin)
+
+    func testPubliclyTrustedCertWithConflictingStoredPinIsAccepted() {
+        let storedPin = String(repeating: "aa", count: 32)
+        let edgeLeaf = String(repeating: "bb", count: 32)
+        let base = URL(string: "https://home.tinyweb.win/api")!
+        // Publicly trusted route (e.g. Cloudflare edge cert for
+        // this hostname): accepted even though the leaf does not
+        // match the stored self-signed pin.
+        XCTAssertEqual(
+            TlsPinning.evaluatePin(
+                requestHost: "home.tinyweb.win", baseURL: base,
+                expectedFingerprint: storedPin,
+                presentedFingerprint: edgeLeaf,
+                systemTrustPassed: true),
+            .accept)
+        // The SecTrust form agrees when system trust passed.
+        XCTAssertEqual(
+            TlsPinning.evaluatePin(
+                requestHost: "home.tinyweb.win", baseURL: base,
+                expectedFingerprint: storedPin, serverTrust: nil,
+                systemTrustPassed: true),
+            .accept)
+        // A publicly trusted route for another host stays out of scope.
+        XCTAssertEqual(
+            TlsPinning.evaluatePin(
+                requestHost: "other.test", baseURL: base,
+                expectedFingerprint: storedPin,
+                presentedFingerprint: edgeLeaf,
+                systemTrustPassed: true),
+            .notApplicable)
+    }
+
+    func testSelfSignedCertPinFallbackAcceptsMatchingAndRejectsWrongPin() {
+        let storedPin = String(repeating: "aa", count: 32)
+        let wrongLeaf = String(repeating: "bb", count: 32)
+        let base = URL(string: "https://box.example.test/api")!
+        // Direct route: system trust fails for the self-signed
+        // box cert, so the pin alone decides.
+        XCTAssertEqual(
+            TlsPinning.evaluatePin(
+                requestHost: "box.example.test", baseURL: base,
+                expectedFingerprint: storedPin,
+                presentedFingerprint: storedPin,
+                systemTrustPassed: false),
+            .accept)
+        XCTAssertEqual(
+            TlsPinning.evaluatePin(
+                requestHost: "box.example.test", baseURL: base,
+                expectedFingerprint: storedPin,
+                presentedFingerprint: wrongLeaf,
+                systemTrustPassed: false),
+            .rejectMismatch(expected: storedPin, actual: wrongLeaf))
+        XCTAssertEqual(
+            TlsPinning.evaluatePin(
+                requestHost: "box.example.test", baseURL: base,
+                expectedFingerprint: storedPin,
+                presentedFingerprint: nil,
+                systemTrustPassed: false),
+            .rejectUnparseable)
+        // No pin and no system trust: not this layer's call.
+        XCTAssertEqual(
+            TlsPinning.evaluatePin(
+                requestHost: "box.example.test", baseURL: base,
+                expectedFingerprint: nil,
+                presentedFingerprint: storedPin,
+                systemTrustPassed: false),
+            .notApplicable)
+    }
+
+    func testTrustWordingNeverBlamesSetupCodeOrUser() {
+        for message in [TlsPinning.mismatchPlainMessage,
+                        TlsPinning.unparsableCertificateMessage] {
+            XCTAssertFalse(message.lowercased().contains("scanned"))
+            XCTAssertFalse(message.lowercased().contains("setup code"))
+            XCTAssertFalse(message.lowercased().contains("you scanned"))
+        }
+        XCTAssertTrue(TlsPinning.mismatchPlainMessage.contains(
+            "does not match this family's box"))
+    }
+
     func testNodeInfoDecodesTlsFingerprint() throws {
         let json = #"{"tls_cert_sha256":"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}"#
         let info = try JSONDecoder().decode(NodeInfo.self, from: Data(json.utf8))

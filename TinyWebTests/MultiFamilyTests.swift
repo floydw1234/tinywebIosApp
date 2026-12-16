@@ -455,6 +455,84 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertNil(families.activeFamilyId)
     }
 
+    // MARK: Forget this family (hosted trust brief)
+
+    func testForgetFamilyRemovesRecordKeysAndPin() throws {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let pin = String(repeating: "aa", count: 32)
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let meta = EnrollmentMeta(
+            displayName: "One", deviceLabel: "Phone",
+            memberPubkey: member.publicKey.twHex,
+            devicePubkey: device.publicKey.twHex, phase: .enrolled,
+            tlsCertSha256: pin)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.tinyweb.win/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed)
+        _ = try families.addFamily(record)
+        XCTAssertEqual(families.record(id: record.id)?.meta.tlsCertSha256, pin)
+        XCTAssertNotNil(families.record(id: record.id)?.memberSeed)
+
+        try families.removeFamily(id: record.id)
+
+        // Record, keys and pin all go with the family.
+        XCTAssertNil(families.record(id: record.id))
+        XCTAssertTrue(families.families.isEmpty)
+        XCTAssertNil(families.activeFamilyId)
+        XCTAssertNil(families.store(for: record.id).loadMeta()?.tlsCertSha256)
+        XCTAssertNil(families.store(for: record.id).loadMemberSeed())
+        XCTAssertNil(families.store(for: record.id).loadDeviceSeed())
+    }
+
+    @MainActor
+    func testForgetFamilyThroughModelRemovesOnlyThatFamily() async throws {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let pinA = String(repeating: "aa", count: 32)
+        let memberA = try SodiumKit.generateSignKeyPair()
+        let deviceA = try SodiumKit.generateSignKeyPair()
+        let metaA = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "iPhone",
+            memberPubkey: memberA.publicKey.twHex,
+            devicePubkey: deviceA.publicKey.twHex, phase: .enrolled,
+            tlsCertSha256: pinA)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: metaA,
+            memberSeed: memberA.seed, deviceSeed: deviceA.seed)
+        let memberB = try SodiumKit.generateSignKeyPair()
+        let deviceB = try SodiumKit.generateSignKeyPair()
+        let metaB = EnrollmentMeta(
+            displayName: "Bee Name", deviceLabel: "iPhone",
+            memberPubkey: memberB.publicKey.twHex,
+            devicePubkey: deviceB.publicKey.twHex, phase: .enrolled)
+        let recordB = FamilyRecord(
+            nodeURLString: "https://node-b.test/api", meta: metaB,
+            memberSeed: memberB.seed, deviceSeed: deviceB.seed)
+        _ = try families.addFamily(recordA)
+        _ = try families.addFamily(recordB, makeActive: false)
+        let client = multiBoxClient()
+        let manager = EnrollmentManager(
+            store: families.store(for: recordA.id), client: client,
+            now: { 1_700_000_000 })
+        let model = makeModel(familyStore: families, manager: manager, client: client)
+        await model.bootstrap()
+        XCTAssertEqual(model.families.count, 2)
+
+        // Forgetting the non-active family leaves the active one untouched.
+        await model.forgetFamily(id: recordB.id)
+        XCTAssertNil(model.familyStore.record(id: recordB.id))
+        XCTAssertEqual(model.activeFamilyId, recordA.id)
+        XCTAssertEqual(model.familyStore.record(id: recordA.id)?.meta.tlsCertSha256, pinA)
+
+        // Forgetting the active (last) family clears it and returns to the gate.
+        await model.forgetFamily(id: recordA.id)
+        XCTAssertNil(model.familyStore.record(id: recordA.id))
+        XCTAssertTrue(model.families.isEmpty)
+        XCTAssertNil(model.activeFamilyId)
+        XCTAssertNil(model.signedClient)
+        XCTAssertEqual(model.shellRoute, .startGate)
+    }
+
     // MARK: Gate only at zero families
 
     @MainActor

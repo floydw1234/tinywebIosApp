@@ -12,6 +12,7 @@ struct SettingsView: View {
     /// Utility Room); the content itself is unchanged.
     var embedded: Bool = false
     @State private var showEntryScanner = false
+    @State private var familyToForget: FamilyRecord?
 
     var body: some View {
         if embedded {
@@ -69,41 +70,62 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your families").font(.title3).bold()
                 ForEach(model.families) { family in
-                    Button {
-                        Task { await model.switchFamily(id: family.id) }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(model.householdDisplayName(for: family))
-                                    .font(.subheadline)
-                                Text(family.nodeURLString)
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text(family.meta.displayName)
-                                    .font(.caption).foregroundStyle(.secondary)
-                                if let kindCaption = family.kindCaption {
-                                    Text(kindCaption)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            Task { await model.switchFamily(id: family.id) }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(model.householdDisplayName(for: family))
+                                        .font(.subheadline)
+                                    Text(family.nodeURLString)
                                         .font(.caption).foregroundStyle(.secondary)
+                                    Text(family.meta.displayName)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if let kindCaption = family.kindCaption {
+                                        Text(kindCaption)
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if let membershipCaption = family.membershipCaption {
+                                        Text(membershipCaption)
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
-                                if let membershipCaption = family.membershipCaption {
-                                    Text(membershipCaption)
-                                        .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                if family.id == model.activeFamilyId {
+                                    Label("Active", systemImage: "checkmark.circle.fill")
+                                        .font(.subheadline)
                                 }
                             }
-                            Spacer()
-                            if family.id == model.activeFamilyId {
-                                Label("Active", systemImage: "checkmark.circle.fill")
-                                    .font(.subheadline)
-                            }
+                            .frame(maxWidth: .infinity)
                         }
-                        .frame(maxWidth: .infinity)
+                        .buttonStyle(.plain)
+                        .disabled(family.id == model.activeFamilyId)
+                        Button("Forget this family", role: .destructive) {
+                            familyToForget = family
+                        }
+                        .font(.subheadline)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(family.id == model.activeFamilyId)
                 }
                 if !model.users.isEmpty {
                     row("People in your family", "\(model.users.count)")
                 }
             }
+        }
+        .confirmationDialog(
+            "Forget this family? This phone will forget its sign-in for this family, and you will need to join again to use it here.",
+            isPresented: Binding(
+                get: { familyToForget != nil },
+                set: { if !$0 { familyToForget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Forget this family", role: .destructive) {
+                if let family = familyToForget {
+                    familyToForget = nil
+                    Task { await model.forgetFamily(id: family.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) { familyToForget = nil }
         }
     }
 
