@@ -64,7 +64,8 @@ final class PhotoWallNoSlideshowTests: XCTestCase {
     XCTAssertTrue(views.contains("case .photoWall:"))
     XCTAssertTrue(views.contains("PhotoWallFeedView(model: model)"))
     XCTAssertTrue(views.contains("HouseDestination.photoWall)"))
-    XCTAssertTrue(views.contains("HouseDestination.photo("))
+    XCTAssertTrue(views.contains("case .photo(let blobId):"))
+    XCTAssertTrue(views.contains("PhotoDetailView(model: model"))
     XCTAssertFalse(views.contains("PhotoWallSlideshowView"))
   }
 
