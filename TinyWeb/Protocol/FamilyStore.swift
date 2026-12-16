@@ -460,6 +460,7 @@ public final class FamilyStore {
     @discardableResult
     public func addFamily(_ record: FamilyRecord, makeActive: Bool = true) throws -> FamilyRecord {
         lock.lock(); defer { lock.unlock() }
+        try ensureOpenLocked()
         state.families.removeAll { $0.id == record.id }
         state.families.append(record)
         if makeActive { state.activeFamilyId = record.id }
@@ -504,6 +505,7 @@ public final class FamilyStore {
     /// the first remaining family becomes active.
     public func removeFamily(id: String) throws {
         lock.lock(); defer { lock.unlock() }
+        try ensureOpenLocked()
         let wasLegacy = state.legacyFamilyId == id
         state.families.removeAll { $0.id == id }
         if state.legacyFamilyId == id { state.legacyFamilyId = nil }
@@ -552,6 +554,12 @@ public final class FamilyStore {
 
     fileprivate func resetRecord(familyId: String) throws {
         lock.lock()
+        do {
+            try ensureOpenLocked()
+        } catch {
+            lock.unlock()
+            throw error
+        }
         let wasLegacy = state.legacyFamilyId == familyId
         state.families.removeAll { $0.id == familyId }
         if state.legacyFamilyId == familyId { state.legacyFamilyId = nil }

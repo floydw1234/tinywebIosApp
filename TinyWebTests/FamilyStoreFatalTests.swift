@@ -205,17 +205,37 @@ final class FamilyStoreFatalTests: XCTestCase {
         let store = failedStore(persisting: persisting)
         let record = sampleRecord()
 
+        // A refused write must leave the in-memory state exactly as
+        // it was (empty): no phantom family may become visible to
+        // reads merely because the write was attempted.
+        func assertStillEmpty(_ label: String) {
+            XCTAssertTrue(store.families.isEmpty, label)
+            XCTAssertNil(store.activeFamilyId, label)
+            XCTAssertNil(store.activeRecord, label)
+            XCTAssertNil(store.record(id: record.id), label)
+        }
+
         expectOpenFatal("addFamily") { _ = try store.addFamily(record) }
+        assertStillEmpty("addFamily refusal leaves no phantom family")
         expectOpenFatal("updateFamily") { try store.updateFamily(record) }
+        assertStillEmpty("updateFamily refusal leaves state unchanged")
         expectOpenFatal("setActive") { try store.setActive(id: record.id) }
+        assertStillEmpty("setActive refusal leaves state unchanged")
         expectOpenFatal("removeFamily") { try store.removeFamily(id: record.id) }
+        assertStillEmpty("removeFamily refusal leaves state unchanged")
         expectOpenFatal("migrateIfNeeded") {
             _ = try store.migrateIfNeeded(
                 defaultNodeURL: URL(string: "https://node-a.test/api")!)
         }
+        assertStillEmpty("migrateIfNeeded refusal leaves state unchanged")
         expectOpenFatal("scoped saveMeta") {
             try store.store(for: record.id).saveMeta(sampleMeta())
         }
+        assertStillEmpty("scoped saveMeta refusal leaves state unchanged")
+        expectOpenFatal("scoped resetEnrollment") {
+            try store.store(for: record.id).resetEnrollment()
+        }
+        assertStillEmpty("scoped resetEnrollment refusal leaves state unchanged")
 
         XCTAssertEqual(persisting.saveCount, 0, "no write may overwrite the unreadable record")
         XCTAssertEqual(persisting.eraseCount, 0)
