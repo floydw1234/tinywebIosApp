@@ -1,0 +1,199 @@
+import SwiftUI
+
+/// The Street: stepping out of the neighborhood's front door.
+/// Every member family is a house; knocking on a house visits it.
+/// Houses present knock/visit only — no per-house photos or chat.
+struct StreetView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    ErrorBanner(model: model)
+                    if let err = model.neighborhoodMembersError {
+                        Text(err).font(.footnote).foregroundStyle(.red)
+                    }
+                    if let notice = model.streetVisitNotice {
+                        Text(notice).font(.footnote).foregroundStyle(.tint)
+                    }
+                    if model.isClanAdmin, !model.hostPendingVisits.isEmpty {
+                        Text("Knocks at your door").font(.headline)
+                        ForEach(model.hostPendingVisits) { visit in
+                            hostPendingCard(visit)
+                        }
+                    }
+                    if model.streetHouses.isEmpty {
+                        Text("No houses on this street yet. When another family joins the neighborhood, their house will appear here.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.streetHouses) { house in
+                            streetHouseCard(house)
+                        }
+                    }
+                }
+                .padding()
+            }
+            .refreshable { await model.loadNeighborhoodMembers() }
+        }
+        .navigationTitle(model.neighborhoodName ?? "Street")
+        .task { await model.loadNeighborhoodMembers() }
+    }
+
+    private func hostPendingCard(_ visit: NeighborhoodGuestVisit) -> some View {
+        let guestName = model.streetHouses.first {
+            $0.householdFounderPubkey == visit.visitor_household_founder_pubkey
+        }?.householdName ?? "A family"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(guestName).font(.headline)
+            Text("Waiting for you to let them in.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button("Admit") {
+                    Task { await model.admitHostVisit(visit) }
+                }
+                .disabled(model.streetVisitBusy)
+                Button("Decline", role: .cancel) {
+                    Task { await model.denyHostVisit(visit) }
+                }
+                .disabled(model.streetVisitBusy)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    @ViewBuilder
+    private func streetHouseCard(_ house: StreetHouse) -> some View {
+        if house.isVisitable {
+            NavigationLink(value: HouseDestination.streetHouse(house.householdFounderPubkey)) {
+                houseCardContent(house, visitable: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(house.householdName)
+        } else {
+            houseCardContent(house, visitable: false)
+                .accessibilityLabel("\(house.householdName), your house")
+        }
+    }
+
+    private func houseCardContent(_ house: StreetHouse, visitable: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "house.fill").font(.title2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(house.householdName).font(.headline)
+                HStack(spacing: 6) {
+                    if house.isFounding {
+                        Text("Founding family").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if house.isYours {
+                        Text("Your house").font(.caption).bold()
+                    }
+                }
+            }
+            Spacer()
+            if visitable {
+                Text("Knock").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+    }
+}
+
+/// One family's house on a visit: knock/visit only. Houses carry
+/// no separate photos or chat — the Bulletin Board is the one
+/// shared chat place for the whole street.
+struct StreetHouseView: View {
+    @ObservedObject var model: AppModel
+    let founderPubkey: String
+
+    private var house: StreetHouse? {
+        StreetViewModel.house(forFounderPubkey: founderPubkey, in: model.streetHouses)
+    }
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let house, house.isVisitable {
+                        header(house)
+                        if let err = model.streetVisitError {
+                            Text(err).font(.footnote).foregroundStyle(.red)
+                        }
+                        if model.streetVisitBusy {
+                            Text("Knocking…").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Text(visitBodyText(for: house))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        NavigationLink(value: HouseDestination.livingRoom) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "pin").font(.title2)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Bulletin Board").font(.headline)
+                                    Text("The whole neighborhood's shared board")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+                        }
+                        .buttonStyle(.plain)
+                    } else if let house {
+                        header(house)
+                        Text("This is your house. It is not a place you visit from the Street.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        ContentUnavailableView(
+                            "House Unavailable", systemImage: "house.slash",
+                            description: Text("This family is no longer on this street. Pull to refresh on the Street."))
+                    }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle(house?.householdName ?? "House")
+        .task {
+            await model.loadNeighborhoodMembers()
+            await model.beginStreetHouseVisit(hostHouseholdFounderHex: founderPubkey)
+        }
+    }
+
+    private func visitBodyText(for house: StreetHouse) -> String {
+        let bulletin =
+            "Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos."
+        switch model.streetVisit?.status {
+        case "pending":
+            return "Knock sent — waiting for the host family to let you in. \(bulletin)"
+        case "active":
+            return "You knocked and are visiting the \(house.householdName) house. \(bulletin)"
+        default:
+            return "You knocked and are visiting the \(house.householdName) house. \(bulletin)"
+        }
+    }
+
+    private func header(_ house: StreetHouse) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "house.fill").font(.title2)
+                Text(house.householdName).font(.title3).bold()
+            }
+            if house.isFounding {
+                Text("Founding family").font(.subheadline).foregroundStyle(.secondary)
+            }
+            if house.isYours {
+                Text("Your house").font(.subheadline).bold()
+            }
+        }
+    }
+}

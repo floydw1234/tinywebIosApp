@@ -30,8 +30,7 @@ struct HouseView: View {
                         // ids for games, joining or settings, so
                         // there is nothing to gate them on (see
                         // FeatureRegistry.isHouseRoomVisible).
-                        if FeatureRegistry.isBedroomsVisible(
-                            config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                        if model.showsBedroomRooms {
                             bedroomsSection
                         }
                         if FeatureRegistry.isLivingRoomVisible(
@@ -42,14 +41,19 @@ struct HouseView: View {
                             config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
                             kitchenCard
                         }
-                        gameRoomCard
+                        if NeighborhoodPolicy.showsGameRoom(isClan: model.isClanFamily) {
+                            gameRoomCard
+                        }
+                        if model.isClanFamily {
+                            streetCard
+                        }
                         bottomRow
                     }
                     .padding()
                 }
                 .refreshable { await model.refreshAll() }
             }
-            .navigationTitle("House")
+            .navigationTitle(model.isClanFamily ? "Neighborhood" : "House")
             .toolbar {
                 if model.iAmHouseholdParent {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -94,6 +98,10 @@ struct HouseView: View {
                     PhotoWallFeedView(model: model)
                 case .photoWallSlideshow:
                     PhotoWallSlideshowView(model: model)
+                case .street:
+                    StreetView(model: model)
+                case .streetHouse(let founderPubkey):
+                    StreetHouseView(model: model, founderPubkey: founderPubkey)
                 case .group(let groupId):
                     if let group = model.groups.first(where: { $0.group_id == groupId }) {
                         GroupThreadView(model: model, group: group)
@@ -149,16 +157,26 @@ struct HouseView: View {
     private var livingRoomCard: some View {
         roomCard(
             destination: .livingRoom, room: .livingRoom,
-            title: "Living Room", systemImage: "sofa",
-            subtitle: "Family bulletin"
+            title: NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily),
+            systemImage: model.isClanFamily ? "pin" : "sofa",
+            subtitle: model.isClanFamily ? "Shared with the whole neighborhood" : "Family bulletin"
         )
     }
 
     private var kitchenCard: some View {
         roomCard(
             destination: .kitchen, room: .kitchen,
-            title: "Kitchen", systemImage: "refrigerator",
-            subtitle: "Calendar on the fridge"
+            title: model.isClanFamily ? "Events" : "Kitchen",
+            systemImage: model.isClanFamily ? "calendar" : "refrigerator",
+            subtitle: model.isClanFamily ? "Neighborhood calendar" : "Calendar on the fridge"
+        )
+    }
+
+    private var streetCard: some View {
+        roomCard(
+            destination: .street, room: .frontDoor,
+            title: "Street", systemImage: "house.and.flag",
+            subtitle: "Step out — every family a house"
         )
     }
 
@@ -187,11 +205,13 @@ struct HouseView: View {
                 title: "Front Door", systemImage: "door.left.hand.open",
                 subtitle: "Let someone in"
             )
-            roomCard(
-                destination: .utilityRoom, room: .utilityRoom,
-                title: "Utility Room", systemImage: "wrench.and.screwdriver",
-                subtitle: "Settings"
-            )
+            if NeighborhoodPolicy.showsUtilityRoom(isClan: model.isClanFamily) {
+                roomCard(
+                    destination: .utilityRoom, room: .utilityRoom,
+                    title: "Utility Room", systemImage: "wrench.and.screwdriver",
+                    subtitle: "Settings"
+                )
+            }
         }
     }
 

@@ -2328,6 +2328,59 @@ public extension TinyWebClient {
         ))
     }
 
+    // MARK: Neighborhood roster + guest visits (hood dataset)
+
+    /// GET `/neighborhood/clan`
+    func getNeighborhoodClan() async throws -> NeighborhoodClanResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/neighborhood/clan", signed: true
+        ))
+    }
+
+    /// GET `/neighborhood/members`
+    func getNeighborhoodMembers() async throws -> NeighborhoodMembersResponse {
+        try await performJSON(makeRequest(
+            method: "GET", nodePath: "/neighborhood/members", signed: true
+        ))
+    }
+
+    /// POST `/neighborhood/visit/knock`
+    func neighborhoodVisitKnock(body: [String: Any]) async throws -> NeighborhoodGuestVisit {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/visit/knock",
+            body: jsonBody(body),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// GET `/neighborhood/visits` with `host_household_founder_pubkey`.
+    func neighborhoodVisitsByHost(hostHouseholdFounderHex: String) async throws -> NeighborhoodVisitsResponse {
+        let hex = hostHouseholdFounderHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let encoded = hex.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hex
+        return try await performJSON(makeRequest(
+            method: "GET", nodePath: "/neighborhood/visits",
+            query: "host_household_founder_pubkey=\(encoded)", signed: true
+        ))
+    }
+
+    /// POST `/neighborhood/visit/admit`
+    func neighborhoodVisitAdmit(body: [String: Any]) async throws -> NeighborhoodGuestVisit {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/visit/admit",
+            body: jsonBody(body),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST `/neighborhood/visit/deny` — body is `visit_id` only; no admit digest.
+    func neighborhoodVisitDeny(visitId: String) async throws -> NeighborhoodGuestVisit {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/visit/deny",
+            body: jsonBody(NeighborhoodVisitWire.visitIdBody(visitId: visitId)),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     // Sync
 
     /// GET /sync/status (signed).

@@ -238,6 +238,16 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var remoteJoinPreview: RemoteSealedPayload?
     @Published public private(set) var remoteJoinPreviewFailed: Bool = false
 
+    // Street (neighborhood roster + guest visits)
+    @Published public private(set) var neighborhoodMembers: [NeighborhoodMemberRow] = []
+    @Published public private(set) var neighborhoodMembersError: String?
+    @Published public private(set) var cachedClanConfig: ClanConfig?
+    @Published public private(set) var streetVisit: NeighborhoodGuestVisit?
+    @Published public private(set) var streetVisitBusy: Bool = false
+    @Published public private(set) var streetVisitError: String?
+    @Published public private(set) var streetVisitNotice: String?
+    @Published public private(set) var hostPendingVisits: [NeighborhoodGuestVisit] = []
+
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
     @Published public private(set) var conversations: [ConversationSummary] = []
@@ -1349,6 +1359,14 @@ public final class AppModel: ObservableObject {
         games = []; openGameIdHex = ""; gameChatLines = []
         stopGamePolling()
         groupCallRostersByGroup = [:]
+        neighborhoodMembers = []
+        neighborhoodMembersError = nil
+        cachedClanConfig = nil
+        streetVisit = nil
+        streetVisitBusy = false
+        streetVisitError = nil
+        streetVisitNotice = nil
+        hostPendingVisits = []
         reactionsByTarget = [:]; resolvedReactions = []; lastReactionUpdatedAt = [:]
     }
 
@@ -2252,6 +2270,152 @@ public final class AppModel: ObservableObject {
 
     public var isFamilyAdmin: Bool { myFamilyRole?.isAdmin == true }
     public var isFamilyFounder: Bool { myFamilyRole == .founder }
+
+    public var isClanFamily: Bool { activeFamily?.kind == .clan }
+
+    /// Clan-admin gate: founder/super_user in the clan roster.
+    public var isClanAdmin: Bool { isClanFamily && isFamilyAdmin }
+
+    public var neighborhoodName: String? { cachedClanConfig?.neighborhood_name }
+
+    public var streetHouses: [StreetHouse] {
+        guard isClanFamily else { return [] }
+        return StreetViewModel.houses(
+            members: neighborhoodMembers, clanConfig: cachedClanConfig,
+            myPubkeyHex: isFamilyFounder ? myPubkeyHex : nil)
+    }
+
+    public func streetHouse(forFounderPubkey pubkey: String) -> StreetHouse? {
+        StreetViewModel.house(forFounderPubkey: pubkey, in: streetHouses)
+    }
+
+    public var showsBedroomRooms: Bool {
+        FeatureRegistry.isBedroomsVisible(
+            config: familyConfig, isEnrolled: hasEnrolledFamily)
+            && NeighborhoodPolicy.showsBedrooms(isClan: isClanFamily)
+    }
+
+    /// Household founder pubkey for visit knock signing (visitor side).
+    private var visitorHouseholdFounderPubkeyHex: String {
+        if let founder = familyRoles.first(where: { $0.role == .founder })?.member {
+            return founder
+        }
+        return myPubkeyHex ?? ""
+    }
+
+    /// Host family founder when listing knocks at your door.
+    private var hostHouseholdFounderPubkeyHex: String {
+        if isFamilyFounder, let me = myPubkeyHex { return me }
+        return visitorHouseholdFounderPubkeyHex
+    }
+
+    public func loadNeighborhoodMembers() async {
+        guard isClanFamily, let client = signedClient else {
+            neighborhoodMembers = []
+            hostPendingVisits = []
+            return
+        }
+        neighborhoodMembersError = nil
+        do {
+            let reply = try await client.getNeighborhoodMembers()
+            let clanReply = try await client.getNeighborhoodClan()
+            neighborhoodMembers = reply.members.isEmpty
+                ? (clanReply.members ?? reply.members) : reply.members
+            if let clan = clanReply.clan_config {
+                cachedClanConfig = clan
+            }
+            await refreshHostPendingVisits()
+        } catch {
+            neighborhoodMembersError = FriendlyError.message(for: error)
+        }
+    }
+
+    private func refreshHostPendingVisits() async {
+        guard isClanFamily, isClanAdmin, let client = signedClient else {
+            hostPendingVisits = []
+            return
+        }
+        do {
+            let reply = try await client.neighborhoodVisitsByHost(
+                hostHouseholdFounderHex: hostHouseholdFounderPubkeyHex)
+            hostPendingVisits = reply.visits.filter { $0.status == "pending" }
+        } catch {
+            hostPendingVisits = []
+        }
+    }
+
+    public func beginStreetHouseVisit(hostHouseholdFounderHex: String) async {
+        streetVisit = nil
+        streetVisitError = nil
+        guard let house = streetHouse(forFounderPubkey: hostHouseholdFounderHex),
+              house.isVisitable else { return }
+        await knockOnHouse(hostHouseholdFounderHex: hostHouseholdFounderHex)
+    }
+
+    public func knockOnHouse(hostHouseholdFounderHex: String) async {
+        guard let client = signedClient,
+              let identity = try? enrollmentManager.identity(),
+              let visitorMember = myPubkeyHex else { return }
+        let visitorFounder = visitorHouseholdFounderPubkeyHex
+        if hostHouseholdFounderHex.caseInsensitiveCompare(visitorFounder) == .orderedSame { return }
+        streetVisitBusy = true
+        streetVisitError = nil
+        defer { streetVisitBusy = false }
+        do {
+            let knockedAt = UInt64(Date().timeIntervalSince1970)
+            let sig = try NeighborhoodVisitWire.signKnock(
+                identity: identity,
+                visitorMemberHex: visitorMember,
+                visitorHouseholdFounderHex: visitorFounder,
+                hostHouseholdFounderHex: hostHouseholdFounderHex,
+                knockedAt: knockedAt)
+            let body = NeighborhoodVisitWire.knockBody(
+                visitorMemberHex: visitorMember,
+                visitorHouseholdFounderHex: visitorFounder,
+                hostHouseholdFounderHex: hostHouseholdFounderHex,
+                knockedAt: knockedAt,
+                knockSignatureHex: sig)
+            streetVisit = try await client.neighborhoodVisitKnock(body: body)
+            streetVisitNotice = nil
+        } catch {
+            streetVisitError = FriendlyError.message(for: error)
+        }
+    }
+
+    public func admitHostVisit(_ visit: NeighborhoodGuestVisit) async {
+        guard let client = signedClient,
+              let identity = try? enrollmentManager.identity() else { return }
+        streetVisitBusy = true
+        streetVisitNotice = nil
+        defer { streetVisitBusy = false }
+        do {
+            let admittedAt = UInt64(Date().timeIntervalSince1970)
+            let sig = try NeighborhoodVisitWire.signAdmit(
+                identity: identity, visit: visit, admittedAt: admittedAt, expiresAt: nil)
+            let body = NeighborhoodVisitWire.admitBody(
+                visitId: visit.visit_id, admittedAt: admittedAt,
+                admitSignatureHex: sig, expiresAt: nil)
+            _ = try await client.neighborhoodVisitAdmit(body: body)
+            streetVisitNotice = "Guest admitted for the day."
+            await loadNeighborhoodMembers()
+        } catch {
+            streetVisitNotice = FriendlyError.message(for: error)
+        }
+    }
+
+    public func denyHostVisit(_ visit: NeighborhoodGuestVisit) async {
+        guard let client = signedClient else { return }
+        streetVisitBusy = true
+        streetVisitNotice = nil
+        defer { streetVisitBusy = false }
+        do {
+            _ = try await client.neighborhoodVisitDeny(visitId: visit.visit_id)
+            streetVisitNotice = "Knock declined."
+            await loadNeighborhoodMembers()
+        } catch {
+            streetVisitNotice = FriendlyError.message(for: error)
+        }
+    }
 
     /// This phone's own monitoring level, when the box sent it.
     public var myVisibilityLevel: FamilyVisibilityLevel? {

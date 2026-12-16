@@ -50,6 +50,8 @@ public enum HouseDestination: Hashable {
     case photo(String) // wall photo blob id hex
     case photoWall
     case photoWallSlideshow
+    case street
+    case streetHouse(String) // household founder pubkey hex
 }
 
 /// Per-family last-entered bookkeeping for room badges, kept on
@@ -258,6 +260,17 @@ public struct HouseLayout: Equatable {
         self.bedrooms = bedrooms
         self.bulletin = bulletin
         self.otherGroups = otherGroups
+    }
+}
+
+/// Neighborhood (P5) re-aim rules for clan datasets on the House shell.
+public enum NeighborhoodPolicy {
+    public static func showsBedrooms(isClan: Bool) -> Bool { !isClan }
+    public static func showsUtilityRoom(isClan: Bool) -> Bool { !isClan }
+    public static func showsWatchTV(isClan: Bool) -> Bool { !isClan }
+    public static func showsGameRoom(isClan: Bool) -> Bool { !isClan }
+    public static func bulletinTitle(isClan: Bool) -> String {
+        isClan ? "Bulletin Board" : "Living Room"
     }
 }
 
