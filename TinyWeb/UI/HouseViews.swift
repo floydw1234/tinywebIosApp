@@ -45,11 +45,11 @@ struct HouseView: View {
                             config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
                             kitchenCard
                         }
-                        if NeighborhoodPolicy.showsGameRoom(isClan: model.isClanFamily) {
-                            gameRoomCard
+                        if model.hasNeighborhoodMembership {
+                            neighborhoodTileSection
                         }
-                        if model.isClanFamily {
-                            streetCard
+                        if NeighborhoodPolicy.showsGameRoom(isClan: false) {
+                            gameRoomCard
                         }
                         bottomRow
                     }
@@ -57,7 +57,7 @@ struct HouseView: View {
                 }
                 .refreshable { await model.refreshAll() }
             }
-            .navigationTitle(model.isClanFamily ? "Neighborhood" : "House")
+            .navigationTitle("House")
             .toolbar {
                 if model.canPostAnnouncement {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -104,6 +104,10 @@ struct HouseView: View {
                     StreetView(model: model)
                 case .streetHouse(let founderPubkey):
                     StreetHouseView(model: model, founderPubkey: founderPubkey)
+                case .neighborhoodList:
+                    NeighborhoodListView(model: model)
+                case .neighborhood(let hoodBase):
+                    NeighborhoodHomeView(model: model, hoodBaseURL: hoodBase)
                 case .group(let groupId):
                     if let group = model.groups.first(where: { $0.group_id == groupId }) {
                         GroupThreadView(model: model, group: group)
@@ -159,29 +163,53 @@ struct HouseView: View {
     private var livingRoomCard: some View {
         roomCard(
             destination: .livingRoom, room: .livingRoom,
-            title: NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily),
-            systemImage: model.isClanFamily ? "pin" : "sofa",
-            subtitle: model.isClanFamily ? "Shared with the whole neighborhood" : "Family bulletin"
+            title: NeighborhoodPolicy.bulletinTitle(isClan: false),
+            systemImage: "sofa",
+            subtitle: "Family bulletin"
         )
     }
 
     private var kitchenCard: some View {
         roomCard(
             destination: .kitchen, room: .kitchen,
-            title: model.isClanFamily ? "Events" : "Kitchen",
-            systemImage: model.isClanFamily ? "calendar" : "refrigerator",
-            subtitle: model.isClanFamily ? "Neighborhood calendar" : "Calendar on the fridge"
+            title: "Kitchen",
+            systemImage: "refrigerator",
+            subtitle: "Calendar on the fridge"
         )
     }
 
     /// Stepping out the front door: the Street, one house per
     /// member family (Neighborhood P6).
-    private var streetCard: some View {
-        roomCard(
-            destination: .street, room: .frontDoor,
-            title: "Street", systemImage: "house.and.flag",
-            subtitle: "Step out — every family a house"
-        )
+    private var neighborhoodTileSection: some View {
+        let memberships = model.activeFamilyNeighborhoodMemberships
+        return Group {
+            if memberships.count == 1, let only = memberships.first {
+                NavigationLink(value: HouseDestination.neighborhood(only.hoodBaseURLString)) {
+                    neighborhoodTileLabel(only.displayLabel)
+                }
+                .buttonStyle(.plain)
+            } else if memberships.count > 1 {
+                NavigationLink(value: HouseDestination.neighborhoodList) {
+                    neighborhoodTileLabel("Neighborhoods")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func neighborhoodTileLabel(_ title: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "house.and.flag.fill").font(.title2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text("Your block — members, bulletin, events")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        }
+        .padding()
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private var gameRoomCard: some View {
@@ -792,8 +820,8 @@ struct FrontDoorView: View {
                     if model.isFamilyFounder {
                         RemoteInviteFounderCard(model: model)
                     }
-                    if model.isFamilyFounder, !model.isClanFamily,
-                       !model.families.contains(where: \.isClan) {
+                    if model.isFamilyFounder, !model.isInNeighborhoodView,
+                       !model.hasNeighborhoodMembership {
                         FoundNeighborhoodCard(model: model)
                     }
                     if model.showsNeighborhoodInviteTools, !model.isClanFamily {
@@ -835,7 +863,7 @@ struct FrontDoorView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your families").font(.title3).bold()
-                ForEach(model.families) { family in
+                ForEach(model.switcherFamilies) { family in
                     Button {
                         Task { await model.switchFamily(id: family.id) }
                     } label: {
