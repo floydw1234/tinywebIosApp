@@ -121,7 +121,10 @@ final class ShimNoDevUrlTests: XCTestCase {
     // MARK: AppModel refuses visibly (no signed client, no wire)
 
     @MainActor
-    private func makeBlankURLModel(phase: EnrollmentPhase) throws -> (AppModel, CallCounter) {
+    private func makeBlankURLModel(
+        phase: EnrollmentPhase,
+        parentInviteDefaults: UserDefaults = .standard
+    ) throws -> (AppModel, CallCounter) {
         let families = FamilyStore.inMemory(
             legacyStore: InMemoryEnrollmentStore())
         let member = try SodiumKit.generateSignKeyPair()
@@ -146,7 +149,8 @@ final class ShimNoDevUrlTests: XCTestCase {
             enrollmentManager: scoped,
             groupSessions: sessions,
             configuration: TinyWebClientConfiguration(baseURL: nil, apiKey: "unit-test-key"),
-            familyStore: families
+            familyStore: families,
+            parentInviteDefaults: parentInviteDefaults
         )
         return (model, counter)
     }
@@ -181,5 +185,33 @@ final class ShimNoDevUrlTests: XCTestCase {
             model.errorMessage,
             TinyWebClientConfiguration.missingBaseURLMessage)
         XCTAssertEqual(counter.value, 0, "polling must never dial an unnamed box")
+    }
+
+    @MainActor
+    func testStartParentInviteWithNoBoxNamedMintsAndPersistsNothing() async throws {
+        let suite = "tw-nodevurl-invite-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let (model, counter) = try makeBlankURLModel(
+            phase: .enrolled, parentInviteDefaults: defaults)
+        await model.bootstrap()
+
+        model.startParentInvite()
+
+        XCTAssertNil(
+            model.parentInviteId,
+            "no invite id may be minted with no box named")
+        XCTAssertNil(model.parentInvitePayload)
+        XCTAssertNil(model.parentInviteCreatedAt)
+        XCTAssertEqual(
+            model.errorMessage,
+            TinyWebClientConfiguration.missingBaseURLMessage)
+        XCTAssertTrue(
+            defaults.dictionaryRepresentation().keys
+                .allSatisfy { !$0.hasPrefix("parentInvite.v1") },
+            "no invite state may be persisted with no box named")
+        XCTAssertEqual(counter.value, 0, "no pending lookup may dial an unnamed box")
     }
 }

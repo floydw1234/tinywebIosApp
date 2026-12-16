@@ -788,33 +788,40 @@ public final class AppModel: ObservableObject {
     /// Storage scope for the current invite: the active family
     /// when there is one, otherwise this phone's family box, so
     /// one family's invite never appears in another family.
-    private var parentInviteFamilyKey: String {
-        // Storage scope only (never a URL): with neither an active
-        // family nor a configured box there is no invite to scope.
+    /// `nil` when neither exists: there is no box to scope an
+    /// invite to, so nothing is persisted, loaded, or cleared —
+    /// never an invented placeholder scope.
+    private var parentInviteFamilyKey: String? {
         familyStore.activeFamilyId
             ?? configuration.baseURL?.absoluteString
-            ?? "no-family-box"
     }
 
-    private func parentInviteKey(_ suffix: String) -> String {
-        "parentInvite.v1.\(parentInviteFamilyKey).\(suffix)"
+    private func parentInviteKey(_ suffix: String) -> String? {
+        guard let parentInviteFamilyKey else { return nil }
+        return "parentInvite.v1.\(parentInviteFamilyKey).\(suffix)"
     }
 
     private func persistParentInvite(id: String, createdAt: Date) {
-        parentInviteDefaults.set(id, forKey: parentInviteKey("id"))
+        guard let idKey = parentInviteKey("id"),
+              let createdAtKey = parentInviteKey("createdAt") else { return }
+        parentInviteDefaults.set(id, forKey: idKey)
         parentInviteDefaults.set(
-            createdAt.timeIntervalSince1970, forKey: parentInviteKey("createdAt"))
+            createdAt.timeIntervalSince1970, forKey: createdAtKey)
     }
 
     private func clearPersistedParentInvite() {
-        parentInviteDefaults.removeObject(forKey: parentInviteKey("id"))
-        parentInviteDefaults.removeObject(forKey: parentInviteKey("createdAt"))
+        guard let idKey = parentInviteKey("id"),
+              let createdAtKey = parentInviteKey("createdAt") else { return }
+        parentInviteDefaults.removeObject(forKey: idKey)
+        parentInviteDefaults.removeObject(forKey: createdAtKey)
     }
 
     private func loadPersistedParentInvite() -> (id: String, createdAt: Date)? {
-        guard let id = parentInviteDefaults.string(forKey: parentInviteKey("id")),
+        guard let idKey = parentInviteKey("id"),
+              let createdAtKey = parentInviteKey("createdAt"),
+              let id = parentInviteDefaults.string(forKey: idKey),
               EntryCode.isWellFormedInviteId(id) else { return nil }
-        let stamp = parentInviteDefaults.double(forKey: parentInviteKey("createdAt"))
+        let stamp = parentInviteDefaults.double(forKey: createdAtKey)
         guard stamp > 0 else { return nil }
         return (id, Date(timeIntervalSince1970: stamp))
     }
@@ -1748,6 +1755,16 @@ public final class AppModel: ObservableObject {
     /// the remembered joiners keyed to the old invite dropped.
     /// Approving a joiner never consumes the invite.
     public func startParentInvite() {
+        // Unconfigured (no family box named): refuse visibly at
+        // this owner before anything is minted, persisted, or
+        // watched — no invite id, no pending-join loop against
+        // an unnamed box (CB-7).
+        guard configuration.baseURL != nil else {
+            parentInviteTask?.cancel()
+            parentInviteTask = nil
+            errorMessage = TinyWebClientConfiguration.missingBaseURLMessage
+            return
+        }
         Self.presenceLog.info("Presence parent invite flow starting")
         parentInviteTask?.cancel()
         restorePersistedParentInvite()
