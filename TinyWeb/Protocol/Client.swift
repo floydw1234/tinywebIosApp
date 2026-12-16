@@ -51,6 +51,8 @@ public struct NodeTVState: Codable, Equatable {
     public var item_id: String
     public var status: String // "playing" | "paused" | "off"
     public var position_seconds: UInt64
+    /// Speed multiplier while playing; server sends effective 1.0 when unset.
+    public var playback_rate: Double
     public var stamped_at: UInt64
     public var remote_member_pubkey: String
     public var remote_device_pubkey: String
@@ -61,13 +63,16 @@ public struct NodeTVState: Codable, Equatable {
 
     public init(
         item_id: String = "", status: String = "off", position_seconds: UInt64 = 0,
-        stamped_at: UInt64 = 0, remote_member_pubkey: String = "",
+        playback_rate: Double = 1, stamped_at: UInt64 = 0,
+        remote_member_pubkey: String = "",
         remote_device_pubkey: String = "", session_id: String = "",
         updated_at: UInt64 = 0, actor_member_pubkey: String = "",
         actor_device_pubkey: String = ""
     ) {
         self.item_id = item_id; self.status = status
-        self.position_seconds = position_seconds; self.stamped_at = stamped_at
+        self.position_seconds = position_seconds
+        self.playback_rate = TV.playbackRateEffective(playback_rate)
+        self.stamped_at = stamped_at
         self.remote_member_pubkey = remote_member_pubkey
         self.remote_device_pubkey = remote_device_pubkey
         self.session_id = session_id; self.updated_at = updated_at
@@ -78,7 +83,7 @@ public struct NodeTVState: Codable, Equatable {
     public static let off = NodeTVState()
 
     private enum CodingKeys: String, CodingKey {
-        case item_id, status, position_seconds, stamped_at
+        case item_id, status, position_seconds, playback_rate, stamped_at
         case remote_member_pubkey, remote_device_pubkey, session_id
         case updated_at, actor_member_pubkey, actor_device_pubkey
     }
@@ -88,6 +93,9 @@ public struct NodeTVState: Codable, Equatable {
         item_id = try c.decodeIfPresent(String.self, forKey: .item_id) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "off"
         position_seconds = try c.decodeIfPresent(UInt64.self, forKey: .position_seconds) ?? 0
+        playback_rate = TV.playbackRateEffective(
+            try c.decodeIfPresent(Double.self, forKey: .playback_rate) ?? 0
+        )
         stamped_at = try c.decodeIfPresent(UInt64.self, forKey: .stamped_at) ?? 0
         remote_member_pubkey = try c.decodeIfPresent(String.self, forKey: .remote_member_pubkey) ?? ""
         remote_device_pubkey = try c.decodeIfPresent(String.self, forKey: .remote_device_pubkey) ?? ""
