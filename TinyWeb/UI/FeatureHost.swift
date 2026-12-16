@@ -9,7 +9,7 @@ public struct FeatureHostServices {
     public init(model: AppModel) { self.model = model }
 
     /// Enrollment state machine (Keychain-backed in the app).
-    @MainActor public var enrollmentManager: EnrollmentManager { model.enrollmentManager }
+    @MainActor public var enrollmentManager: EnrollmentManager { model.currentEnrollmentManager() }
     /// Signed client when enrolled, else nil.
     @MainActor public var client: TinyWebClient? { model.signedClient }
     /// Group ratchet/share manager.
