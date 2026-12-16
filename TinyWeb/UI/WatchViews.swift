@@ -12,6 +12,10 @@ func formatTVPosition(_ seconds: UInt64) -> String {
     return String(format: "%d:%02d", s / 60, s % 60)
 }
 
+private func formatPlaybackRate(_ rate: Double) -> String {
+    rate == floor(rate) ? String(format: "%.0f", rate) : String(rate)
+}
+
 /// Library picker for putting something on / changing the TV.
 struct TVLibraryPicker: View {
     @ObservedObject var model: AppModel
@@ -799,6 +803,7 @@ struct TVPlayerView: View {
                     skipBy(delta: 30, flashForward: true)
                 } label: { Image(systemName: "goforward.30").font(.title2) }
                 Spacer()
+                speedMenu(state: state)
                 trackMenus
                 Button {
                     noteInteraction()
@@ -943,6 +948,28 @@ struct TVPlayerView: View {
     private var audibleGroup: AVMediaSelectionGroup? {
         _ = trackTick
         return player?.currentItem?.asset.mediaSelectionGroup(forMediaCharacteristic: .audible)
+    }
+
+    /// Holder-only shared speed (TvState field 12); mirrors bench transport presets.
+    private func speedMenu(state: NodeTVState) -> some View {
+        let current = TV.playbackRateEffective(state.playback_rate)
+        return Menu {
+            ForEach(TV.playbackRates, id: \.self) { rate in
+                Button {
+                    noteInteraction()
+                    Task { await model.setTVPlaybackRate(rate) }
+                } label: {
+                    if rate == current {
+                        Label("\(formatPlaybackRate(rate))×", systemImage: "checkmark")
+                    } else {
+                        Text("\(formatPlaybackRate(rate))×")
+                    }
+                }
+            }
+        } label: {
+            Text("\(formatPlaybackRate(current))×").font(.subheadline).bold()
+        }
+        .accessibilityLabel("Playback speed")
     }
 
     @ViewBuilder
@@ -1112,6 +1139,7 @@ struct TVPlayerView: View {
         guard let player, let state = model.tvState else { return }
         let live = model.tvDisplayPosition()
         didSeek = true
+        applyPlayerPlaybackRate(from: state)
         player.seek(to: CMTime(seconds: Double(live), preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             Task { @MainActor in
@@ -1121,12 +1149,19 @@ struct TVPlayerView: View {
         }
     }
 
+    private func applyPlayerPlaybackRate(from state: NodeTVState) {
+        guard let player else { return }
+        let rate = Float(TV.playbackRateEffective(state.playback_rate))
+        if player.rate != rate { player.rate = rate }
+    }
+
     /// Poll-driven resync: match play/pause, seek when drifted.
     private func resync() {
         guard let player, let state = model.tvState, didSeek else { return }
         guard model.tvIsOn else { player.pause(); return }
         guard state.item_id == currentItemId else { return }
         if model.tvIsStandingBy() { player.pause(); return }
+        applyPlayerPlaybackRate(from: state)
         let live = Double(model.tvLivePosition())
         let current = player.currentTime().seconds
         if TV.driftExceedsTolerance(playerSeconds: current, liveSeconds: UInt64(live)) {

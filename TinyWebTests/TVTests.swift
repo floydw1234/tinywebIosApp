@@ -32,6 +32,11 @@ final class TVTests: XCTestCase {
         return Data(bytes: &x, count: 8)
     }
 
+    private func f64(_ v: Double) -> Data {
+        var bits = v.bitPattern.littleEndian
+        return Data(bytes: &bits, count: 8)
+    }
+
     // MARK: Digests (hand-computed independently)
 
     func testTVStateDigestHandComputed() throws {
@@ -44,6 +49,7 @@ final class TVTests: XCTestCase {
         input.append(u64(120)); input.append(u64(1_700_000_000))
         input.append(rm); input.append(rd); input.append(session)
         input.append(u64(1_700_000_100)); input.append(am); input.append(ad)
+        input.append(f64(1.0))
         let expected = Data(SHA256.hash(data: input))
         XCTAssertEqual(try Digests.tvStateDigest(
             itemId: item, status: "playing", positionSeconds: 120, stampedAt: 1_700_000_000,
@@ -54,11 +60,21 @@ final class TVTests: XCTestCase {
         off.append(Data()); off.append(lp(Data("off".utf8)))
         off.append(u64(0)); off.append(u64(0)); off.append(Data()); off.append(Data()); off.append(Data())
         off.append(u64(5)); off.append(am); off.append(ad)
+        off.append(f64(1.0))
         XCTAssertEqual(try Digests.tvStateDigest(
             itemId: Data(), status: "off", positionSeconds: 0, stampedAt: 0,
             remoteMemberPubkey: Data(), remoteDevicePubkey: Data(), sessionId: Data(),
             updatedAt: 5, actorMemberPubkey: am, actorDevicePubkey: ad),
             Data(SHA256.hash(data: off)))
+        var fast = input
+        fast.removeLast(8)
+        fast.append(f64(1.5))
+        XCTAssertNotEqual(expected, Data(SHA256.hash(data: fast)))
+        XCTAssertEqual(try Digests.tvStateDigest(
+            itemId: item, status: "playing", positionSeconds: 120, stampedAt: 1_700_000_000,
+            remoteMemberPubkey: rm, remoteDevicePubkey: rd, sessionId: session,
+            updatedAt: 1_700_000_100, actorMemberPubkey: am, actorDevicePubkey: ad,
+            playbackRate: 1.5), Data(SHA256.hash(data: fast)))
     }
 
     func testCouchSeatDigestHandComputed() throws {
@@ -89,7 +105,8 @@ final class TVTests: XCTestCase {
         let state = TvState(itemId: twFill(0x11, 16), status: "paused", positionSeconds: 42, stampedAt: 100,
                             remoteMemberPubkey: twFill(0x31, 32), remoteDevicePubkey: twFill(0x32, 32),
                             sessionId: twFill(0x22, 16), updatedAt: 101,
-                            actorMemberPubkey: twFill(0x41, 32), actorDevicePubkey: twFill(0x42, 32), signature: twFill(0x55, 64))
+                            actorMemberPubkey: twFill(0x41, 32), actorDevicePubkey: twFill(0x42, 32),
+                            signature: twFill(0x55, 64), playbackRate: 1.25)
         XCTAssertEqual(try TvState(decoding: state.encoded()), state)
         let off = TvState(status: "off")
         XCTAssertEqual(try TvState(decoding: off.encoded()), off)
@@ -118,7 +135,16 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(env.ephemeralPubkey, device.publicKey)
         let record = try TV.state(inEnvelopeBytes: stateBytes)
         XCTAssertEqual(record.status, "playing")
+        XCTAssertEqual(record.playbackRate, 0)
         XCTAssertTrue(SodiumKit.verifyDetached(signature: record.signature, message: try Digests.tvStateDigest(state: record), publicKey: device.publicKey))
+
+        let fastBytes = try TV.buildTVStateEnvelope(
+            itemId: twFill(0x11, 16), status: "playing", positionSeconds: 10, stampedAt: 1000,
+            remoteMemberPubkey: member.publicKey, remoteDevicePubkey: device.publicKey,
+            sessionId: twFill(0x22, 16), identity: identity, updatedAt: 1005, playbackRate: 1.5)
+        let fastRecord = try TV.state(inEnvelopeBytes: fastBytes)
+        XCTAssertEqual(fastRecord.playbackRate, 1.5)
+        XCTAssertTrue(SodiumKit.verifyDetached(signature: fastRecord.signature, message: try Digests.tvStateDigest(state: fastRecord), publicKey: device.publicKey))
 
         let seatBytes = try TV.buildSeatEnvelope(sessionId: twFill(0x22, 16), seated: true, identity: identity, updatedAt: 1002)
         XCTAssertEqual(try Envelope(decoding: seatBytes).header.contentType, 170)
@@ -148,11 +174,25 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(TV.livePositionSeconds(state: playing, now: 1000), 100)
         XCTAssertEqual(TV.livePositionSeconds(state: playing, now: 1065), 165)
         XCTAssertEqual(TV.livePositionSeconds(state: playing, now: 900), 100) // skew clamps
+        var fast = playing; fast.playback_rate = 2
+        XCTAssertEqual(TV.livePositionSeconds(state: fast, now: 1030), 160)
         var paused = playing; paused.status = "paused"
         XCTAssertEqual(TV.livePositionSeconds(state: paused, now: 2000), 100)
         var off = playing; off.status = "off"; off.position_seconds = 0
         XCTAssertEqual(TV.livePositionSeconds(state: off, now: 2000), 0)
         XCTAssertEqual(TV.livePositionSeconds(status: "playing", positionSeconds: 5, stampedAt: 10, now: 25), 20)
+        XCTAssertEqual(TV.playbackRateEffective(0), 1)
+        XCTAssertEqual(TV.playbackRateEffective(1.5), 1.5)
+    }
+
+    func testPlaybackRateEffectiveAndBounds() {
+        XCTAssertTrue(TV.isValidPlaybackRate(0))
+        XCTAssertTrue(TV.isValidPlaybackRate(1.5))
+        XCTAssertTrue(TV.isValidPlaybackRate(0.25))
+        XCTAssertTrue(TV.isValidPlaybackRate(4))
+        XCTAssertFalse(TV.isValidPlaybackRate(0.1))
+        XCTAssertFalse(TV.isValidPlaybackRate(4.5))
+        XCTAssertEqual(TV.playbackRates, [0.5, 0.75, 1, 1.25, 1.5, 2])
     }
 
     // MARK: Off record remote keys (Bug A regression)
@@ -289,7 +329,7 @@ final class TVTests: XCTestCase {
             paths.append((req.url?.path ?? "") + "?" + (req.url?.query ?? ""))
             switch req.url?.path {
             case "/api/watch/tv":
-                return (200, Data(#"{"item_id":"aa11","status":"playing","position_seconds":100,"stamped_at":1000,"remote_member_pubkey":"mm","remote_device_pubkey":"dd","session_id":"ss","updated_at":1001,"actor_member_pubkey":"mm","actor_device_pubkey":"dd"}"#.utf8))
+                return (200, Data(#"{"item_id":"aa11","status":"playing","position_seconds":100,"playback_rate":1.5,"stamped_at":1000,"remote_member_pubkey":"mm","remote_device_pubkey":"dd","session_id":"ss","updated_at":1001,"actor_member_pubkey":"mm","actor_device_pubkey":"dd"}"#.utf8))
             case "/api/watch/couch":
                 return (200, Data(#"{"seats":[{"member_pubkey":"mm","updated_at":99}],"count":1}"#.utf8))
             case "/api/watch/chat":
@@ -299,7 +339,8 @@ final class TVTests: XCTestCase {
         }.withIdentity(identity)
         let state = try await client.getTVState()
         XCTAssertEqual(state.status, "playing"); XCTAssertEqual(state.item_id, "aa11")
-        XCTAssertEqual(TV.livePositionSeconds(state: state, now: 1010), 110)
+        XCTAssertEqual(state.playback_rate, 1.5)
+        XCTAssertEqual(TV.livePositionSeconds(state: state, now: 1010), 115)
         let seats = try await client.getCouch()
         XCTAssertEqual(seats, [NodeCouchSeat(member_pubkey: "mm", updated_at: 99)])
         let lines = try await client.getCouchChat(session: "ss", since: 4)
@@ -312,6 +353,16 @@ final class TVTests: XCTestCase {
         let client = stubClient { _ in (200, Data(#"{"item_id":"","status":"off","position_seconds":0,"stamped_at":0,"remote_member_pubkey":"","remote_device_pubkey":"","session_id":"","updated_at":0}"#.utf8)) }.withIdentity(identity)
         let state = try await client.getTVState()
         XCTAssertTrue(TV.isOff(state))
+        XCTAssertEqual(state.playback_rate, 1)
+    }
+
+    func testGetTVStateMissingPlaybackRateDefaultsToOne() async throws {
+        let (identity, _, _) = try identity()
+        let client = stubClient { _ in
+            (200, Data(#"{"item_id":"aa","status":"playing","position_seconds":0,"stamped_at":0,"remote_member_pubkey":"","remote_device_pubkey":"","session_id":"s","updated_at":1}"#.utf8))
+        }.withIdentity(identity)
+        let state = try await client.getTVState()
+        XCTAssertEqual(state.playback_rate, 1)
     }
 
     func testSubmitTVTypesGoToContentSubmit() async throws {

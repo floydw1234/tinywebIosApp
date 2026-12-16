@@ -5055,24 +5055,32 @@ public final class AppModel: ObservableObject {
     @discardableResult
     private func publishTVState(
         itemId: Data, status: String, positionSeconds: UInt64,
-        remoteMember: Data, remoteDevice: Data, sessionId: Data
+        remoteMember: Data, remoteDevice: Data, sessionId: Data,
+        playbackRate: Double? = nil
     ) async -> Bool {
         guard let client = signedClient else { return false }
         do {
             let identity = try activeIdentity()
             let now = UInt64(Date().timeIntervalSince1970)
+            let rateParam: Double = {
+                if let playbackRate { return playbackRate }
+                if let tvState, !TV.isOff(tvState) { return tvState.playback_rate }
+                return 0
+            }()
             let bytes = try TV.buildTVStateEnvelope(
                 itemId: itemId, status: status, positionSeconds: positionSeconds,
                 stampedAt: now, remoteMemberPubkey: remoteMember,
                 remoteDevicePubkey: remoteDevice, sessionId: sessionId,
-                identity: identity, updatedAt: nextStamp()
+                identity: identity, updatedAt: nextStamp(), playbackRate: rateParam
             )
             try await client.submitTVState(bytes)
             // Mirror locally at once; the next poll confirms.
             let record = try TV.state(inEnvelopeBytes: bytes)
             tvState = NodeTVState(
                 item_id: record.itemId.twHex, status: record.status,
-                position_seconds: record.positionSeconds, stamped_at: record.stampedAt,
+                position_seconds: record.positionSeconds,
+                playback_rate: TV.playbackRateEffective(record.playbackRate),
+                stamped_at: record.stampedAt,
                 remote_member_pubkey: record.remoteMemberPubkey.twHex,
                 remote_device_pubkey: record.remoteDevicePubkey.twHex,
                 session_id: record.sessionId.twHex, updated_at: record.updatedAt,
@@ -5149,6 +5157,21 @@ public final class AppModel: ObservableObject {
             remoteMember: hexData(state.remote_member_pubkey),
             remoteDevice: hexData(state.remote_device_pubkey),
             sessionId: hexData(state.session_id)
+        )
+    }
+
+    /// Holder-only: set shared playback speed (TvState field 12).
+    public func setTVPlaybackRate(_ rate: Double) async {
+        guard let state = tvState, !TV.isOff(state) else { return }
+        let effective = TV.playbackRateEffective(rate)
+        guard effective != TV.playbackRateEffective(state.playback_rate) else { return }
+        await publishTVState(
+                itemId: hexData(state.item_id), status: state.status,
+                positionSeconds: tvLivePosition(),
+                remoteMember: hexData(state.remote_member_pubkey),
+                remoteDevice: hexData(state.remote_device_pubkey),
+                sessionId: hexData(state.session_id),
+                playbackRate: effective
         )
     }
 

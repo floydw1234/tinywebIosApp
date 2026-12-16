@@ -705,21 +705,24 @@ public enum Digests {
     /// SHA256("TWTV\0" || item_id raw || status lp ||
     /// position_seconds u64LE || stamped_at u64LE ||
     /// remote_member raw || remote_device raw || session_id raw ||
-    /// updated_at u64LE || actor_member raw || actor_device raw).
+    /// updated_at u64LE || actor_member raw || actor_device raw ||
+    /// playback_rate f64LE (0/absent = 1.0)).
     public static func tvStateDigest(state: TvState) throws -> Data {
         try tvStateDigest(
             itemId: state.itemId, status: state.status,
             positionSeconds: state.positionSeconds, stampedAt: state.stampedAt,
             remoteMemberPubkey: state.remoteMemberPubkey, remoteDevicePubkey: state.remoteDevicePubkey,
             sessionId: state.sessionId, updatedAt: state.updatedAt,
-            actorMemberPubkey: state.actorMemberPubkey, actorDevicePubkey: state.actorDevicePubkey
+            actorMemberPubkey: state.actorMemberPubkey, actorDevicePubkey: state.actorDevicePubkey,
+            playbackRate: state.playbackRate
         )
     }
 
     public static func tvStateDigest(
         itemId: Data, status: String, positionSeconds: UInt64, stampedAt: UInt64,
         remoteMemberPubkey: Data, remoteDevicePubkey: Data, sessionId: Data,
-        updatedAt: UInt64, actorMemberPubkey: Data, actorDevicePubkey: Data
+        updatedAt: UInt64, actorMemberPubkey: Data, actorDevicePubkey: Data,
+        playbackRate: Double = 0
     ) throws -> Data {
         try requireEmptyOr16(itemId, "item_id")
         try requireEmptyOr16(sessionId, "session_id")
@@ -740,6 +743,7 @@ public enum Digests {
         parts.append(u64le(updatedAt))
         parts.append(actorMemberPubkey)
         parts.append(actorDevicePubkey)
+        parts.append(f64le(TV.playbackRateEffective(playbackRate)))
         return sha256(concat(parts))
     }
 

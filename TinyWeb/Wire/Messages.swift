@@ -951,7 +951,7 @@ public struct CallSignal: Equatable {
 /// (16 bytes, empty = off), status=2, position_seconds=3,
 /// stamped_at=4, remote_member_pubkey=5, remote_device_pubkey=6,
 /// session_id=7 (16 bytes), updated_at=8, actor_member_pubkey=9,
-/// actor_device_pubkey=10, signature=11.
+/// actor_device_pubkey=10, signature=11, playback_rate=12.
 public struct TvState: Equatable {
     public var itemId: Data
     public var status: String // "playing" | "paused" | "off"
@@ -964,18 +964,22 @@ public struct TvState: Equatable {
     public var actorMemberPubkey: Data
     public var actorDevicePubkey: Data
     public var signature: Data
+    /// Proto double field 12; 0 on the wire = effective 1.0×.
+    public var playbackRate: Double
 
     public init(
         itemId: Data = Data(), status: String = "off", positionSeconds: UInt64 = 0,
         stampedAt: UInt64 = 0, remoteMemberPubkey: Data = Data(), remoteDevicePubkey: Data = Data(),
         sessionId: Data = Data(), updatedAt: UInt64 = 0,
-        actorMemberPubkey: Data = Data(), actorDevicePubkey: Data = Data(), signature: Data = Data()
+        actorMemberPubkey: Data = Data(), actorDevicePubkey: Data = Data(), signature: Data = Data(),
+        playbackRate: Double = 0
     ) {
         self.itemId = itemId; self.status = status; self.positionSeconds = positionSeconds
         self.stampedAt = stampedAt; self.remoteMemberPubkey = remoteMemberPubkey
         self.remoteDevicePubkey = remoteDevicePubkey; self.sessionId = sessionId
         self.updatedAt = updatedAt; self.actorMemberPubkey = actorMemberPubkey
         self.actorDevicePubkey = actorDevicePubkey; self.signature = signature
+        self.playbackRate = playbackRate
     }
 
     public func encoded() -> Data {
@@ -991,6 +995,7 @@ public struct TvState: Equatable {
         w.writeBytesField(9, actorMemberPubkey)
         w.writeBytesField(10, actorDevicePubkey)
         w.writeBytesField(11, signature)
+        w.writeDoubleField(12, playbackRate)
         return w.data
     }
 
@@ -1011,6 +1016,7 @@ public struct TvState: Equatable {
             case (9, 2): actorMemberPubkey = try r.readLengthDelimited()
             case (10, 2): actorDevicePubkey = try r.readLengthDelimited()
             case (11, 2): signature = try r.readLengthDelimited()
+            case (12, 1): playbackRate = try r.readDouble()
             default: try r.skipField(wireType: tag.wireType)
             }
         }
