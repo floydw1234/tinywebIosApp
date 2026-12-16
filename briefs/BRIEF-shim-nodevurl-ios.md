@@ -89,6 +89,223 @@ logic and needs no change, because this slice's refusal happens
 client-side *before* any request is sent. Nothing here needs a
 new endpoint to say "no box configured".
 
+Verbatim copy from the box parser in `~/TinywebRust/rust/src/api.rs`
+(copied mechanically, not retyped; line range as of this copy).
+This slice adds, removes, and alters no row — ROUTES: none:
+
+`pub fn route(path: &str) -> Route` (api.rs:1114-1282):
+
+```rust
+pub fn route(path: &str) -> Route {
+    match path {
+        "/gossip/message" => Route::GossipMessage,
+        "/gossip/peers" => Route::GossipPeers,
+        "/health" => Route::Health,
+        "/node/info" => Route::NodeInfo,
+        "/messages/submit" => Route::SubmitMessage,
+        "/messages/recent" => Route::RecentMessages,
+        "/messages/conversation" => Route::Conversation,
+        "/messages/conversations" => Route::Conversations,
+        "/users" => Route::Users,
+        "/location/update" => Route::LocationUpdate,
+        "/auth/login" => Route::Login,
+        "/enroll/begin" => Route::EnrollBegin,
+        "/enroll/approve" => Route::EnrollApprove,
+        "/enroll/status" => Route::EnrollStatus,
+        "/enroll/pending" => Route::EnrollPending,
+        "/enroll/presence-challenge" => Route::EnrollPresenceChallenge,
+        "/enroll/backup-approve" => Route::EnrollBackupApprove,
+        "/enroll/remote-invite" => Route::EnrollRemoteInvite,
+        "/enroll/remote-invite/cancel" => Route::EnrollRemoteInviteCancel,
+        "/enroll/remote-redeem" => Route::EnrollRemoteRedeem,
+        "/family/remote-add" => Route::FamilyRemoteAdd,
+        "/neighborhood/organizer" => Route::NeighborhoodOrganizer,
+        "/members/backup-key" => Route::MembersBackupKey,
+        "/setup/founder" => Route::SetupFounder,
+        "/setup/status" => Route::SetupStatus,
+        "/groups" => Route::Groups,
+        "/content/submit" => Route::ContentSubmit,
+        "/content/recent" => Route::ContentRecent,
+        "/devices" => Route::Devices,
+        "/devices/revoke" => Route::RevokeDevice,
+        "/household/devices" => Route::HouseholdDevices,
+        "/events" => Route::Events,
+        "/reactions" => Route::Reactions,
+        "/locations" => Route::Locations,
+        "/household/config" => Route::HouseholdConfig,
+        "/family/parent-links" => Route::FamilyParentLinks,
+        "/family/roles" => Route::FamilyRoles,
+        "/family/visibility" => Route::FamilyVisibility,
+        "/monitoring/conversations" => Route::MonitoringConversations,
+        "/monitoring/thread" => Route::MonitoringThread,
+        "/monitoring/messages" => Route::MonitoringMessages,
+        "/monitoring/flags" => Route::MonitoringFlags,
+        "/family/monitoring" => Route::FamilyMonitoring,
+        "/family/box-capabilities" => Route::FamilyBoxCapabilities,
+        "/family/remove" => Route::FamilyRemove,
+        "/watch/items" => Route::WatchItems,
+        "/watch/progress" => Route::WatchProgress,
+        "/watch/stream-token" => Route::WatchStreamToken,
+        "/calls/signals" => Route::CallSignals,
+        "/calls/turn-credentials" => Route::CallTurnCredentials,
+        "/calls/stats" => Route::CallStats,
+        "/push/register" => Route::PushRegister,
+        "/push/unregister" => Route::PushUnregister,
+        "/watch/tv" => Route::WatchTv,
+        "/watch/couch" => Route::WatchCouch,
+        "/watch/chat" => Route::WatchChat,
+        "/missed-notes" => Route::MissedNotes,
+        "/games" => Route::Games,
+        "/game-chat" => Route::GameChat,
+        "/photo-comments" => Route::PhotoComments,
+        "/photo-posts" => Route::PhotoPosts,
+        "/events/rsvps" => Route::EventRsvps,
+        "/lobby/presence" => Route::LobbyPresence,
+        "/lobby/signals" => Route::LobbySignals,
+        "/announcements" => Route::Announcements,
+        "/chores" => Route::Chores,
+        "/sync/fingerprint" => Route::SyncFingerprint,
+        "/sync/checkin" => Route::SyncCheckin,
+        "/sync/digests" => Route::SyncDigests,
+        "/sync/pull" => Route::SyncPull,
+        "/sync/blob-fingerprint" => Route::SyncBlobFingerprint,
+        "/sync/blob-ids" => Route::SyncBlobIds,
+        "/sync/blob" => Route::SyncBlob,
+        "/sync/status" => Route::SyncStatus,
+        "/sync/peers" => Route::SyncPeers,
+        "/sync/roster" => Route::SyncRoster,
+        "/sync/pair/request" => Route::SyncPairRequest,
+        "/sync/pair/pending" => Route::SyncPairPending,
+        "/sync/pair/approve" => Route::SyncPairApprove,
+        "/sync/pair/deny" => Route::SyncPairDeny,
+        "/sync/pair/status" => Route::SyncPairStatus,
+        "/sync/message-digests" => Route::SyncMessageDigests,
+        "/sync/message-pull" => Route::SyncMessagePull,
+        "/neighborhood/members" => Route::NeighborhoodMembers,
+        "/neighborhood/admit" => Route::NeighborhoodAdmit,
+        "/neighborhood/accept" => Route::NeighborhoodAccept,
+        "/neighborhood/found" => Route::NeighborhoodFound,
+        "/neighborhood/clan" => Route::NeighborhoodClan,
+        "/neighborhood/remove" => Route::NeighborhoodRemove,
+        "/neighborhood/withdraw" => Route::NeighborhoodWithdraw,
+        "/neighborhood/decline" => Route::NeighborhoodDecline,
+        "/neighborhood/invite" => Route::NeighborhoodInvite,
+        "/neighborhood/roster" => Route::NeighborhoodRoster,
+        "/neighborhood/visit/knock" => Route::NeighborhoodVisitKnock,
+        "/neighborhood/visit/admit" => Route::NeighborhoodVisitAdmit,
+        "/neighborhood/visit/deny" => Route::NeighborhoodVisitDeny,
+        "/neighborhood/visit/leave" => Route::NeighborhoodVisitLeave,
+        "/neighborhood/visit/revoke" => Route::NeighborhoodVisitRevoke,
+        "/neighborhood/visits" => Route::NeighborhoodVisits,
+        "/frontdoor/inbox/deliver" => Route::FrontdoorDeliver,
+        "/frontdoor/inbox/redeem" => Route::FrontdoorRedeem,
+        "/frontdoor/inbox" => Route::FrontdoorInbox,
+        "/frontdoor/inbox/accept" => Route::FrontdoorAccept,
+        "/frontdoor/inbox/decline" => Route::FrontdoorDecline,
+        "/frontdoor/inbox/declined" => Route::FrontdoorDeclined,
+        _ => {
+            if let Some(rest) = path.strip_prefix("/blobs/") {
+                if !rest.is_empty() && !rest.contains('/') {
+                    return Route::Blob {
+                        blob_id: rest.to_string(),
+                    };
+                }
+            }
+            if let Some(rest) = path.strip_prefix("/events/") {
+                if !rest.is_empty() && !rest.contains('/') {
+                    return Route::Event {
+                        event_id: rest.to_string(),
+                    };
+                }
+            }
+            if let Some(rest) = path.strip_prefix("/watch/items/") {
+                if !rest.is_empty() && !rest.contains('/') {
+                    return Route::WatchItem {
+                        item_id: rest.to_string(),
+                    };
+                }
+            }
+            if let Some(rest) = path.strip_prefix("/groups/") {
+                let parts: Vec<&str> = rest.split('/').collect();
+                match parts.as_slice() {
+                    [id, "share-recipients"] if !id.is_empty() => {
+                        return Route::GroupShareRecipients {
+                            group_id: id.to_string(),
+                        };
+                    }
+                    [id, "members"] if !id.is_empty() => {
+                        return Route::GroupMembers {
+                            group_id: id.to_string(),
+                        };
+                    }
+                    [id, "members", member] if !id.is_empty() && !member.is_empty() => {
+                        return Route::GroupMember {
+                            group_id: id.to_string(),
+                            member: member.to_string(),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(rest) = path.strip_prefix("/location/history/") {
+                if !rest.is_empty() && !rest.contains('/') {
+                    return Route::LocationHistory {
+                        user_id: rest.to_string(),
+                    };
+                }
+            }
+            if let Some(rest) = path.strip_prefix("/location/") {
+                if !rest.is_empty() && !rest.contains('/') {
+                    return Route::Location {
+                        user_id: rest.to_string(),
+                    };
+                }
+            }
+            Route::NotFound
+        }
+    }
+}
+```
+
+`fn founding_validate_box` (api.rs:10769-10801) — the server-side
+box-URL validation this slice's client-side refusal precedes:
+
+```rust
+fn founding_validate_box(
+    base_url: &str,
+) -> std::result::Result<(Option<String>, Option<String>), String> {
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(10))
+        .tls_config(crate::tls_ureq::observed_client_config(std::sync::Arc::clone(&observed)))
+        .build();
+    let base = base_url.trim().trim_end_matches('/');
+    let info: serde_json::Value = agent
+        .get(&format!("{base}/node/info"))
+        .call()
+        .map_err(|e| format!("target /node/info: {e}"))?
+        .into_json()
+        .map_err(|e| format!("target /node/info bad JSON: {e}"))?;
+    if info.get("service").and_then(|v| v.as_str()) != Some("tinyweb") {
+        return Err("target /node/info is not a tinyweb box".to_string());
+    }
+    let datasets: serde_json::Value = agent
+        .get(&format!("{base}/datasets"))
+        .call()
+        .map_err(|e| format!("target /datasets: {e}"))?
+        .into_json()
+        .map_err(|e| format!("target /datasets bad JSON: {e}"))?;
+    let founder = datasets
+        .as_array()
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.get("founder_pubkey"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let pin = observed.lock().ok().and_then(|slot| slot.clone());
+    Ok((founder, pin))
+}
+```
+
 ## What changes (iOS touch list)
 
 - `TinyWeb/Protocol/Client.swift` — delete
