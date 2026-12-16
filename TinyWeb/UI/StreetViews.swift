@@ -17,6 +17,15 @@ struct StreetView: View {
                     if let err = model.neighborhoodMembersError {
                         Text(err).font(.footnote).foregroundStyle(.red)
                     }
+                    if let notice = model.streetVisitNotice {
+                        Text(notice).font(.footnote).foregroundStyle(.tint)
+                    }
+                    if model.isClanAdmin, !model.hostPendingVisits.isEmpty {
+                        Text("Knocks at your door").font(.headline)
+                        ForEach(model.hostPendingVisits) { visit in
+                            hostPendingCard(visit)
+                        }
+                    }
                     if model.streetHouses.isEmpty {
                         Text("No houses on this street yet. When another family joins the neighborhood, their house will appear here.")
                             .font(.subheadline).foregroundStyle(.secondary)
@@ -32,6 +41,30 @@ struct StreetView: View {
         }
         .navigationTitle(model.neighborhoodName ?? "Street")
         .task { await model.loadNeighborhoodMembers() }
+    }
+
+    private func hostPendingCard(_ visit: NeighborhoodGuestVisit) -> some View {
+        let guestName = model.streetHouses.first {
+            $0.householdFounderPubkey == visit.visitor_household_founder_pubkey
+        }?.householdName ?? "A family"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(guestName).font(.headline)
+            Text("Waiting for you to let them in.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button("Admit") {
+                    Task { await model.admitHostVisit(visit) }
+                }
+                .disabled(model.streetVisitBusy)
+                Button("Decline", role: .cancel) {
+                    Task { await model.denyHostVisit(visit) }
+                }
+                .disabled(model.streetVisitBusy)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
     }
 
     @ViewBuilder
@@ -96,7 +129,13 @@ struct StreetHouseView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let house, house.isVisitable {
                         header(house)
-                        Text("You knocked and are visiting the \(house.householdName) house. Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos.")
+                        if let err = model.streetVisitError {
+                            Text(err).font(.footnote).foregroundStyle(.red)
+                        }
+                        if model.streetVisitBusy {
+                            Text("Knocking…").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Text(visitBodyText(for: house))
                             .font(.subheadline).foregroundStyle(.secondary)
                         NavigationLink(value: HouseDestination.livingRoom) {
                             HStack(spacing: 12) {
@@ -129,7 +168,23 @@ struct StreetHouseView: View {
             }
         }
         .navigationTitle(house?.householdName ?? "House")
-        .task { await model.loadNeighborhoodMembers() }
+        .task {
+            await model.loadNeighborhoodMembers()
+            await model.beginStreetHouseVisit(hostHouseholdFounderHex: founderPubkey)
+        }
+    }
+
+    private func visitBodyText(for house: StreetHouse) -> String {
+        let bulletin =
+            "Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos."
+        switch model.streetVisit?.status {
+        case "pending":
+            return "Knock sent — waiting for the host family to let you in. \(bulletin)"
+        case "active":
+            return "You knocked and are visiting the \(house.householdName) house. \(bulletin)"
+        default:
+            return "You knocked and are visiting the \(house.householdName) house. \(bulletin)"
+        }
     }
 
     private func header(_ house: StreetHouse) -> some View {

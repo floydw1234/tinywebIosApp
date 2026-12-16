@@ -1117,6 +1117,48 @@ public enum Digests {
             u64le(declinedAt),
         ]))
     }
+
+    /// `SHA256("TWVISITKNOCK\0" || visitor (32) || visitor_household_founder (32) ||
+    /// host_household_founder (32) || knocked_at (u64 LE))`
+    public static func neighborhoodVisitKnockDigest(
+        visitor: Data,
+        visitorHouseholdFounder: Data,
+        hostHouseholdFounder: Data,
+        knockedAt: UInt64
+    ) throws -> Data {
+        try require32(visitor, .invalidMemberPubkeyLength)
+        try require32(visitorHouseholdFounder, .invalidMemberPubkeyLength)
+        try require32(hostHouseholdFounder, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWVISITKNOCK\0".utf8),
+            visitor,
+            visitorHouseholdFounder,
+            hostHouseholdFounder,
+            u64le(knockedAt),
+        ]))
+    }
+
+    /// `SHA256("TWVISITADMIT\0" || SHA256(visit_id) || visitor (32) ||
+    /// host_household_founder (32) || admitted_at (u64 LE) ||
+    /// expires_at (u64 LE, 0 when none))`
+    public static func neighborhoodVisitAdmitDigest(
+        visitId: String,
+        visitor: Data,
+        hostHouseholdFounder: Data,
+        admittedAt: UInt64,
+        expiresAt: UInt64?
+    ) throws -> Data {
+        try require32(visitor, .invalidMemberPubkeyLength)
+        try require32(hostHouseholdFounder, .invalidMemberPubkeyLength)
+        return sha256(concat([
+            Data("TWVISITADMIT\0".utf8),
+            sha256(Data(visitId.utf8)),
+            visitor,
+            hostHouseholdFounder,
+            u64le(admittedAt),
+            u64le(expiresAt ?? 0),
+        ]))
+    }
 }
 
 /// Group sender-session ratchet primitives, byte mirrors of

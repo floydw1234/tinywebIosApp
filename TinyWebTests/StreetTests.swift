@@ -365,3 +365,70 @@ final class StreetNavigationTests: XCTestCase {
         XCTAssertTrue(model.streetHouses[1].isYours)
     }
 }
+
+final class NeighborhoodVisitWireTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        SodiumKit.initialize()
+    }
+
+    func testVisitKnockDigestRoundTrip() throws {
+        let visitor = try SodiumKit.generateSignKeyPair()
+        let hostFounder = Data(repeating: 0xcc, count: 32)
+        let visitorFounder = try TinyWebHex.decode(visitor.publicKey.twHex)
+        let digest = try Digests.neighborhoodVisitKnockDigest(
+            visitor: visitor.publicKey,
+            visitorHouseholdFounder: visitorFounder,
+            hostHouseholdFounder: hostFounder,
+            knockedAt: 1_700_000_000)
+        let sig = try SodiumKit.signDetached(message: digest, secretKey: visitor.secretKey)
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: sig, message: digest, publicKey: visitor.publicKey))
+    }
+
+    func testVisitAdmitDigestAndBodyFields() throws {
+        let visitId = String(repeating: "ab", count: 32)
+        let visitor = Data(repeating: 0x11, count: 32)
+        let host = Data(repeating: 0x22, count: 32)
+        let digest = try Digests.neighborhoodVisitAdmitDigest(
+            visitId: visitId, visitor: visitor, hostHouseholdFounder: host,
+            admittedAt: 99, expiresAt: nil)
+        XCTAssertEqual(digest.count, 32)
+        let body = NeighborhoodVisitWire.admitBody(
+            visitId: visitId, admittedAt: 99, admitSignatureHex: "aa", expiresAt: nil)
+        XCTAssertEqual(body["visit_id"] as? String, visitId)
+        XCTAssertEqual(body["admitted_at"] as? UInt64, 99)
+    }
+
+    func testKnockBodyLowercasesPubkeys() {
+        let body = NeighborhoodVisitWire.knockBody(
+            visitorMemberHex: String(repeating: "A", count: 64),
+            visitorHouseholdFounderHex: String(repeating: "B", count: 64),
+            hostHouseholdFounderHex: String(repeating: "C", count: 64),
+            knockedAt: 42,
+            knockSignatureHex: String(repeating: "D", count: 128))
+        XCTAssertEqual(body["visitor_member_pubkey"] as? String, String(repeating: "a", count: 64))
+        XCTAssertEqual(body["knocked_at"] as? UInt64, 42)
+    }
+
+    func testGuestVisitDecodesBoxJson() throws {
+        let visitId = String(repeating: "11", count: 32)
+        let json = """
+        {"visit_id":"\(visitId)","visitor_member_pubkey":"\(String(repeating: "a", count: 64))",\
+        "visitor_household_founder_pubkey":"\(String(repeating: "b", count: 64))",\
+        "host_household_founder_pubkey":"\(String(repeating: "c", count: 64))",\
+        "status":"pending","knocked_at":1700000000,"knock_signature":"\(String(repeating: "d", count: 128))"}
+        """
+        let visit = try JSONDecoder().decode(NeighborhoodGuestVisit.self, from: Data(json.utf8))
+        XCTAssertEqual(visit.status, "pending")
+        XCTAssertEqual(visit.knocked_at, 1_700_000_000)
+        XCTAssertNil(visit.admit_signature)
+    }
+
+    func testDenyBodyIsVisitIdOnly() {
+        let body = NeighborhoodVisitWire.visitIdBody(visitId: "deadbeef")
+        XCTAssertEqual(body.count, 1)
+        XCTAssertEqual(body["visit_id"] as? String, "deadbeef")
+    }
+}
