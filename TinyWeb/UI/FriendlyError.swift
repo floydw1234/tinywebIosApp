@@ -79,6 +79,9 @@ public enum FriendlyError {
     // MARK: Classification
 
     private static func classify(_ error: Error) -> String {
+        if error is FamilyStoreOpenException {
+            return FamilyStoreOpenException.blockingMessage
+        }
         if let clientError = error as? TinyWebClientError {
             return classify(clientError)
         }

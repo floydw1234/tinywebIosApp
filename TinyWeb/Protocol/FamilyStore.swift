@@ -112,11 +112,42 @@ public struct FamilyPersistedState: Codable, Equatable {
 public protocol FamilyPersisting {
     func loadState() throws -> FamilyPersistedState?
     func saveState(_ state: FamilyPersistedState) throws
+    /// Deletes the persisted record. The explicit erase path for a
+    /// record that could not be opened; never called on a healthy
+    /// open by any automatic flow.
+    func eraseState() throws
 }
 
 public enum FamilyStoreError: Error, Equatable {
     case unknownFamily(String)
     case malformedState
+}
+
+/// The persisted family store is present but cannot be opened or
+/// parsed. This is fatal, never an empty store: the caller must show
+/// `blockingMessage` and must not write over the unreadable record or
+/// act on an assumed identity. Technical detail stays in
+/// `causeDescription` for logs only. Mirrors the Android slice's
+/// `FamilyStoreOpenException` (shim-familystore-fatal-visible).
+public struct FamilyStoreOpenException: Error, Equatable {
+    public static let blockingMessage =
+        "TinyWeb can't open the saved families on this phone. Nothing was erased. "
+        + "Try again — if this keeps showing, erase the saved families and join again."
+
+    /// Technical detail for log lines only; never shown.
+    public let causeDescription: String
+
+    public init(causeDescription: String) {
+        self.causeDescription = causeDescription
+    }
+
+    public init(cause: Error) {
+        self.causeDescription = "\(cause)"
+    }
+}
+
+extension FamilyStoreOpenException: LocalizedError {
+    public var errorDescription: String? { Self.blockingMessage }
 }
 
 /// Keychain persistence: one JSON item holding every family
@@ -146,6 +177,10 @@ public struct KeychainFamilyPersisting: FamilyPersisting {
         let data = try encoder.encode(state)
         try KeychainStore.save(data: data, account: Self.familiesAccount)
     }
+
+    public func eraseState() throws {
+        try KeychainStore.delete(account: Self.familiesAccount)
+    }
 }
 
 /// In-memory persistence for unit tests (no Keychain).
@@ -163,6 +198,11 @@ public final class InMemoryFamilyPersisting: FamilyPersisting {
     public func saveState(_ newState: FamilyPersistedState) throws {
         lock.lock(); defer { lock.unlock() }
         state = newState
+    }
+
+    public func eraseState() throws {
+        lock.lock(); defer { lock.unlock() }
+        state = nil
     }
 }
 
@@ -182,14 +222,111 @@ public final class FamilyStore {
     private let lock = NSLock()
     private var state: FamilyPersistedState
     private var didMigrate = false
+    private var storedOpenFailure: FamilyStoreOpenException?
 
+    /// Non-nil only on a failed-open instance (see `failedOpen`):
+    /// the persisted record could not be opened, reads see no
+    /// families, and every write throws the stored
+    /// `FamilyStoreOpenException` until `reopen()` succeeds or the
+    /// record is explicitly erased with `eraseAll()`.
+    public var openFailure: FamilyStoreOpenException? {
+        lock.lock(); defer { lock.unlock() }
+        return storedOpenFailure
+    }
+
+    /// Opens the persisted store. Absent store (the persisting
+    /// layer returns nil — fresh install) loads as an empty family
+    /// list. A present-but-unreadable store — any persisting throw:
+    /// Keychain failure other than not-found, or a JSON decode
+    /// failure with no record dropped — throws
+    /// `FamilyStoreOpenException`; no empty substitute is produced.
     public init(
         persisting: FamilyPersisting = KeychainFamilyPersisting(),
         legacyStore: EnrollmentStoring? = nil
     ) throws {
         self.persisting = persisting
         self.legacyStore = legacyStore
-        self.state = try persisting.loadState() ?? FamilyPersistedState()
+        self.storedOpenFailure = nil
+        do {
+            self.state = try persisting.loadState() ?? FamilyPersistedState()
+        } catch let failure as FamilyStoreOpenException {
+            throw failure
+        } catch {
+            throw FamilyStoreOpenException(cause: error)
+        }
+    }
+
+    private init(
+        persisting: FamilyPersisting,
+        legacyStore: EnrollmentStoring?,
+        state: FamilyPersistedState,
+        openFailure: FamilyStoreOpenException?
+    ) {
+        self.persisting = persisting
+        self.legacyStore = legacyStore
+        self.state = state
+        self.storedOpenFailure = openFailure
+    }
+
+    /// A store whose persisted record could not be opened: it keeps
+    /// the real persisting layer (so `reopen()` can succeed later)
+    /// but refuses every write until then. App-level construction
+    /// converts a throwing `init` into this so the app model can
+    /// hold the instance behind its blocking gate — it never acts
+    /// as a usable empty store.
+    static func failedOpen(
+        persisting: FamilyPersisting,
+        legacyStore: EnrollmentStoring?,
+        failure: FamilyStoreOpenException
+    ) -> FamilyStore {
+        FamilyStore(
+            persisting: persisting, legacyStore: legacyStore,
+            state: FamilyPersistedState(), openFailure: failure)
+    }
+
+    /// Marks this instance failed-open (used when migration at
+    /// construction time proves the legacy record unreadable): any
+    /// in-memory state is dropped so no assumed identity remains.
+    func enterFailedOpen(_ failure: FamilyStoreOpenException) {
+        lock.lock(); defer { lock.unlock() }
+        state = FamilyPersistedState()
+        storedOpenFailure = failure
+        didMigrate = false
+    }
+
+    /// Re-reads the persisted record after a failed open (the
+    /// blocking screen's Retry). Success replaces the state and
+    /// clears the failure; failure stays failed-open and rethrows
+    /// the open exception. A no-op on a healthy store.
+    public func reopen() throws {
+        lock.lock(); defer { lock.unlock() }
+        guard storedOpenFailure != nil else { return }
+        let loaded: FamilyPersistedState?
+        do {
+            loaded = try persisting.loadState()
+        } catch let failure as FamilyStoreOpenException {
+            storedOpenFailure = failure
+            throw failure
+        } catch {
+            let failure = FamilyStoreOpenException(cause: error)
+            storedOpenFailure = failure
+            throw failure
+        }
+        state = loaded ?? FamilyPersistedState()
+        storedOpenFailure = nil
+        didMigrate = false
+    }
+
+    /// Deletes the persisted record at its owner and resets to the
+    /// absent (fresh-install) state. This is the only path that
+    /// discards an unreadable record; callers invoke it only from
+    /// the explicit erase action behind the blocking gate.
+    public func eraseAll() throws {
+        lock.lock(); defer { lock.unlock() }
+        try persisting.eraseState()
+        state = FamilyPersistedState()
+        storedOpenFailure = nil
+        didMigrate = false
     }
 
     /// Production store: Keychain families + Keychain legacy.
@@ -200,9 +337,11 @@ public final class FamilyStore {
         )
     }
 
-    /// In-memory store for tests and as a non-failing fallback:
-    /// its persistence only ever reads its own memory, so
-    /// loading it cannot throw.
+    /// In-memory store for tests and explicit dependency
+    /// injection: its persistence only ever reads its own memory,
+    /// so loading it cannot throw. Production never substitutes
+    /// this for a failed open — a failed open enters the app
+    /// model's blocking gate instead.
     public static func inMemory(legacyStore: EnrollmentStoring?) -> FamilyStore {
         try! FamilyStore(
             persisting: InMemoryFamilyPersisting(), legacyStore: legacyStore
@@ -248,29 +387,70 @@ public final class FamilyStore {
     @discardableResult
     public func migrateIfNeeded(defaultNodeURL: URL) throws -> FamilyRecord? {
         lock.lock()
+        let failure = storedOpenFailure
         let needsMigration = !didMigrate && state.families.isEmpty
         lock.unlock()
+        if let failure { throw failure }
         guard needsMigration, let legacyStore else { return nil }
-        let legacyMeta = try legacyStore.loadMeta()
+        // Absent legacy meta (nil) is a fresh install: no migration.
+        // Present-but-unreadable legacy is the same fatal class as
+        // an unreadable family record — it never migrates to "no
+        // identity".
+        let legacyMeta: EnrollmentMeta?
+        do {
+            legacyMeta = try legacyStore.loadMeta()
+        } catch let failure as FamilyStoreOpenException {
+            throw failure
+        } catch {
+            throw FamilyStoreOpenException(cause: error)
+        }
         lock.lock(); defer { lock.unlock() }
-        didMigrate = true
-        guard state.families.isEmpty, let legacyMeta else { return nil }
-        let record = FamilyRecord(
-            nodeURLString: defaultNodeURL.absoluteString,
-            meta: legacyMeta,
-            memberSeed: try legacyStore.loadMemberSeed(),
-            deviceSeed: try legacyStore.loadDeviceSeed()
-        )
+        guard state.families.isEmpty, let legacyMeta else {
+            didMigrate = true
+            return nil
+        }
+        let record: FamilyRecord
+        do {
+            record = FamilyRecord(
+                nodeURLString: defaultNodeURL.absoluteString,
+                meta: legacyMeta,
+                memberSeed: try legacyStore.loadMemberSeed(),
+                deviceSeed: try legacyStore.loadDeviceSeed()
+            )
+        } catch let failure as FamilyStoreOpenException {
+            throw failure
+        } catch {
+            throw FamilyStoreOpenException(cause: error)
+        }
+        let priorState = state
         state.families = [record]
         state.activeFamilyId = record.id
         state.legacyFamilyId = record.id
-        try persisting.saveState(state)
+        do {
+            try persisting.saveState(state)
+        } catch {
+            // Persist failure is not an open failure and migrates
+            // nothing: restore the prior state so a retry really
+            // retries, and let the raw error propagate.
+            state = priorState
+            throw error
+        }
+        didMigrate = true
         return record
     }
 
     // MARK: Writing
 
+    /// Write refusal while failed-open. Callers hold `lock`.
+    private func ensureOpenLocked() throws {
+        if let storedOpenFailure { throw storedOpenFailure }
+    }
+
     private func persistLocked() throws {
+        // The one writer funnel refuses while failed-open: no write
+        // path can overwrite an unreadable record with in-memory
+        // defaults.
+        try ensureOpenLocked()
         try persisting.saveState(state)
     }
 
@@ -291,6 +471,7 @@ public final class FamilyStore {
     /// enrollment flow rewrites them).
     public func updateFamily(_ record: FamilyRecord) throws {
         lock.lock(); defer { lock.unlock() }
+        try ensureOpenLocked()
         guard let index = state.families.firstIndex(where: { $0.id == record.id }) else {
             throw FamilyStoreError.unknownFamily(record.id)
         }
@@ -310,6 +491,7 @@ public final class FamilyStore {
     /// Points the phone at another family already on it.
     public func setActive(id: String) throws {
         lock.lock(); defer { lock.unlock() }
+        try ensureOpenLocked()
         guard state.families.contains(where: { $0.id == id }) else {
             throw FamilyStoreError.unknownFamily(id)
         }
@@ -376,7 +558,12 @@ public final class FamilyStore {
         if state.activeFamilyId == familyId {
             state.activeFamilyId = state.families.first?.id
         }
-        try persistLocked()
+        do {
+            try persistLocked()
+        } catch {
+            lock.unlock()
+            throw error
+        }
         lock.unlock()
         if wasLegacy { try legacyStore?.resetEnrollment() }
     }
@@ -385,6 +572,7 @@ public final class FamilyStore {
         familyId: String, change: (inout FamilyRecord) -> Void
     ) throws {
         lock.lock(); defer { lock.unlock() }
+        try ensureOpenLocked()
         guard let index = state.families.firstIndex(where: { $0.id == familyId }) else {
             throw FamilyStoreError.unknownFamily(familyId)
         }
