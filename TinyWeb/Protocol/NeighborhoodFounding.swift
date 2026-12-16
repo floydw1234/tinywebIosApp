@@ -77,6 +77,34 @@ public struct NeighborhoodMemberMutationResponse: Codable, Equatable {
     public var error: String?
 }
 
+/// Whether a successful box answer proves the local neighborhood
+/// record is stale: the box reports no neighborhood at all, or a
+/// non-empty member list (from either neighborhood endpoint) that
+/// does not show this family as an active or pending member.
+/// An empty roster while the box still reports a neighborhood is
+/// not proof of removal: right after founding (and whenever the
+/// two endpoints disagree) the roster can lag the config, and
+/// reconcile must never delete a neighborhood the box still has
+/// or one that is mid-founding. Pure and total — callers must
+/// only consult it after a successful load, never on a transport
+/// or box error, so a box that is merely unreachable can never
+/// wipe the phone's record.
+public enum NeighborhoodStaleCheck {
+    public static func shouldForgetNeighborhood(
+        clanConfig: ClanConfig?,
+        members: [NeighborhoodMemberRow],
+        myHouseholdFounderPubkey: String?
+    ) -> Bool {
+        guard let me = myHouseholdFounderPubkey, !me.isEmpty else { return false }
+        guard clanConfig != nil else { return true }
+        guard !members.isEmpty else { return false }
+        return !members.contains {
+            $0.household_founder_pubkey == me
+                && ($0.status == "active" || $0.status == "pending")
+        }
+    }
+}
+
 public struct FrontDoorInvite: Codable, Equatable, Identifiable {
     public var invite_id: String
     public var neighborhood_name: String

@@ -1442,6 +1442,8 @@ public final class AppModel: ObservableObject {
         familyPermissionsError = nil; isLoadingFamilyPermissions = false
         syncStatus = nil; syncStatusError = nil
         games = []; openGameIdHex = ""; gameChatLines = []
+        neighborhoodMembers = []; neighborhoodMembersError = nil
+        neighborhoodMembersNotice = nil; cachedClanConfig = nil
         stopGamePolling()
         groupCallRostersByGroup = [:]
         reactionsByTarget = [:]; resolvedReactions = []; lastReactionUpdatedAt = [:]
@@ -2879,13 +2881,128 @@ public final class AppModel: ObservableObject {
         neighborhoodMembersError = nil
         do {
             let reply = try await client.getNeighborhoodMembers()
-            neighborhoodMembers = reply.members
-            if let clan = try await client.getNeighborhoodClan().clan_config {
+            let clanReply = try await client.getNeighborhoodClan()
+            // Reconcile: both box answers arrived, so a box that
+            // reports no neighborhood — or a member list without
+            // this family on it — proves the local record is stale.
+            // A failed load never reaches this check, so an
+            // unreachable box can never wipe the phone's record.
+            // Consult both rosters the box sent: the clan reply
+            // carries its own member list, and either one showing
+            // this family (or both being empty while a config is
+            // present, e.g. mid-founding) proves the record live.
+            if NeighborhoodStaleCheck.shouldForgetNeighborhood(
+                clanConfig: clanReply.clan_config,
+                members: reply.members + (clanReply.members ?? []),
+                myHouseholdFounderPubkey: myPubkeyHex),
+               let staleId = activeFamilyId {
+                await removeLocalNeighborhoodRecord(
+                    id: staleId,
+                    notice: "That neighborhood is no longer on your box, so it has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
+                return
+            }
+            neighborhoodMembers = reply.members.isEmpty
+                ? (clanReply.members ?? reply.members) : reply.members
+            if let clan = clanReply.clan_config {
                 cachedClanConfig = clan
             }
         } catch {
             neighborhoodMembersError = Self.foundingBoxMessage(for: error)
         }
+    }
+
+    /// True whenever a neighborhood is on screen: the local-forget
+    /// action is offered for every neighborhood this phone displays,
+    /// never gated on the box member list or box founder status —
+    /// that gating is exactly what stranded a stale neighborhood.
+    public var canForgetNeighborhoodLocally: Bool { isClanFamily }
+
+    /// Local-forget button wording: the neighborhood founder sees
+    /// the dissolve wording; the local behavior is identical.
+    public var forgetNeighborhoodButtonTitle: String {
+        isNeighborhoodFounder
+            ? "Dissolve neighborhood"
+            : "Delete this neighborhood from this phone"
+    }
+
+    /// Deletes the neighborhood from this phone only. The local
+    /// record and every cached neighborhood surface go first, with
+    /// no server round-trip; the best-effort server call
+    /// (`POST /neighborhood/withdraw`, captured before the removal)
+    /// fires afterwards and its failure is ignored — it can never
+    /// block or roll back the local forget. `serverCall` is a test
+    /// seam for that best-effort call.
+    public func forgetNeighborhoodLocally(
+        serverCall: (() async throws -> Void)? = nil
+    ) async {
+        guard let record = activeFamily, record.isClan else { return }
+        let name = cachedClanConfig?.neighborhood_name
+        let bestEffort: () async -> Void
+        if let serverCall {
+            bestEffort = { try? await serverCall() }
+        } else if let client = signedClient, let me = myPubkeyHex,
+                  let identity = try? enrollmentManager.identity(),
+                  let founder = cachedClanConfig?.neighborhood_founder_pubkey
+                    ?? neighborhoodMembers.first?.neighborhood_founder_pubkey {
+            bestEffort = {
+                let removedAt = UInt64(Date().timeIntervalSince1970)
+                guard let sig = try? NeighborhoodFoundingCrypto.withdrawSignature(
+                    neighborhoodFounderHex: founder,
+                    householdFounderHex: me,
+                    removedAt: removedAt,
+                    signer: identity) else { return }
+                _ = try? await client.withdrawNeighborhoodMember(
+                    neighborhoodFounderPubkey: founder,
+                    householdFounderPubkey: me,
+                    removedAt: removedAt,
+                    signature: sig)
+            }
+        } else {
+            bestEffort = {}
+        }
+        let notice = name.map {
+            "“\($0)” has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
+        } ?? "The neighborhood has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
+        await removeLocalNeighborhoodRecord(id: record.id, notice: notice)
+        await bestEffort()
+    }
+
+    /// The one local-removal path, shared by the manual local
+    /// forget and the load-time reconcile: drops the neighborhood
+    /// record from the store, clears every cached neighborhood
+    /// surface (member list, neighborhood config, and — when the
+    /// neighborhood was active — the people, bulletin, messages,
+    /// photos and events loaded from it, via the per-family
+    /// teardown), deletes its group-session state file, switches
+    /// to the next remaining family, and leaves `notice` where the
+    /// returned "Start a neighborhood" card shows it.
+    private func removeLocalNeighborhoodRecord(id: String, notice: String) async {
+        let wasActive = familyStore.activeFamilyId == id
+        try? familyStore.removeFamily(id: id)
+        neighborhoodMembers = []
+        neighborhoodMembersError = nil
+        neighborhoodMembersNotice = nil
+        cachedClanConfig = nil
+        if wasActive {
+            if let next = familyStore.activeRecord {
+                activateFamily(next)
+                // Reload like `switchFamily(id:)` does: activation
+                // clears per-family state (roles included), so
+                // without this the Front Door founding gate
+                // (`isFamilyFounder`) stays false and founding
+                // looks still blocked after the forget.
+                await refreshAll()
+            } else {
+                familyGeneration += 1
+                signedClient = nil
+                meta = nil
+                clearPerFamilyUIState()
+                statusText = "Not enrolled yet."
+            }
+        }
+        try? FileManager.default.removeItem(at: groupStateFile(for: id))
+        foundingError = nil
+        foundingNotice = notice
     }
 
     /// Found a neighborhood. When the family has no name on the box
