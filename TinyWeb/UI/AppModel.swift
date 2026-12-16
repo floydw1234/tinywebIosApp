@@ -2967,38 +2967,54 @@ public final class AppModel: ObservableObject {
         await bestEffort()
     }
 
-    /// The one local-removal path, shared by the manual local
-    /// forget and the load-time reconcile: drops the neighborhood
-    /// record from the store, clears every cached neighborhood
-    /// surface (member list, neighborhood config, and — when the
-    /// neighborhood was active — the people, bulletin, messages,
-    /// photos and events loaded from it, via the per-family
-    /// teardown), deletes its group-session state file, switches
-    /// to the next remaining family, and leaves `notice` where the
-    /// returned "Start a neighborhood" card shows it.
+    /// The one local-clear path, shared by the manual local
+    /// forget and the load-time reconcile: clears every cached
+    /// neighborhood surface (member list, neighborhood config, and —
+    /// when the neighborhood was active — the people, bulletin,
+    /// messages, photos and events loaded from it, via the per-family
+    /// teardown), deletes that family's group-session state file, and
+    /// leaves `notice` where the returned "Start a neighborhood" card
+    /// shows it. The family record and enrollment stay on the phone:
+    /// an active neighborhood record becomes a home record again on
+    /// the primary box URL (never `removeFamily` on the family the
+    /// user is in). A non-active stale clan duplicate is dropped.
     private func removeLocalNeighborhoodRecord(id: String, notice: String) async {
+        guard let clanRecord = familyStore.record(id: id), clanRecord.isClan else {
+            try? familyStore.removeFamily(id: id)
+            neighborhoodMembers = []
+            neighborhoodMembersError = nil
+            neighborhoodMembersNotice = nil
+            cachedClanConfig = nil
+            foundingError = nil
+            foundingNotice = notice
+            return
+        }
         let wasActive = familyStore.activeFamilyId == id
-        try? familyStore.removeFamily(id: id)
+        let primary = NeighborhoodFoundingURLs.primaryBase(from: clanRecord.nodeURLString)
+        let duplicateHomeIds = families.filter {
+            $0.id != id && $0.kind == .home
+                && NeighborhoodFoundingURLs.primaryBase(from: $0.nodeURLString) == primary
+        }.map(\.id)
+
         neighborhoodMembers = []
         neighborhoodMembersError = nil
         neighborhoodMembersNotice = nil
         cachedClanConfig = nil
+
         if wasActive {
-            if let next = familyStore.activeRecord {
-                activateFamily(next)
-                // Reload like `switchFamily(id:)` does: activation
-                // clears per-family state (roles included), so
-                // without this the Front Door founding gate
-                // (`isFamilyFounder`) stays false and founding
-                // looks still blocked after the forget.
-                await refreshAll()
-            } else {
-                familyGeneration += 1
-                signedClient = nil
-                meta = nil
-                clearPerFamilyUIState()
-                statusText = "Not enrolled yet."
+            var homeRecord = clanRecord
+            homeRecord.kind = .home
+            homeRecord.nodeURLString = primary
+            try? familyStore.updateFamily(homeRecord)
+            for duplicateId in duplicateHomeIds {
+                try? familyStore.removeFamily(id: duplicateId)
             }
+            if let active = familyStore.record(id: id) {
+                activateFamily(active)
+                await refreshAll()
+            }
+        } else {
+            try? familyStore.removeFamily(id: id)
         }
         try? FileManager.default.removeItem(at: groupStateFile(for: id))
         foundingError = nil

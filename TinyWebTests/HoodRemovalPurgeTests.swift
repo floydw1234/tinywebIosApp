@@ -4,7 +4,7 @@ import XCTest
 /// Hood-removal purge: local forget, reconcile, and best-effort
 /// server call. The phone must be able to drop a neighborhood the
 /// box has lost, with no server round-trip, and founding must be
-/// unblocked afterwards.
+/// unblocked afterwards — without deleting the family enrollment.
 final class HoodRemovalPurgeTests: XCTestCase {
     override func setUp() { super.setUp(); SodiumKit.initialize() }
 
@@ -81,69 +81,132 @@ final class HoodRemovalPurgeTests: XCTestCase {
     }
 
     @MainActor
-    func testLocalForgetRemovesRecordAndUnblocksFounding() async throws {
+    private func assertFamilyIntactAfterNeighborhoodCleared(
+        _ model: AppModel, familyId: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let record = model.familyStore.record(id: familyId)
+        XCTAssertNotNil(record, file: file, line: line)
+        XCTAssertFalse(record?.isClan ?? true, file: file, line: line)
+        XCTAssertEqual(model.activeFamilyId, familyId, file: file, line: line)
+        XCTAssertTrue(model.isEnrolled, file: file, line: line)
+        XCTAssertNotNil(model.signedClient, file: file, line: line)
+        XCTAssertFalse(model.isClanFamily, file: file, line: line)
+        XCTAssertFalse(model.families.contains(where: \.isClan), file: file, line: line)
+        XCTAssertTrue(model.neighborhoodMembers.isEmpty, file: file, line: line)
+        XCTAssertNil(model.cachedClanConfig, file: file, line: line)
+        XCTAssertNil(model.neighborhoodName, file: file, line: line)
+        XCTAssertTrue(model.isFamilyFounder, file: file, line: line)
+        XCTAssertNotNil(model.foundingNotice, file: file, line: line)
+    }
+
+    /// William's live bug: a single enrolled family record on the
+    /// phone, switched to the neighborhood (clan) view — no separate
+    /// home duplicate in the store.
+    @MainActor
+    func testLocalForgetKeepsSingleNeighborhoodFamilyRecord() async throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://hood.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                let reply: (status: Int, body: Data)
+                if path.hasSuffix("/family/roles") {
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\",\"membership_kind\":\"resident\"}]}".utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
+                } else if path.hasSuffix("/household/config") {
+                    reply = (200, Data(#"{"household_name":"Floyd Dev"}"#.utf8))
+                } else {
+                    reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
+                }
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let clan = FamilyRecord(
+            nodeURLString: "https://hood.test/api/d/hood", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
+        _ = try families.addFamily(clan)
+        let manager = EnrollmentManager(
+            store: families.store(for: clan.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-purge-single-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        await model.loadFamilyPermissions()
+        XCTAssertEqual(model.families.count, 1)
+        XCTAssertTrue(model.isClanFamily)
+
+        await model.forgetNeighborhoodLocally(serverCall: {})
+
+        XCTAssertEqual(model.families.count, 1)
+        assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clan.id)
+        XCTAssertEqual(
+            model.familyStore.record(id: clan.id)?.nodeURLString,
+            "https://hood.test/api")
+    }
+
+    @MainActor
+    func testLocalForgetClearsNeighborhoodAndUnblocksFounding() async throws {
         let capture = Capture()
-        let (model, _, clanId, homeId) = try await makeModel(capture: capture)
+        let (model, _, clanId, _) = try await makeModel(capture: capture)
         XCTAssertTrue(model.isClanFamily)
         XCTAssertTrue(model.canForgetNeighborhoodLocally)
         XCTAssertTrue(model.families.contains { $0.id == clanId && $0.isClan })
 
         await model.forgetNeighborhoodLocally(serverCall: {})
 
-        XCTAssertFalse(model.families.contains(where: \.isClan),
-                       "the local neighborhood record must be gone")
-        XCTAssertNil(model.familyStore.record(id: clanId))
-        XCTAssertFalse(model.isClanFamily)
-        XCTAssertEqual(model.activeFamilyId, homeId,
-                       "the home family takes over after the forget")
-        XCTAssertTrue(model.neighborhoodMembers.isEmpty)
-        XCTAssertNil(model.cachedClanConfig)
-        XCTAssertNil(model.neighborhoodName)
-        // The exact Front Door gate for the "Start a neighborhood"
-        // card: family founder, not in a neighborhood, and no
-        // local neighborhood record left.
-        XCTAssertTrue(model.isFamilyFounder)
-        XCTAssertTrue(!model.isClanFamily && !model.families.contains(where: \.isClan),
-                      "founding must be unblocked once the stale record is gone")
-        XCTAssertNotNil(model.foundingNotice)
+        assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clanId)
     }
 
     @MainActor
     func testLocalForgetSucceedsWhileServerCallFails() async throws {
         let capture = Capture()
-        let (model, _, _, homeId) = try await makeModel(capture: capture)
+        let (model, _, clanId, _) = try await makeModel(capture: capture)
         var serverCallRan = false
-        var localRecordAlreadyGoneAtServerCall = false
+        var neighborhoodAlreadyClearedAtServerCall = false
 
         await model.forgetNeighborhoodLocally(serverCall: {
             serverCallRan = true
-            localRecordAlreadyGoneAtServerCall = !model.families.contains(where: \.isClan)
+            neighborhoodAlreadyClearedAtServerCall = !model.isClanFamily
             throw NSError(domain: "HoodRemovalPurgeTests", code: 1)
         })
 
-        XCTAssertTrue(serverCallRan, "the best-effort server call fires after the local removal")
-        XCTAssertTrue(localRecordAlreadyGoneAtServerCall,
-                      "the local removal happens before the server call")
-        XCTAssertFalse(model.families.contains(where: \.isClan),
-                       "a failed server call must never roll back the local forget")
-        XCTAssertEqual(model.activeFamilyId, homeId)
+        XCTAssertTrue(serverCallRan, "the best-effort server call fires after the local clear")
+        XCTAssertTrue(neighborhoodAlreadyClearedAtServerCall,
+                      "the local clear happens before the server call")
+        assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clanId)
         XCTAssertNil(model.neighborhoodMembersError)
     }
 
     @MainActor
-    func testReconcileDropsRecordWhenBoxReportsNoNeighborhood() async throws {
+    func testReconcileClearsNeighborhoodWhenBoxReportsNoNeighborhood() async throws {
         let capture = Capture()
         capture.membersJSON = #"{"members":[]}"#
         capture.clanJSON = #"{"clan_config":null,"members":[]}"#
-        let (model, _, _, homeId) = try await makeModel(capture: capture)
+        let (model, _, clanId, _) = try await makeModel(capture: capture)
         XCTAssertTrue(model.isClanFamily)
 
         await model.loadNeighborhoodMembers()
 
-        XCTAssertFalse(model.families.contains(where: \.isClan),
-                       "a box with no neighborhood drops the stale local record")
-        XCTAssertFalse(model.isClanFamily)
-        XCTAssertEqual(model.activeFamilyId, homeId)
+        assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clanId)
         let notice = try XCTUnwrap(model.foundingNotice,
                                    "reconcile must leave a plain-language notice, not vanish silently")
         XCTAssertTrue(notice.contains("no longer on your box"))
@@ -152,21 +215,17 @@ final class HoodRemovalPurgeTests: XCTestCase {
     }
 
     @MainActor
-    func testReconcileDropsRecordWhenThisFamilyIsNotAMember() async throws {
+    func testReconcileClearsNeighborhoodWhenThisFamilyIsNotAMember() async throws {
         let capture = Capture()
         let otherHex = String(repeating: "b", count: 64)
-        let (model, myHex, _, _) = try await makeModel(capture: capture)
-        // Box still has a neighborhood, but this family is not on
-        // its member list (only another family is).
+        let (model, myHex, clanId, _) = try await makeModel(capture: capture)
         capture.membersJSON = "{\"members\":[\(rowJSON(otherHex, name: "Others", nf: otherHex, status: "active"))]}"
         capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(otherHex)\",\"household_id\":\"\(otherHex)\",\"founding_household_name\":\"Others\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
         XCTAssertNotEqual(myHex, otherHex)
 
         await model.loadNeighborhoodMembers()
 
-        XCTAssertFalse(model.families.contains(where: \.isClan),
-                       "not being a member drops the stale local record")
-        XCTAssertNotNil(model.foundingNotice)
+        assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clanId)
     }
 
     @MainActor
