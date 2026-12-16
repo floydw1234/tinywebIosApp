@@ -209,9 +209,11 @@ final class P5NeighborhoodTests: XCTestCase {
             displayName: "Me", deviceLabel: "Phone",
             memberPubkey: myHex,
             devicePubkey: device.publicKey.twHex, phase: .enrolled)
+        let hoodBase = "https://clan.test/api/d/hood"
         let record = FamilyRecord(
             nodeURLString: "https://clan.test/api", meta: meta,
-            memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [NeighborhoodMembership(hoodBaseURLString: hoodBase)])
         _ = try families.addFamily(record)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
@@ -225,6 +227,7 @@ final class P5NeighborhoodTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
+        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
 
         XCTAssertTrue(model.isClanFamily)
         XCTAssertFalse(model.isClanAdmin)
@@ -270,9 +273,11 @@ final class P5NeighborhoodTests: XCTestCase {
             displayName: "Me", deviceLabel: "Phone",
             memberPubkey: myHex,
             devicePubkey: device.publicKey.twHex, phase: .enrolled)
+        let hoodBase = "https://clan.test/api/d/hood"
         let record = FamilyRecord(
             nodeURLString: "https://clan.test/api", meta: meta,
-            memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [NeighborhoodMembership(hoodBaseURLString: hoodBase)])
         _ = try families.addFamily(record)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
@@ -286,6 +291,7 @@ final class P5NeighborhoodTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
+        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
         XCTAssertTrue(model.isClanAdmin)
         XCTAssertTrue(model.canPostAnnouncement)
         await model.postAnnouncement(text: "Block party Saturday")
@@ -389,9 +395,12 @@ final class P5NeighborhoodTests: XCTestCase {
         await model.submitScannedEntry()
         XCTAssertEqual(model.families.count, 1)
         let record = try XCTUnwrap(model.families.first)
-        XCTAssertEqual(record.kind, .clan)
-        XCTAssertTrue(record.isClan)
-        XCTAssertTrue(model.isClanFamily)
+        XCTAssertEqual(record.kind, .home)
+        XCTAssertFalse(record.isClan)
+        XCTAssertTrue(model.hasNeighborhoodMembership)
+        XCTAssertEqual(
+            record.neighborhoodMemberships.first?.hoodBaseURLString,
+            "https://box.test/d/hood")
         XCTAssertEqual(model.shellRoute, .house)
     }
 }

@@ -34,6 +34,9 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
     /// last reported it (`membership_kind`: `resident`/`helper`),
     /// cached when roles load. Nil until roles are known.
     public var myMembershipKind: String?
+    /// Neighborhoods this family belongs to (hood datasets on its
+    /// box). Never modeled as separate family records.
+    public var neighborhoodMemberships: [NeighborhoodMembership] = []
 
     public init(
         id: String = UUID().uuidString,
@@ -43,7 +46,8 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         deviceSeed: Data? = nil,
         kind: FamilyKind = .home,
         householdName: String? = nil,
-        myMembershipKind: String? = nil
+        myMembershipKind: String? = nil,
+        neighborhoodMemberships: [NeighborhoodMembership] = []
     ) {
         self.id = id
         self.nodeURLString = nodeURLString
@@ -53,11 +57,12 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         self.kind = kind
         self.householdName = householdName
         self.myMembershipKind = myMembershipKind
+        self.neighborhoodMemberships = neighborhoodMemberships
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, nodeURLString, meta, memberSeed, deviceSeed, kind
-        case householdName, myMembershipKind
+        case householdName, myMembershipKind, neighborhoodMemberships
     }
 
     public init(from decoder: Decoder) throws {
@@ -70,6 +75,8 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         kind = try container.decodeIfPresent(FamilyKind.self, forKey: .kind) ?? .home
         householdName = try container.decodeIfPresent(String.self, forKey: .householdName)
         myMembershipKind = try container.decodeIfPresent(String.self, forKey: .myMembershipKind)
+        neighborhoodMemberships = try container.decodeIfPresent(
+            [NeighborhoodMembership].self, forKey: .neighborhoodMemberships) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -82,6 +89,9 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         try container.encode(kind, forKey: .kind)
         try container.encodeIfPresent(householdName, forKey: .householdName)
         try container.encodeIfPresent(myMembershipKind, forKey: .myMembershipKind)
+        if !neighborhoodMemberships.isEmpty {
+            try container.encode(neighborhoodMemberships, forKey: .neighborhoodMemberships)
+        }
     }
 
     public var nodeURL: URL {

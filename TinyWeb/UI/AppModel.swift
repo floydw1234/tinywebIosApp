@@ -107,6 +107,12 @@ public final class AppModel: ObservableObject {
     public private(set) var configuration: TinyWebClientConfiguration
     /// Signed client, built once enrollment is approved/loaded.
     @Published public private(set) var signedClient: TinyWebClient?
+    /// While the neighborhood view is on screen, loaders talk to
+    /// the hood dataset through `signedClient`; the home client is
+    /// held in `homeSignedClientBackup` until `leaveNeighborhoodView`.
+    private var homeSignedClientBackup: TinyWebClient?
+    @Published public private(set) var isInNeighborhoodView = false
+    @Published public private(set) var activeNeighborhoodMembership: NeighborhoodMembership?
     /// Monotonic counter bumped whenever the active family
     /// changes (switch or leave). Loaders capture it (with the
     /// client) at entry and drop results that arrive after a
@@ -978,13 +984,29 @@ public final class AppModel: ObservableObject {
             && NeighborhoodPolicy.showsBedrooms(isClan: isClanFamily)
     }
 
-    // MARK: Neighborhood (clan)
+    // MARK: Neighborhood (tile / hood view)
 
-    /// True when the active record is a clan record. Every
-    /// loader already talks to the active record's node base, so
-    /// a clan record re-aims bulletin, messages, photos, events
-    /// and announcements at the clan dataset with no new client.
-    public var isClanFamily: Bool { activeFamily?.isClan == true }
+    /// True while the neighborhood screen is open for the active
+    /// home family. Household loaders stay on the home dataset.
+    public var isClanFamily: Bool { isInNeighborhoodView }
+
+    public var activeFamilyNeighborhoodMemberships: [NeighborhoodMembership] {
+        activeFamily?.neighborhoodMemberships ?? []
+    }
+
+    public var hasNeighborhoodMembership: Bool {
+        !activeFamilyNeighborhoodMemberships.isEmpty
+    }
+
+    public func neighborhoodMembership(hoodBaseURLString: String) -> NeighborhoodMembership? {
+        activeFamilyNeighborhoodMemberships.first {
+            $0.hoodBaseURLString == hoodBaseURLString
+        }
+    }
+
+    public var switcherFamilies: [FamilyRecord] {
+        families.filter { !$0.isClan }
+    }
 
     /// This phone's role in the ACTIVE family's roster. For a
     /// clan record that is the clan roster — authorization in
@@ -1303,6 +1325,7 @@ public final class AppModel: ObservableObject {
         // before anything reads it (same keys, same meta).
         _ = try? familyStore.migrateIfNeeded(
             defaultNodeURL: configuration.baseURL)
+        try? NeighborhoodMembershipStore.migrateLegacyClanRecords(in: familyStore)
         if let active = familyStore.activeRecord {
             configuration = TinyWebClientConfiguration(
                 baseURL: active.nodeURL, apiKey: configuration.apiKey,
@@ -1444,6 +1467,7 @@ public final class AppModel: ObservableObject {
         games = []; openGameIdHex = ""; gameChatLines = []
         neighborhoodMembers = []; neighborhoodMembersError = nil
         neighborhoodMembersNotice = nil; cachedClanConfig = nil
+        leaveNeighborhoodView()
         stopGamePolling()
         groupCallRostersByGroup = [:]
         reactionsByTarget = [:]; resolvedReactions = []; lastReactionUpdatedAt = [:]
@@ -1531,8 +1555,13 @@ public final class AppModel: ObservableObject {
     /// waiting; an enrolled one loads its people and events.
     public func switchFamily(id: String) async {
         guard id != familyStore.activeFamilyId else { return }
+        leaveNeighborhoodView()
         guard let record = familyStore.record(id: id) else {
             errorMessage = "That family is no longer on this phone."
+            return
+        }
+        guard !record.isClan else {
+            errorMessage = "That neighborhood entry is no longer used. Open it from the home screen."
             return
         }
         do {
@@ -1704,16 +1733,27 @@ public final class AppModel: ObservableObject {
         beginLoading(); defer { endLoading() }
         switch route {
         case .clanSetup(let nodeURL):
+            let primaryString = NeighborhoodFoundingURLs.primaryBase(from: nodeURL.absoluteString)
+            guard let primaryURL = URL(string: primaryString) else {
+                errorMessage = "That neighborhood address is not valid."
+                return
+            }
+            let hoodBase = nodeURL.absoluteString
             let tempStore = InMemoryEnrollmentStore()
             let tempManager = enrollmentManager.managerForFamily(
-                store: tempStore, nodeURL: nodeURL)
+                store: tempStore, nodeURL: primaryURL)
             do {
                 _ = try await tempManager.setupFounder(
                     displayName: name, deviceLabel: label
                 )
                 let record = try newFamilyRecord(
-                    nodeURL: nodeURL, tempStore: tempStore, kind: .clan)
+                    nodeURL: primaryURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
+                try upsertNeighborhoodMembership(
+                    hoodBaseURL: hoodBase,
+                    neighborhoodName: nil,
+                    dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
+                    on: record.id)
                 await switchFamily(id: record.id)
                 if familyStore.activeFamilyId == record.id {
                     entryRoute = nil
@@ -1722,18 +1762,29 @@ public final class AppModel: ObservableObject {
                 surface(error)
             }
         case .clanInvite(let nodeURL, let inviteId):
+            let primaryString = NeighborhoodFoundingURLs.primaryBase(from: nodeURL.absoluteString)
+            guard let primaryURL = URL(string: primaryString) else {
+                errorMessage = "That neighborhood address is not valid."
+                return
+            }
+            let hoodBase = nodeURL.absoluteString
             let tempStore = InMemoryEnrollmentStore()
             let tempManager = enrollmentManager.managerForFamily(
-                store: tempStore, nodeURL: nodeURL)
+                store: tempStore, nodeURL: primaryURL)
             do {
                 _ = try tempManager.createIdentity(
                     displayName: name, deviceLabel: label
                 )
                 let record = try newFamilyRecord(
-                    nodeURL: nodeURL, tempStore: tempStore, kind: .clan)
+                    nodeURL: primaryURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
+                try upsertNeighborhoodMembership(
+                    hoodBaseURL: hoodBase,
+                    neighborhoodName: nil,
+                    dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
+                    on: record.id)
                 let savedManager = enrollmentManager.managerForFamily(
-                    store: familyStore.store(for: record.id), nodeURL: nodeURL)
+                    store: familyStore.store(for: record.id), nodeURL: primaryURL)
                 _ = try await savedManager.begin(inviteId: inviteId)
                 await switchFamily(id: record.id)
                 if familyStore.activeFamilyId == record.id {
@@ -2848,12 +2899,14 @@ public final class AppModel: ObservableObject {
     /// neighborhood founder key on the clan config.
     public var showsNeighborhoodInviteTools: Bool {
         if isClanFamily { return isNeighborhoodFounder }
-        return families.contains(where: \.isClan)
+        return hasNeighborhoodMembership
     }
 
-    /// True when this phone is the neighborhood founder on the active clan.
+    /// True when this phone is the neighborhood founder for the
+    /// neighborhood on screen (or the first membership at home).
     public var isNeighborhoodFounder: Bool {
-        guard isClanFamily, let me = myPubkeyHex else { return false }
+        guard let me = myPubkeyHex else { return false }
+        guard isClanFamily || hasNeighborhoodMembership else { return false }
         if let config = cachedClanConfig, config.neighborhood_founder_pubkey == me { return true }
         return neighborhoodMembers.contains {
             $0.household_founder_pubkey == me && $0.neighborhood_founder_pubkey == me
@@ -2911,10 +2964,16 @@ public final class AppModel: ObservableObject {
     }
 
     public func loadNeighborhoodMembers() async {
-        guard isClanFamily, let client = signedClient else {
+        guard let membership = activeNeighborhoodMembership
+            ?? activeFamilyNeighborhoodMemberships.first else {
             neighborhoodMembers = []
             return
         }
+        guard let hood = try? signedClient(baseURLString: membership.hoodBaseURLString) else {
+            neighborhoodMembers = []
+            return
+        }
+        let client = isInNeighborhoodView ? (signedClient ?? hood) : hood
         neighborhoodMembersError = nil
         do {
             let reply = try await client.getNeighborhoodMembers()
@@ -2932,9 +2991,10 @@ public final class AppModel: ObservableObject {
                 clanConfig: clanReply.clan_config,
                 members: reply.members + (clanReply.members ?? []),
                 myHouseholdFounderPubkey: myPubkeyHex),
-               let staleId = activeFamilyId {
-                await removeLocalNeighborhoodRecord(
-                    id: staleId,
+               let homeId = activeFamilyId {
+                await removeLocalNeighborhoodMembership(
+                    membership: membership,
+                    familyId: homeId,
                     notice: "That neighborhood is no longer on your box, so it has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
                 return
             }
@@ -2972,12 +3032,15 @@ public final class AppModel: ObservableObject {
     public func forgetNeighborhoodLocally(
         serverCall: (() async throws -> Void)? = nil
     ) async {
-        guard let record = activeFamily, record.isClan else { return }
-        let name = cachedClanConfig?.neighborhood_name
+        guard let membership = activeNeighborhoodMembership
+            ?? activeFamilyNeighborhoodMemberships.first,
+              let homeId = activeFamilyId else { return }
+        let name = cachedClanConfig?.neighborhood_name ?? membership.neighborhoodName
         let bestEffort: () async -> Void
         if let serverCall {
             bestEffort = { try? await serverCall() }
-        } else if let client = signedClient, let me = myPubkeyHex,
+        } else if let hood = try? signedClient(baseURLString: membership.hoodBaseURLString),
+                  let me = myPubkeyHex,
                   let identity = try? enrollmentManager.identity(),
                   let founder = cachedClanConfig?.neighborhood_founder_pubkey
                     ?? neighborhoodMembers.first?.neighborhood_founder_pubkey {
@@ -2988,7 +3051,7 @@ public final class AppModel: ObservableObject {
                     householdFounderHex: me,
                     removedAt: removedAt,
                     signer: identity) else { return }
-                _ = try? await client.withdrawNeighborhoodMember(
+                _ = try? await hood.withdrawNeighborhoodMember(
                     neighborhoodFounderPubkey: founder,
                     householdFounderPubkey: me,
                     removedAt: removedAt,
@@ -3000,60 +3063,43 @@ public final class AppModel: ObservableObject {
         let notice = name.map {
             "“\($0)” has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
         } ?? "The neighborhood has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
-        await removeLocalNeighborhoodRecord(id: record.id, notice: notice)
+        await removeLocalNeighborhoodMembership(
+            membership: membership, familyId: homeId, notice: notice)
         await bestEffort()
     }
 
-    /// The one local-clear path, shared by the manual local
-    /// forget and the load-time reconcile: clears every cached
-    /// neighborhood surface (member list, neighborhood config, and —
-    /// when the neighborhood was active — the people, bulletin,
-    /// messages, photos and events loaded from it, via the per-family
-    /// teardown), deletes that family's group-session state file, and
-    /// leaves `notice` where the returned "Start a neighborhood" card
-    /// shows it. The family record and enrollment stay on the phone:
-    /// an active neighborhood record becomes a home record again on
-    /// the primary box URL (never `removeFamily` on the family the
-    /// user is in). A non-active stale clan duplicate is dropped.
-    private func removeLocalNeighborhoodRecord(id: String, notice: String) async {
-        guard let clanRecord = familyStore.record(id: id), clanRecord.isClan else {
-            try? familyStore.removeFamily(id: id)
-            neighborhoodMembers = []
-            neighborhoodMembersError = nil
-            neighborhoodMembersNotice = nil
-            cachedClanConfig = nil
-            foundingError = nil
-            foundingNotice = notice
-            return
-        }
-        let wasActive = familyStore.activeFamilyId == id
-        let primary = NeighborhoodFoundingURLs.primaryBase(from: clanRecord.nodeURLString)
-        let duplicateHomeIds = families.filter {
-            $0.id != id && $0.kind == .home
-                && NeighborhoodFoundingURLs.primaryBase(from: $0.nodeURLString) == primary
-        }.map(\.id)
-
+    /// Removes one neighborhood membership from a home family and
+    /// clears cached hood surfaces. When the neighborhood view was
+    /// open, reloads the home dataset.
+    private func removeLocalNeighborhoodMembership(
+        membership: NeighborhoodMembership, familyId: String, notice: String
+    ) async {
+        leaveNeighborhoodView()
         neighborhoodMembers = []
         neighborhoodMembersError = nil
         neighborhoodMembersNotice = nil
         cachedClanConfig = nil
-
-        if wasActive {
-            var homeRecord = clanRecord
-            homeRecord.kind = .home
-            homeRecord.nodeURLString = primary
-            try? familyStore.updateFamily(homeRecord)
-            for duplicateId in duplicateHomeIds {
-                try? familyStore.removeFamily(id: duplicateId)
+        activeNeighborhoodMembership = nil
+        if var record = familyStore.record(id: familyId) {
+            record.neighborhoodMemberships.removeAll {
+                $0.hoodBaseURLString == membership.hoodBaseURLString
             }
-            if let active = familyStore.record(id: id) {
-                activateFamily(active)
-                await refreshAll()
-            }
-        } else {
-            try? familyStore.removeFamily(id: id)
+            try? familyStore.updateFamily(record)
         }
-        try? FileManager.default.removeItem(at: groupStateFile(for: id))
+        housePath = []
+        foundingError = nil
+        foundingNotice = notice
+        await refreshAll()
+    }
+
+    /// Legacy clan records (pre-tile builds): drop the pseudo-family.
+    private func removeLocalNeighborhoodRecord(id: String, notice: String) async {
+        leaveNeighborhoodView()
+        try? familyStore.removeFamily(id: id)
+        neighborhoodMembers = []
+        neighborhoodMembersError = nil
+        neighborhoodMembersNotice = nil
+        cachedClanConfig = nil
         foundingError = nil
         foundingNotice = notice
     }
@@ -3064,13 +3110,61 @@ public final class AppModel: ObservableObject {
     /// (`POST /household/config`), and founding only proceeds with
     /// the saved name. A save failure stops founding and shows the
     /// box's reason — founding never dead-ends on an unnamed family.
+    public func enterNeighborhood(_ membership: NeighborhoodMembership) async {
+        guard let home = activeFamily, !home.isClan else { return }
+        leaveNeighborhoodView()
+        do {
+            let hood = try signedClient(baseURLString: membership.hoodBaseURLString)
+            homeSignedClientBackup = signedClient
+            signedClient = hood
+            isInNeighborhoodView = true
+            activeNeighborhoodMembership = membership
+            housePath = []
+            await refreshAll()
+        } catch {
+            leaveNeighborhoodView()
+            errorMessage = Self.foundingBoxMessage(for: error)
+        }
+    }
+
+    public func leaveNeighborhoodView() {
+        guard isInNeighborhoodView || homeSignedClientBackup != nil else { return }
+        isInNeighborhoodView = false
+        activeNeighborhoodMembership = nil
+        if let homeClient = homeSignedClientBackup {
+            signedClient = homeClient
+            homeSignedClientBackup = nil
+        }
+    }
+
+    private func upsertNeighborhoodMembership(
+        hoodBaseURL: String,
+        neighborhoodName: String?,
+        dataset: String?,
+        on familyId: String
+    ) throws {
+        guard var record = familyStore.record(id: familyId) else { return }
+        let entry = NeighborhoodMembership(
+            hoodBaseURLString: hoodBaseURL,
+            neighborhoodName: neighborhoodName,
+            datasetName: dataset)
+        if let index = record.neighborhoodMemberships.firstIndex(where: {
+            $0.hoodBaseURLString == hoodBaseURL
+        }) {
+            record.neighborhoodMemberships[index] = entry
+        } else {
+            record.neighborhoodMemberships.append(entry)
+        }
+        try familyStore.updateFamily(record)
+    }
+
     public func foundNeighborhood(named rawName: String, familyName inlineFamilyName: String? = nil) async {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             foundingError = "Enter a neighborhood name."
             return
         }
-        guard isFamilyFounder, !isClanFamily else {
+        guard isFamilyFounder, !isInNeighborhoodView else {
             foundingError = "Only a family founder can start a neighborhood from the front door."
             return
         }
@@ -3139,15 +3233,12 @@ public final class AppModel: ObservableObject {
                 foundingError = "The box did not confirm the neighborhood was created."
                 return
             }
-            // `home` is the copy captured before the inline name
-            // save; that save updated the stored record through
-            // `persistHouseholdName`, so hand the clan record the
-            // stored copy or it inherits the pre-save (empty) name.
-            try await ensureClanFamilyRecord(
+            try upsertNeighborhoodMembership(
                 hoodBaseURL: hoodBase,
-                source: familyStore.record(id: home.id) ?? home,
-                switchTo: true)
-            foundingNotice = "“\(name)” is ready. Switched to the neighborhood."
+                neighborhoodName: name,
+                dataset: NeighborhoodFoundingURLs.defaultDatasetName,
+                on: home.id)
+            foundingNotice = "“\(name)” is ready."
             await loadNeighborhoodMembers()
         } catch {
             foundingError = Self.foundingBoxMessage(for: error)
@@ -3180,8 +3271,8 @@ public final class AppModel: ObservableObject {
         // entry points (home Front Door and clan roster). Using the
         // active family's URL verbatim posts hood calls to the
         // primary dataset when starting from home.
-        let dataset = activeFamily?.hostedDatasetName
-            ?? families.first(where: \.isClan)?.hostedDatasetName
+        let dataset = activeFamily?.neighborhoodMemberships.first?.datasetName
+            ?? activeFamily?.hostedDatasetName
             ?? NeighborhoodFoundingURLs.defaultDatasetName
         let hoodBase = activeFamily.map {
             NeighborhoodFoundingURLs.hoodBase(from: $0.nodeURLString, dataset: dataset)
@@ -3298,8 +3389,12 @@ public final class AppModel: ObservableObject {
             let hoodBase = NeighborhoodFoundingURLs.hoodBase(
                 from: activeFamily?.nodeURLString ?? client.baseURLString,
                 dataset: hoodDataset)
-            if let home = homeFamilyOnSameBox(as: activeFamily) {
-                try await ensureClanFamilyRecord(hoodBaseURL: hoodBase, source: home, switchTo: true)
+            if let home = homeFamilyOnSameBox(as: activeFamily) ?? activeFamily {
+                try upsertNeighborhoodMembership(
+                    hoodBaseURL: hoodBase,
+                    neighborhoodName: invite.neighborhood_name,
+                    dataset: hoodDataset,
+                    on: home.id)
             }
             foundingNotice = "You joined “\(invite.neighborhood_name)”."
             await loadFrontDoorInbox()
@@ -3569,38 +3664,6 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func ensureClanFamilyRecord(
-        hoodBaseURL: String, source: FamilyRecord, switchTo: Bool
-    ) async throws {
-        if let existing = families.first(where: { $0.isClan && $0.nodeURLString == hoodBaseURL }) {
-            // Refresh a stale cached household name on the clan
-            // record from the source household before switching,
-            // so the switch's config reload can keep it (above).
-            if let name = source.householdName,
-               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               existing.householdName != name {
-                var updated = existing
-                updated.householdName = name
-                try? familyStore.updateFamily(updated)
-            }
-            if switchTo { await switchFamily(id: existing.id) }
-            return
-        }
-        guard let memberSeed = source.memberSeed, let deviceSeed = source.deviceSeed else {
-            throw EnrollmentError.keysNotLoaded
-        }
-        let record = FamilyRecord(
-            nodeURLString: hoodBaseURL,
-            meta: source.meta,
-            memberSeed: memberSeed,
-            deviceSeed: deviceSeed,
-            kind: .clan,
-            householdName: source.householdName,
-            myMembershipKind: source.myMembershipKind)
-        try familyStore.addFamily(record, makeActive: false)
-        if switchTo { await switchFamily(id: record.id) }
-    }
-
     static func foundingBoxMessage(for error: Error) -> String {
         if let clientError = error as? TinyWebClientError {
             return remoteBoxMessage(for: clientError)
@@ -3773,8 +3836,8 @@ public final class AppModel: ObservableObject {
 
     /// Neighborhoods (clan records) this phone pushes the home
     /// family's roster to. Empty when the family belongs to none.
-    public var rosterPushNeighborhoods: [FamilyRecord] {
-        families.filter { $0.isClan }
+    public var rosterPushNeighborhoods: [NeighborhoodMembership] {
+        activeFamilyNeighborhoodMemberships
     }
 
     /// Pushes the current home-family roster to every neighborhood
@@ -3824,7 +3887,7 @@ public final class AppModel: ObservableObject {
         for neighborhood in neighborhoods {
             do {
                 let hoodClient = try signedClient(
-                    baseURLString: neighborhood.nodeURLString)
+                    baseURLString: neighborhood.hoodBaseURLString)
                 let reply = try await hoodClient.pushNeighborhoodRoster(body: body)
                 if let serverError = reply.error {
                     failures.append(serverError)
