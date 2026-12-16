@@ -16,6 +16,13 @@ public final class LobbySession {
     private let identityProvider: () -> TinyWebIdentity?
     private var iceServerResolver: () async -> [IceServerConfig]
     private var onError: (String) -> Void
+    /// Client+identity captured at join (FamilyStateManifest
+    /// brief): every session submit — heartbeat, signals, leave —
+    /// goes to the box that was joined, signed by the identity
+    /// that joined, even when a family switch lands first. The
+    /// providers above are consulted only by `join()`.
+    private var joinedClient: TinyWebClient?
+    private var joinedIdentity: TinyWebIdentity?
 
     private var engines: [String: LobbyAudioEngine] = [:]
     private var queuedCandidates: [String: [String]] = [:]
@@ -48,6 +55,8 @@ public final class LobbySession {
         guard let client = clientProvider(), let identity = identityProvider() else {
             throw LobbySessionError.notReady
         }
+        joinedClient = client
+        joinedIdentity = identity
         myDeviceHex = identity.devicePubkeyHex
         myMemberHex = identity.memberPubkeyHex
         // Claim the shared audio session once for this join,
@@ -60,6 +69,8 @@ public final class LobbySession {
             let envelope = try LobbyRecords.buildPresenceEnvelope(action: "join", identity: identity)
             try await client.submitContent(envelope)
         } catch {
+            joinedClient = nil
+            joinedIdentity = nil
             LobbyAudioEngine.releaseSession()
             throw error
         }
@@ -77,8 +88,8 @@ public final class LobbySession {
         tearDownEngines()
         // The one audio teardown for the whole lobby (H19).
         LobbyAudioEngine.releaseSession()
-        if let client = clientProvider(),
-           let identity = identityProvider(),
+        if let client = joinedClient,
+           let identity = joinedIdentity,
            let envelope = try? LobbyRecords.buildPresenceEnvelope(action: "leave", identity: identity) {
             do {
                 try await client.submitContent(envelope)
@@ -87,6 +98,8 @@ public final class LobbySession {
                 onError(FriendlyError.message(for: error))
             }
         }
+        joinedClient = nil
+        joinedIdentity = nil
         processedSignalKeys = []
         processedSignalOrder = []
         currentOccupants = []
@@ -135,8 +148,8 @@ public final class LobbySession {
     }
 
     private func sendHeartbeat() async {
-        guard let client = clientProvider(),
-              let identity = identityProvider() else { return }
+        guard let client = joinedClient,
+              let identity = joinedIdentity else { return }
         do {
             let envelope = try LobbyRecords.buildPresenceEnvelope(action: "heartbeat", identity: identity)
             try await client.submitContent(envelope)
@@ -147,7 +160,7 @@ public final class LobbySession {
     }
 
     private func ingestSignals() async {
-        guard let client = clientProvider() else { return }
+        guard let client = joinedClient else { return }
         let signals: [NodeLobbySignal]
         do {
             signals = try await client.getLobbySignals()
@@ -249,8 +262,8 @@ public final class LobbySession {
     }
 
     private func sendSignal(to deviceHex: String, kind: String, data: String) async {
-        guard let client = clientProvider(),
-              let identity = identityProvider() else { return }
+        guard let client = joinedClient,
+              let identity = joinedIdentity else { return }
         guard let toMemberHex = currentOccupants.first(where: {
             $0.device_pubkey.lowercased() == deviceHex.lowercased()
         })?.member_pubkey, !toMemberHex.isEmpty else {
