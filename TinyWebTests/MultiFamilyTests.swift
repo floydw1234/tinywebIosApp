@@ -48,12 +48,17 @@ final class MultiFamilyTests: XCTestCase {
     /// the posted keys, begin goes pending, status follows
     /// `statusByHost`, and each box lists only its own person.
     private func multiBoxClient(
-        statusByHost: [String: String] = [:]
+        statusByHost: [String: String] = [:],
+        founderStatusByHost: [String: Int] = [:],
+        onSetupFounder: ((String, String) -> Void)? = nil
     ) -> TinyWebClient {
         stubClient { request in
             let path = request.url?.path ?? ""
             let host = request.url?.host ?? ""
             if path.hasSuffix("/setup/founder") {
+                if let forced = founderStatusByHost[host], forced != 200 {
+                    return (forced, Data(#"{"error":"household already has a member"}"#.utf8))
+                }
                 guard let body = request.httpBody,
                       let object = try? JSONSerialization.jsonObject(with: body),
                       let fields = object as? [String: Any],
@@ -61,6 +66,7 @@ final class MultiFamilyTests: XCTestCase {
                       let device = fields["device_pubkey"] as? String else {
                     return (400, Data(#"{"error":"bad founder body"}"#.utf8))
                 }
+                onSetupFounder?(member, device)
                 return (200, Data("{\"member_pubkey\":\"\(member)\",\"device_pubkey\":\"\(device)\"}".utf8))
             }
             if path.hasSuffix("/enroll/begin") {
@@ -937,5 +943,234 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(storedA.memberSeed, memberA.seed)
         XCTAssertEqual(storedA.deviceSeed, deviceA.seed)
         XCTAssertEqual(families.activeFamilyId, recordA.id)
+    }
+
+    // MARK: Scanned setup registers through the saved record (identfix)
+
+    /// The Dec 16 add-family seam: with a family already on the
+    /// phone, scanning a box setup code must register the NEW
+    /// family's keys and switch to them. The member key the box
+    /// registered (captured from the setup POST) is the key the
+    /// record holds and every client built for the new family
+    /// presents, with no relaunch — one identity source, the
+    /// record the box registered. The old record is
+    /// byte-identical afterwards.
+    @MainActor
+    func testScannedSetupSecondFamilyPresentsRegisteredKeys() async throws {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let memberA = try SodiumKit.generateSignKeyPair()
+        let deviceA = try SodiumKit.generateSignKeyPair()
+        let metaA = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "iPhone",
+            memberPubkey: memberA.publicKey.twHex,
+            devicePubkey: deviceA.publicKey.twHex, phase: .enrolled)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: metaA,
+            memberSeed: memberA.seed, deviceSeed: deviceA.seed)
+        _ = try families.addFamily(recordA)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let snapshotA = try encoder.encode(families.record(id: recordA.id))
+
+        var posted: (member: String, device: String)?
+        let client = multiBoxClient(onSetupFounder: { member, device in
+            posted = (member, device)
+        })
+        let managerA = EnrollmentManager(
+            store: families.store(for: recordA.id), client: client,
+            now: { 1_700_000_000 })
+        let model = makeModel(familyStore: families, manager: managerA, client: client)
+        await model.bootstrap()
+        XCTAssertEqual(model.activeFamilyId, recordA.id)
+
+        model.displayNameDraft = "Bee Founder"
+        model.handleScannedEntryCode(
+            EntryCode.setupString(nodeBase: "https://node-b.test/api"))
+        await model.submitScannedEntry()
+
+        let captured = try XCTUnwrap(posted, "setup POST must reach box B")
+        XCTAssertEqual(model.families.count, 2)
+        let recordB = try XCTUnwrap(model.activeFamily)
+        XCTAssertEqual(model.activeFamilyId, recordB.id)
+        XCTAssertNotEqual(recordB.id, recordA.id)
+        XCTAssertTrue(model.isEnrolled)
+        // The registered keys ARE the record's keys (no copy skew):
+        // meta agrees with the POST, and the stored seeds derive it.
+        XCTAssertEqual(recordB.meta.memberPubkey, captured.member)
+        XCTAssertEqual(recordB.meta.devicePubkey, captured.device)
+        let derivedMember = try SodiumKit.signKeyPair(
+            seed: try XCTUnwrap(recordB.memberSeed)).publicKey.twHex
+        XCTAssertEqual(derivedMember, captured.member)
+        let derivedDevice = try SodiumKit.signKeyPair(
+            seed: try XCTUnwrap(recordB.deviceSeed)).publicKey.twHex
+        XCTAssertEqual(derivedDevice, captured.device)
+        // ... and the keys every client presents for the new family.
+        XCTAssertEqual(try model.activeIdentity().memberPubkeyHex, captured.member)
+        XCTAssertEqual(try model.activeIdentity().devicePubkeyHex, captured.device)
+        let signed = try model.activeSignedClient()
+        XCTAssertEqual(signed.identity?.memberPubkeyHex, captured.member)
+        XCTAssertEqual(signed.identity?.devicePubkeyHex, captured.device)
+        XCTAssertEqual(model.signedClient?.identity?.memberPubkeyHex, captured.member)
+        XCTAssertEqual(model.signedClient?.identity?.devicePubkeyHex, captured.device)
+        XCTAssertEqual(
+            model.signedClient?.configuration.baseURL,
+            URL(string: "https://node-b.test/api")!)
+        XCTAssertEqual(
+            (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
+            recordB.id)
+        // Box B's people loaded on the new family through that client.
+        XCTAssertEqual(model.users.map(\.username), ["Bee Person"])
+        // The first family is still held, exactly as it was.
+        XCTAssertEqual(try encoder.encode(families.record(id: recordA.id)), snapshotA)
+        // The switch landed, so the scan route cleared.
+        XCTAssertNil(model.entryRoute)
+    }
+
+    /// A refused setup (409: the box already has a household)
+    /// stages nothing: no second record, the active family
+    /// unchanged, and the scan route kept so the same scan can
+    /// be retried.
+    @MainActor
+    func testScannedSetupRefusalStagesNoRecord() async throws {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let memberA = try SodiumKit.generateSignKeyPair()
+        let deviceA = try SodiumKit.generateSignKeyPair()
+        let metaA = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "iPhone",
+            memberPubkey: memberA.publicKey.twHex,
+            devicePubkey: deviceA.publicKey.twHex, phase: .enrolled)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: metaA,
+            memberSeed: memberA.seed, deviceSeed: deviceA.seed)
+        _ = try families.addFamily(recordA)
+
+        let client = multiBoxClient(founderStatusByHost: ["node-b.test": 409])
+        let managerA = EnrollmentManager(
+            store: families.store(for: recordA.id), client: client,
+            now: { 1_700_000_000 })
+        let model = makeModel(familyStore: families, manager: managerA, client: client)
+        await model.bootstrap()
+
+        model.displayNameDraft = "Bee Founder"
+        model.handleScannedEntryCode(
+            EntryCode.setupString(nodeBase: "https://node-b.test/api"))
+        await model.submitScannedEntry()
+
+        XCTAssertEqual(model.families.count, 1)
+        XCTAssertEqual(model.activeFamilyId, recordA.id)
+        XCTAssertTrue(model.isEnrolled)
+        XCTAssertEqual(model.meta?.memberPubkey, metaA.memberPubkey)
+        XCTAssertNotNil(model.entryRoute)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    /// The clan-setup twin of the setup seam: founding through a
+    /// neighborhood setup code registers on the primary box, and
+    /// the registered keys are likewise the ones the record
+    /// holds and the new family's clients present.
+    @MainActor
+    func testScannedClanSetupPresentsRegisteredKeys() async throws {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let memberA = try SodiumKit.generateSignKeyPair()
+        let deviceA = try SodiumKit.generateSignKeyPair()
+        let metaA = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "iPhone",
+            memberPubkey: memberA.publicKey.twHex,
+            devicePubkey: deviceA.publicKey.twHex, phase: .enrolled)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: metaA,
+            memberSeed: memberA.seed, deviceSeed: deviceA.seed)
+        _ = try families.addFamily(recordA)
+
+        var posted: (member: String, device: String)?
+        let client = multiBoxClient(onSetupFounder: { member, device in
+            posted = (member, device)
+        })
+        let managerA = EnrollmentManager(
+            store: families.store(for: recordA.id), client: client,
+            now: { 1_700_000_000 })
+        let model = makeModel(familyStore: families, manager: managerA, client: client)
+        await model.bootstrap()
+
+        model.displayNameDraft = "Hood Founder"
+        model.handleScannedEntryCode(
+            EntryCode.clanSetupString(nodeBase: "https://node-b.test/api/d/hood"))
+        await model.submitScannedEntry()
+
+        let captured = try XCTUnwrap(posted, "setup POST must reach the primary box")
+        let record = try XCTUnwrap(model.activeFamily)
+        XCTAssertEqual(record.meta.memberPubkey, captured.member)
+        XCTAssertEqual(record.meta.devicePubkey, captured.device)
+        XCTAssertEqual(try model.activeIdentity().memberPubkeyHex, captured.member)
+        XCTAssertEqual(
+            model.signedClient?.identity?.memberPubkeyHex, captured.member)
+        XCTAssertEqual(record.nodeURLString, "https://node-b.test/api")
+        XCTAssertEqual(record.kind, .home)
+        XCTAssertEqual(
+            record.neighborhoodMemberships.first?.hoodBaseURLString,
+            "https://node-b.test/api/d/hood")
+        XCTAssertTrue(model.hasNeighborhoodMembership)
+        XCTAssertNil(model.entryRoute)
+    }
+
+    /// The record-mirror gate: only the manager scoped to the
+    /// active record may mirror into it. A legacy manager (or one
+    /// scoped to another family) leaves the active record
+    /// byte-identical instead of overwriting its registered
+    /// identity. Unreachable via public flows today — every
+    /// completion path rebinds first — and pinned here so it
+    /// stays that way.
+    @MainActor
+    func testSyncRefusesForeignManagerButMirrorsOwnScopedManager() throws {
+        let legacyStore = InMemoryEnrollmentStore()
+        _ = try seedLegacyEnrollment(store: legacyStore, displayName: "Legacy William")
+        let families = FamilyStore.inMemory(legacyStore: legacyStore)
+        let memberB = try SodiumKit.generateSignKeyPair()
+        let deviceB = try SodiumKit.generateSignKeyPair()
+        let metaB = EnrollmentMeta(
+            displayName: "Bee Name", deviceLabel: "iPhone",
+            memberPubkey: memberB.publicKey.twHex,
+            devicePubkey: deviceB.publicKey.twHex, phase: .enrolled)
+        let recordB = FamilyRecord(
+            nodeURLString: "https://node-b.test/api", meta: metaB,
+            memberSeed: memberB.seed, deviceSeed: deviceB.seed)
+        _ = try families.addFamily(recordB)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let snapshotB = try encoder.encode(families.record(id: recordB.id))
+
+        let client = multiBoxClient()
+        // Stored manager on the legacy store with an active
+        // record present: the hole's precondition. No bootstrap
+        // (bootstrap would rebind and close it).
+        let legacyManager = EnrollmentManager(
+            store: legacyStore, client: client, now: { 1_700_000_000 })
+        let model = makeModel(familyStore: families, manager: legacyManager, client: client)
+
+        model.syncActiveRecordFromManager()
+
+        XCTAssertEqual(try encoder.encode(families.record(id: recordB.id)), snapshotB)
+
+        // The pre-existing other-family refusal is preserved too.
+        let memberA = try SodiumKit.generateSignKeyPair()
+        let deviceA = try SodiumKit.generateSignKeyPair()
+        let metaA = EnrollmentMeta(
+            displayName: "Ay Name", deviceLabel: "iPhone",
+            memberPubkey: memberA.publicKey.twHex,
+            devicePubkey: deviceA.publicKey.twHex, phase: .enrolled)
+        let recordA = FamilyRecord(
+            nodeURLString: "https://node-a.test/api", meta: metaA,
+            memberSeed: memberA.seed, deviceSeed: deviceA.seed)
+        _ = try families.addFamily(recordA, makeActive: false)
+        XCTAssertEqual(families.activeFamilyId, recordB.id)
+        let otherManager = EnrollmentManager(
+            store: families.store(for: recordA.id), client: client,
+            now: { 1_700_000_000 })
+        let otherModel = makeModel(
+            familyStore: families, manager: otherManager, client: client)
+
+        otherModel.syncActiveRecordFromManager()
+
+        XCTAssertEqual(try encoder.encode(families.record(id: recordB.id)), snapshotB)
     }
 }

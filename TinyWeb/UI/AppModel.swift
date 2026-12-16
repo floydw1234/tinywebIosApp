@@ -1657,11 +1657,15 @@ public final class AppModel: ObservableObject {
     /// creates record #1 at the current box. Scoped managers
     /// already write through to the store; this keeps the
     /// registry exact for managers built over the legacy store.
-    /// This is the one deliberate raw-manager read: it must
-    /// mirror the pre-rebind manager (e.g. legacy store) into
-    /// the record, and completion paths rebind through
-    /// `currentEnrollmentManager()` right after it.
-    private func syncActiveRecordFromManager() {
+    /// This reads the raw manager (not the guarded accessor)
+    /// because completion paths call it before they rebind —
+    /// but it mirrors ONLY from the manager scoped to the
+    /// active record (or, with no record yet, into record #1):
+    /// a legacy, temp, or other-family manager never overwrites
+    /// another record's registered identity. Internal for the
+    /// identfix gate test; production callers are the
+    /// enrollment-completion paths.
+    func syncActiveRecordFromManager() {
         let currentMeta: EnrollmentMeta
         do {
             guard let loadedMeta = try enrollmentManager.meta() else { return }
@@ -1680,10 +1684,13 @@ public final class AppModel: ObservableObject {
         let memberSeed = seeds.member
         let deviceSeed = seeds.device
         if var record = familyStore.activeRecord {
-            // Never let a manager scoped to another family
-            // overwrite this record.
-            if let scoped = enrollmentManager.store as? FamilyRecordStore,
-               scoped.familyId != record.id { return }
+            // Only the manager scoped to this record may mirror
+            // into it: a legacy, temp, or other-family manager
+            // must never overwrite the active record's
+            // registered identity (one writer per record).
+            guard (enrollmentManager.store as? FamilyRecordStore)?.familyId == record.id else {
+                return
+            }
             record.meta = currentMeta
             if let memberSeed { record.memberSeed = memberSeed }
             if let deviceSeed { record.deviceSeed = deviceSeed }
@@ -2079,12 +2086,15 @@ public final class AppModel: ObservableObject {
     /// The one action on the name step: sets up a new family
     /// (setup code) or begins joining an existing one (parent
     /// invite). Only a name is asked; this phone's label comes
-    /// from the phone itself. The flow runs on a throwaway store
-    /// with the new family's own fresh keys, so a failure stores
-    /// nothing and leaves every existing family untouched. On
-    /// success the new record is added and switched to — enrolled
-    /// for setup, pending (waiting for the parent's in-person
-    /// approval) for an invite.
+    /// from the phone itself. New keys start on a throwaway
+    /// store, then persist as the new family's record before the
+    /// box registers anything, so the registered identity is
+    /// written straight into the record's own store; a failed
+    /// setup removes the staged record, and every failure leaves
+    /// all existing families untouched. On success the phone
+    /// switches to the new record — enrolled for setup, pending
+    /// (waiting for the parent's in-person approval) for an
+    /// invite.
     public func submitScannedEntry() async {
         guard let route = entryRoute else { return }
         let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2103,17 +2113,36 @@ public final class AppModel: ObservableObject {
             let tempManager = currentEnrollmentManager().managerForFamily(
                 store: tempStore, nodeURL: primaryURL)
             do {
-                _ = try await tempManager.setupFounder(
+                _ = try tempManager.createIdentity(
                     displayName: name, deviceLabel: label
                 )
+                // Persist-first, like the setup branch: the staged
+                // record (plus its membership row) exists before
+                // the box registers anything, and founding runs
+                // through the saved family's manager, so the
+                // registered identity lands straight in the
+                // record's own store.
                 let record = try newFamilyRecord(
                     nodeURL: primaryURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
-                try upsertNeighborhoodMembership(
-                    hoodBaseURL: hoodBase,
-                    neighborhoodName: nil,
-                    dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
-                    on: record.id)
+                do {
+                    try upsertNeighborhoodMembership(
+                        hoodBaseURL: hoodBase,
+                        neighborhoodName: nil,
+                        dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
+                        on: record.id)
+                    let savedManager = currentEnrollmentManager().managerForFamily(
+                        store: familyStore.store(for: record.id), nodeURL: primaryURL)
+                    _ = try await savedManager.setupFounder(
+                        displayName: name, deviceLabel: label
+                    )
+                } catch {
+                    // Founding failed: the staged record (and its
+                    // membership row, which lives on the record)
+                    // goes too, so a failure stores nothing.
+                    try? familyStore.removeFamily(id: record.id)
+                    throw error
+                }
                 await switchFamily(id: record.id)
                 if familyStore.activeFamilyId == record.id {
                     entryRoute = nil
@@ -2158,12 +2187,34 @@ public final class AppModel: ObservableObject {
             let tempManager = currentEnrollmentManager().managerForFamily(
                 store: tempStore, nodeURL: nodeURL)
             do {
-                _ = try await tempManager.setupFounder(
+                _ = try tempManager.createIdentity(
                     displayName: name, deviceLabel: label
                 )
+                // Persist the keys-phase family BEFORE `setupFounder`,
+                // then found through the saved family's manager —
+                // exactly like the invite branch begins through it:
+                // the registered identity is written straight into
+                // the record's own store (setupFounder generates the
+                // registered keys itself, replacing the staged ones),
+                // so the record the box registered is the one every
+                // client is built from. No second source, no copy.
                 let record = try newFamilyRecord(
                     nodeURL: nodeURL, tempStore: tempStore)
                 try familyStore.addFamily(record, makeActive: false)
+                do {
+                    let savedManager = currentEnrollmentManager().managerForFamily(
+                        store: familyStore.store(for: record.id), nodeURL: nodeURL)
+                    _ = try await savedManager.setupFounder(
+                        displayName: name, deviceLabel: label
+                    )
+                } catch {
+                    // Founding failed: the staged record goes too, so
+                    // a failure stores nothing — the throwaway
+                    // property the temp-store flow used to give. The
+                    // original error surfaces, not the cleanup's.
+                    try? familyStore.removeFamily(id: record.id)
+                    throw error
+                }
                 await switchFamily(id: record.id)
                 // Clear the route only once the switch actually
                 // landed, so a failed switch can be retried from
