@@ -813,7 +813,7 @@ public final class AppModel: ObservableObject {
             client: { [weak self] in self?.signedClient },
             identity: { [weak self] in
                 guard let self else { return nil }
-                return try? self.enrollmentManager.identity()
+                return try? self.currentEnrollmentManager().identity()
             },
             iceServers: { [weak self] in
                 await self?.relayIceServers() ?? CallIceConfiguration.servers(relay: [])
@@ -1183,7 +1183,7 @@ public final class AppModel: ObservableObject {
         defer { voiceNoteOffer = nil }
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let blobIdHex = try await client.uploadBlob(audio)
             let bytes = try MissedNotes.buildEnvelope(
                 callId: try TinyWebHex.decode(offer.callIdHex),
@@ -1347,15 +1347,7 @@ public final class AppModel: ObservableObject {
             configuration = TinyWebClientConfiguration(
                 baseURL: active.nodeURL, apiKey: configuration.apiKey,
                 tlsCertSha256: active.meta.tlsCertSha256)
-            if (enrollmentManager.store as? FamilyRecordStore)?.familyId != active.id {
-                enrollmentManager = enrollmentManager.managerForFamily(
-                    store: familyStore.store(for: active.id),
-                    nodeURL: active.nodeURL)
-                let manager = enrollmentManager
-                groupSessions = GroupSessionManager(
-                    identityProvider: { try manager.identity() },
-                    stateFileURL: groupStateFile(for: active.id))
-            }
+            _ = currentEnrollmentManager()
         }
         do {
             meta = try enrollmentManager.meta()
@@ -1380,7 +1372,7 @@ public final class AppModel: ObservableObject {
 
     private func buildSignedClient() {
         do {
-            signedClient = try enrollmentManager.signedClient(configuration: configuration)
+            signedClient = try currentEnrollmentManager().signedClient(configuration: configuration)
             applyLocationSharing()
             startCallPolling()
             // Enrollment now exists: register any token that
@@ -1404,6 +1396,44 @@ public final class AppModel: ObservableObject {
         let directory = groupStateBaseFile.deletingLastPathComponent()
         let baseName = groupStateBaseFile.deletingPathExtension().lastPathComponent
         return directory.appendingPathComponent("\(baseName)-\(familyId).json")
+    }
+
+    /// The enrollment manager bound to the CURRENT active
+    /// family. The manager belongs to the active family, always:
+    /// when the stored manager is scoped to a different family
+    /// (the active family changed in-session — founding/setup
+    /// completed, a switch, a forget — without a rebuild), this
+    /// rebinds it via `managerForFamily` and rebuilds the group
+    /// sessions alongside, exactly as the launch bootstrap does,
+    /// so no caller can sign with the previous family's keys.
+    /// With no active family the stored manager is returned as
+    /// is: its scoped store is empty by then, so `identity()`
+    /// fails closed instead of signing for a forgotten family.
+    @discardableResult
+    public func currentEnrollmentManager() -> EnrollmentManager {
+        guard let active = familyStore.activeRecord else {
+            return enrollmentManager
+        }
+        if (enrollmentManager.store as? FamilyRecordStore)?.familyId == active.id {
+            return enrollmentManager
+        }
+        rebindEnrollmentManager(to: active)
+        return enrollmentManager
+    }
+
+    /// Rebuilds the manager (and the group sessions that follow
+    /// it) for `record`. The one place a rebind happens, so the
+    /// group-session identity provider always captures the
+    /// manager of the family now on screen, over that family's
+    /// own state file.
+    private func rebindEnrollmentManager(to record: FamilyRecord) {
+        let newManager = enrollmentManager.managerForFamily(
+            store: familyStore.store(for: record.id),
+            nodeURL: record.nodeURL)
+        enrollmentManager = newManager
+        groupSessions = GroupSessionManager(
+            identityProvider: { try newManager.identity() },
+            stateFileURL: groupStateFile(for: record.id))
     }
 
     /// Mirrors the current manager's identity into the family
@@ -1505,18 +1535,12 @@ public final class AppModel: ObservableObject {
         stopNearbyPresenceScan()
         clearPerFamilyUIState()
         signedClient = nil
-        let newManager = enrollmentManager.managerForFamily(
-            store: familyStore.store(for: record.id),
-            nodeURL: record.nodeURL)
-        enrollmentManager = newManager
-        groupSessions = GroupSessionManager(
-            identityProvider: { try newManager.identity() },
-            stateFileURL: groupStateFile(for: record.id))
+        rebindEnrollmentManager(to: record)
         configuration = TinyWebClientConfiguration(
             baseURL: record.nodeURL, apiKey: configuration.apiKey,
             tlsCertSha256: record.meta.tlsCertSha256)
         do {
-            meta = try newManager.meta()
+            meta = try enrollmentManager.meta()
         } catch {
             meta = record.meta
             surface(error)
@@ -1559,6 +1583,10 @@ public final class AppModel: ObservableObject {
                 break
             }
         } else {
+            // No family remains to rebind to: the manager's
+            // scoped store lost its record with the removal, so
+            // identity access fails closed rather than signing
+            // with the forgotten family's keys.
             cancelPolling()
             familyGeneration += 1
             signedClient = nil
@@ -1574,7 +1602,10 @@ public final class AppModel: ObservableObject {
     /// per-family UI state, reload. A pending family resumes
     /// waiting; an enrolled one loads its people and events.
     public func switchFamily(id: String) async {
-        guard id != familyStore.activeFamilyId else { return }
+        guard id != familyStore.activeFamilyId else {
+            _ = currentEnrollmentManager()
+            return
+        }
         leaveNeighborhoodView()
         guard let record = familyStore.record(id: id) else {
             errorMessage = "That family is no longer on this phone."
@@ -1650,11 +1681,15 @@ public final class AppModel: ObservableObject {
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
         beginLoading(); defer { endLoading() }
         do {
-            let outcome = try await enrollmentManager.setupFounder(
+            let outcome = try await currentEnrollmentManager().setupFounder(
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
             )
             meta = outcome.meta
             syncActiveRecordFromManager()
+            // Founding completion makes (or updates) the active
+            // record: rebind eagerly so the manager on the model
+            // is that family's, not the pre-founding one.
+            _ = currentEnrollmentManager()
             statusText = "Enrolled."
             buildSignedClient()
         } catch {
@@ -1869,12 +1904,14 @@ public final class AppModel: ObservableObject {
         guard !name.isEmpty else { errorMessage = "Enter your name."; return }
         beginLoading(); defer { endLoading() }
         do {
-            _ = try enrollmentManager.createIdentity(
+            let manager = currentEnrollmentManager()
+            _ = try manager.createIdentity(
                 displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
             )
-            _ = try await enrollmentManager.begin(inviteId: inviteId)
-            meta = try enrollmentManager.meta()
+            _ = try await manager.begin(inviteId: inviteId)
+            meta = try manager.meta()
             syncActiveRecordFromManager()
+            _ = currentEnrollmentManager()
             statusText = "Waiting for approval…"
             startPolling()
         } catch { surface(error) }
@@ -2102,7 +2139,7 @@ public final class AppModel: ObservableObject {
         do {
             let identityToken = try enrollmentManager.presenceIdentityToken()
             let displayName = try enrollmentManager.presenceDisplayName()
-            let manager = enrollmentManager
+            let manager = currentEnrollmentManager()
             presenceAdvertiser.start(
                 displayName: displayName, identityToken: identityToken
             ) { nonce, parentDevicePubkey in
@@ -2147,7 +2184,7 @@ public final class AppModel: ObservableObject {
             throw TinyWebClientError.decoding(
                 "The family box sent a short presence challenge. Try again.")
         }
-        let parentDevicePubkey = try enrollmentManager.identity().device.publicKey
+        let parentDevicePubkey = try currentEnrollmentManager().identity().device.publicKey
         guard let challengeValue = Presence.challengeWriteValue(
             nonce: nonce, parentDevicePubkey: parentDevicePubkey) else {
             throw TinyWebClientError.decoding(
@@ -2845,7 +2882,7 @@ public final class AppModel: ObservableObject {
         isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
         remoteInviteError = nil
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let inviteId = try RemoteInviteCrypto.makeInviteId()
             let inviteIdHex = inviteId.twHex
             let words = RemoteInviteWords.pickThree()
@@ -3073,7 +3110,7 @@ public final class AppModel: ObservableObject {
             bestEffort = { try? await serverCall() }
         } else if let hood = try? signedClient(baseURLString: membership.hoodBaseURLString),
                   let me = myPubkeyHex,
-                  let identity = try? enrollmentManager.identity(),
+                  let identity = try? currentEnrollmentManager().identity(),
                   let founder = cachedClanConfig?.neighborhood_founder_pubkey
                     ?? neighborhoodMembers.first?.neighborhood_founder_pubkey {
             bestEffort = {
@@ -3260,7 +3297,7 @@ public final class AppModel: ObservableObject {
         foundingError = nil
         foundingNotice = nil
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let hoodBase = NeighborhoodFoundingURLs.hoodBase(from: home.nodeURLString)
             let hoodClient = try signedClient(baseURLString: hoodBase)
             let foundedAt = UInt64(Date().timeIntervalSince1970)
@@ -3310,7 +3347,7 @@ public final class AppModel: ObservableObject {
         // The one gate is the neighborhood founder key check on
         // the clan config below ("Only the neighborhood founder
         // can send invites.").
-        guard let identity = try? enrollmentManager.identity(),
+        guard let identity = try? currentEnrollmentManager().identity(),
               let me = myPubkeyHex else {
             foundingError = "Your founder identity is unavailable, so the invite cannot be sent."
             return
@@ -3412,7 +3449,7 @@ public final class AppModel: ObservableObject {
             return
         }
         guard let client = try? primarySignedClient(),
-              let identity = try? enrollmentManager.identity() else {
+              let identity = try? currentEnrollmentManager().identity() else {
             foundingError = "Your founder identity or box connection is unavailable, so the invite cannot be accepted."
             return
         }
@@ -3462,7 +3499,7 @@ public final class AppModel: ObservableObject {
             return
         }
         guard let client = try? primarySignedClient(),
-              let identity = try? enrollmentManager.identity() else {
+              let identity = try? currentEnrollmentManager().identity() else {
             foundingError = "Your founder identity or box connection is unavailable, so the invite cannot be declined."
             return
         }
@@ -3580,7 +3617,7 @@ public final class AppModel: ObservableObject {
             return
         }
         guard let client = signedClient,
-              let identity = try? enrollmentManager.identity() else {
+              let identity = try? currentEnrollmentManager().identity() else {
             neighborhoodMembersError = "Your founder identity or box connection is unavailable, so the family cannot be removed."
             return
         }
@@ -3623,7 +3660,7 @@ public final class AppModel: ObservableObject {
             return
         }
         guard let client = signedClient,
-              let identity = try? enrollmentManager.identity() else {
+              let identity = try? currentEnrollmentManager().identity() else {
             neighborhoodMembersError = "Your founder identity or box connection is unavailable, so your family cannot withdraw."
             return
         }
@@ -3699,7 +3736,7 @@ public final class AppModel: ObservableObject {
         }
         var config = configuration
         config.baseURL = url
-        return try enrollmentManager.signedClient(configuration: config)
+        return try currentEnrollmentManager().signedClient(configuration: config)
     }
 
     private func homeFamilyOnSameBox(as record: FamilyRecord?) -> FamilyRecord? {
@@ -3858,7 +3895,7 @@ public final class AppModel: ObservableObject {
     public func decryptMonitoringText(_ record: MonitoringRecord) -> String? {
         guard let message = try? record.envelope.makeMessage() else { return nil }
         if message.sessionId.isEmpty {
-            guard let identity = try? enrollmentManager.identity() else { return nil }
+            guard let identity = try? currentEnrollmentManager().identity() else { return nil }
             guard let raw = Messaging.decryptText(of: message, ourKeyPair: identity.member) else { return nil }
             return MessagePayload.decode(raw).text
         }
@@ -3907,7 +3944,7 @@ public final class AppModel: ObservableObject {
         guard isFamilyFounder, !isClanFamily else { return }
         let neighborhoods = rosterPushNeighborhoods
         guard !neighborhoods.isEmpty else { return }
-        guard let identity = try? enrollmentManager.identity() else {
+        guard let identity = try? currentEnrollmentManager().identity() else {
             rosterPushError = "Your founder identity is unavailable, so the neighborhood roster could not be updated. Tap Retry."
             return
         }
@@ -4069,7 +4106,7 @@ public final class AppModel: ObservableObject {
         guard let client = signedClient, let me = myPubkeyHex else { return }
         let generation = familyGeneration
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let messages = try await client.getConversation(
                 userPubkeyHex: me, withPubkeyHex: partnerHex
             )
@@ -4091,7 +4128,7 @@ public final class AppModel: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let message = try Messaging.makeDirectMessage(
                 recipientPubkey: TinyWebHex.decode(partnerHex),
                 text: trimmed, identity: identity, replyTo: replyTo
@@ -4130,7 +4167,7 @@ public final class AppModel: ObservableObject {
     public func toggleReaction(targetId: String, context: String, emoji: String) async {
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let removing = myReactionEmoji(for: targetId) == emoji
             let now = UInt64(Date().timeIntervalSince1970)
             let updatedAt = max(now, (lastReactionUpdatedAt[targetId] ?? 0) + 1)
@@ -4182,7 +4219,7 @@ public final class AppModel: ObservableObject {
         guard locationPreferences.mode.isOn, !locationPublisher.isDenied else { return }
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Locations.buildLocationEnvelope(
                 latitude: latitude, longitude: longitude, accuracy: accuracy,
                 precise: locationPreferences.precise, identity: identity
@@ -4199,7 +4236,7 @@ public final class AppModel: ObservableObject {
     public func publishLocationTombstone() async {
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Locations.buildTombstoneEnvelope(identity: identity)
             try await client.submitLocation(bytes)
             locations.removeAll { $0.member_pubkey == identity.memberPubkeyHex }
@@ -4284,7 +4321,7 @@ public final class AppModel: ObservableObject {
             playerDurationSeconds: playerDurationSeconds
         )
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let stamp = monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
             let bytes = try Watch.buildProgressEnvelope(
                 itemIdHex: item.item_id,
@@ -4464,7 +4501,7 @@ public final class AppModel: ObservableObject {
     ) async -> Bool {
         guard let client = signedClient else { return false }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let now = UInt64(Date().timeIntervalSince1970)
             let bytes = try TV.buildTVStateEnvelope(
                 itemId: itemId, status: status, positionSeconds: positionSeconds,
@@ -4509,7 +4546,7 @@ public final class AppModel: ObservableObject {
     /// position for it (0 when none), fresh session, me as remote.
     /// Deliberate: only from a tap.
     public func turnOnTV(item: NodeWatchItem) async {
-        guard let me = try? enrollmentManager.identity() else { tvNotice = "Not enrolled."; return }
+        guard let me = try? currentEnrollmentManager().identity() else { tvNotice = "Not enrolled."; return }
         couchChatLines = []; couchChatCursor = 0
         await publishTVState(
             itemId: hexData(item.item_id), status: "playing", positionSeconds: tvStartPositionSeconds(for: item),
@@ -4524,7 +4561,7 @@ public final class AppModel: ObservableObject {
     /// empty remote keys.
     public func turnOffTV() async {
         guard let state = tvState else { return }
-        guard let me = try? enrollmentManager.identity() else { tvNotice = "Not enrolled."; return }
+        guard let me = try? currentEnrollmentManager().identity() else { tvNotice = "Not enrolled."; return }
         let remote = TV.offRemoteKeys(state: state, identity: me)
         await publishTVState(
             itemId: Data(), status: "off", positionSeconds: 0,
@@ -4561,7 +4598,7 @@ public final class AppModel: ObservableObject {
     /// saved resume position for it, me as remote (holder only;
     /// server enforces).
     public func changeTVItem(item: NodeWatchItem) async {
-        guard let me = try? enrollmentManager.identity() else { tvNotice = "Not enrolled."; return }
+        guard let me = try? currentEnrollmentManager().identity() else { tvNotice = "Not enrolled."; return }
         couchChatLines = []; couchChatCursor = 0
         await publishTVState(
             itemId: hexData(item.item_id), status: "playing", positionSeconds: tvStartPositionSeconds(for: item),
@@ -4592,7 +4629,7 @@ public final class AppModel: ObservableObject {
     /// `tvNotice` (shown once, briefly).
     public func takeTVRemote() async {
         guard let state = tvState, !TV.isOff(state),
-              let me = try? enrollmentManager.identity() else { return }
+              let me = try? currentEnrollmentManager().identity() else { return }
         await publishTVState(
             itemId: hexData(state.item_id), status: state.status,
             positionSeconds: tvLivePosition(),
@@ -4606,7 +4643,7 @@ public final class AppModel: ObservableObject {
         guard let client = signedClient, let state = tvState, !state.session_id.isEmpty,
               let session = try? TinyWebHex.decode(state.session_id) else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try TV.buildSeatEnvelope(
                 sessionId: session, seated: seated, identity: identity, updatedAt: nextStamp()
             )
@@ -4627,7 +4664,7 @@ public final class AppModel: ObservableObject {
         guard let client = signedClient, let state = tvState, !state.session_id.isEmpty,
               let session = try? TinyWebHex.decode(state.session_id) else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let messageId = (try? SodiumKit.randomBytes(count: 16)) ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
             let bytes = try TV.buildChatEnvelope(
                 sessionId: session, messageId: messageId, kind: kind,
@@ -4784,7 +4821,7 @@ public final class AppModel: ObservableObject {
         // let a failure here decline anything.
         let keysReadable: Bool
         do {
-            _ = try enrollmentManager.identity()
+            _ = try currentEnrollmentManager().identity()
             keysReadable = true
         } catch {
             keysReadable = false
@@ -5051,7 +5088,7 @@ public final class AppModel: ObservableObject {
     public func loadBackupKeyStatus() async {
         guard signedClient != nil, myPubkeyHex != nil else { return }
         let generation = familyGeneration
-        let manager = enrollmentManager
+        let manager = currentEnrollmentManager()
         isBackupKeyBusy = true
         defer { isBackupKeyBusy = false }
         do {
@@ -5082,7 +5119,7 @@ public final class AppModel: ObservableObject {
             return
         }
         let generation = familyGeneration
-        let manager = enrollmentManager
+        let manager = currentEnrollmentManager()
         isBackupKeyBusy = true
         defer { isBackupKeyBusy = false }
         do {
@@ -5134,7 +5171,7 @@ public final class AppModel: ObservableObject {
             return
         }
         let generation = familyGeneration
-        let manager = enrollmentManager
+        let manager = currentEnrollmentManager()
         isBackupKeyBusy = true
         defer { isBackupKeyBusy = false }
         do {
@@ -5310,7 +5347,7 @@ public final class AppModel: ObservableObject {
         }
         intercomNotice = nil
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Announcements.buildEnvelope(
                 text: trimmed,
                 identity: identity, now: nextStamp()
@@ -5384,7 +5421,7 @@ public final class AppModel: ObservableObject {
         }
         choreNotice = nil
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Chores.buildDefinitionEnvelope(
                 title: trimmed, kidPubkeyHex: kidPubkeyHex,
                 repeatKind: repeatKind, identity: identity)
@@ -5438,7 +5475,7 @@ public final class AppModel: ObservableObject {
         }
         choreNotice = nil
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Chores.buildUpdateEnvelope(
                 choreId: chore.chore_id, action: action, identity: identity)
             try await client.submitChoreUpdate(bytes)
@@ -5465,7 +5502,7 @@ public final class AppModel: ObservableObject {
             return
         }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Calls.buildSignalEnvelope(
                 callId: callId, kind: kind,
                 toMemberPubkey: toMember, toDevicePubkey: toDevice,
@@ -6389,7 +6426,7 @@ public final class AppModel: ObservableObject {
         do {
             let bytes = try PhotoPosts.buildEnvelope(
                 photoBlobIdHex: blobIdHex, caption: trimmedCaption,
-                identity: try enrollmentManager.identity())
+                identity: try currentEnrollmentManager().identity())
             try await client.submitPhotoPost(bytes)
         } catch {
             wallPhotoPostError =
@@ -6420,7 +6457,7 @@ public final class AppModel: ObservableObject {
     /// have indexed yet.
     private func mergeFeedCommentsFromRecent(blobIdHex: String) async {
         guard let client = signedClient,
-              let identity = try? enrollmentManager.identity(),
+              let identity = try? currentEnrollmentManager().identity(),
               !blobIdHex.isEmpty else { return }
         let fetched: [FetchedEnvelope]
         do {
@@ -6481,7 +6518,7 @@ public final class AppModel: ObservableObject {
         guard !trimmed.isEmpty, !id.isEmpty, let client = signedClient else { return }
         feedCommentErrors[id] = nil
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try PhotoComments.buildEnvelope(
                 photoBlobIdHex: id, text: trimmed, identity: identity)
             try await client.submitPhotoComment(bytes)
@@ -6589,7 +6626,7 @@ public final class AppModel: ObservableObject {
             return
         }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let record = GameRecord(
                 gameId: try TinyWebHex.decode(game.gameIdHex),
                 seq: game.lastSeq + 1, kind: "finish",
@@ -6647,7 +6684,7 @@ public final class AppModel: ObservableObject {
             return
         }
         if isInGameRoomLobby { return }
-        let deviceHex = (try? enrollmentManager.identity().devicePubkeyHex)?.lowercased() ?? ""
+        let deviceHex = (try? currentEnrollmentManager().identity().devicePubkeyHex)?.lowercased() ?? ""
         let alreadyListed = gameRoomLobbyOccupants.contains {
             $0.device_pubkey.lowercased() == deviceHex
         }
@@ -6738,7 +6775,7 @@ public final class AppModel: ObservableObject {
         }
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
             let record = GameRecord(
                 gameId: gameId, seq: 0, kind: "setout", gameKind: gameKind,
@@ -6938,7 +6975,7 @@ public final class AppModel: ObservableObject {
               opponents.count + 1 <= Telephone.maxPlayers else { return }
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
             var players = [identity.member.publicKey]
             for opponent in opponents {
@@ -6990,7 +7027,7 @@ public final class AppModel: ObservableObject {
               opponents.count + 1 <= PromptGame.maxPlayers else { return }
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
             var players = [identity.member.publicKey]
             for opponent in opponents {
@@ -7049,7 +7086,7 @@ public final class AppModel: ObservableObject {
               opponents.count + 1 <= 6 else { return }
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
             var players = [identity.member.publicKey]
             for opponent in opponents {
@@ -7090,7 +7127,7 @@ public final class AppModel: ObservableObject {
               opponents.count + 1 <= 6 else { return }
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
             var players = [identity.member.publicKey]
             for opponent in opponents {
@@ -7131,7 +7168,7 @@ public final class AppModel: ObservableObject {
               opponents.count + 1 <= 6 else { return }
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
             var players = [identity.member.publicKey]
             for opponent in opponents {
@@ -7155,7 +7192,7 @@ public final class AppModel: ObservableObject {
     private func postGameRecord(game: FoldedGame, kind: String, payload: Data) async {
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let record = GameRecord(
                 gameId: try TinyWebHex.decode(game.gameIdHex),
                 seq: game.lastSeq + 1, kind: kind, payload: payload)
@@ -7168,7 +7205,7 @@ public final class AppModel: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !openGameIdHex.isEmpty, let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let chat = GameChat(
                 gameId: try TinyWebHex.decode(openGameIdHex),
                 chatId: Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) }),
@@ -7219,7 +7256,7 @@ public final class AppModel: ObservableObject {
     /// after every note I post.
     public func refreshGroupCallNotes() async {
         guard let client = signedClient,
-              let identity = try? enrollmentManager.identity() else { return }
+              let identity = try? currentEnrollmentManager().identity() else { return }
         let fetched: [FetchedEnvelope]
         do {
             fetched = try await client.getContentRecent(
@@ -7436,7 +7473,7 @@ public final class AppModel: ObservableObject {
     ) async {
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try GroupCallNoteRecords.buildEnvelope(
                 groupId: try TinyWebHex.decode(group.group_id),
                 groupCallId: try TinyWebHex.decode(note.groupCallId),
@@ -7786,7 +7823,7 @@ public final class AppModel: ObservableObject {
     public func createEvent(fields: Messaging.EventFields) async {
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Messaging.buildEventEnvelope(fields: fields, identity: identity)
             try await client.submitEvent(bytes)
             await loadEvents()
@@ -7801,7 +7838,7 @@ public final class AppModel: ObservableObject {
     public func updateEvent(event: NodeEvent, fields: Messaging.EventFields) async {
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Messaging.buildEventEnvelope(
                 fields: fields, existing: try event.existingRecord,
                 deleted: false, identity: identity
@@ -7819,7 +7856,7 @@ public final class AppModel: ObservableObject {
     public func deleteEvent(event: NodeEvent) async {
         guard let client = signedClient else { return }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try Messaging.buildEventEnvelope(
                 fields: event.eventFields, existing: try event.existingRecord,
                 deleted: true, identity: identity
@@ -7846,7 +7883,7 @@ public final class AppModel: ObservableObject {
         rsvpPostingEventIds.insert(key)
         defer { rsvpPostingEventIds.remove(key) }
         do {
-            let identity = try enrollmentManager.identity()
+            let identity = try currentEnrollmentManager().identity()
             let bytes = try EventRsvps.buildEnvelope(
                 eventIdHex: key, status: status, identity: identity)
             try await client.submitEventRsvp(bytes)
