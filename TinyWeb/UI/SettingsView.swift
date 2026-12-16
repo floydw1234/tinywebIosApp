@@ -69,7 +69,7 @@ struct SettingsView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your families").font(.title3).bold()
-                ForEach(model.families) { family in
+                ForEach(model.switcherFamilies) { family in
                     VStack(alignment: .leading, spacing: 6) {
                         Button {
                             Task { await model.switchFamily(id: family.id) }

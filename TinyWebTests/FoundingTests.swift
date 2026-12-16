@@ -285,10 +285,14 @@ final class FoundingRecordTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
+        let activeBefore = model.activeFamilyId
         await model.foundNeighborhood(named: "Maple")
         XCTAssertTrue(sawFound)
-        XCTAssertEqual(model.families.count, 2)
-        XCTAssertTrue(model.families.contains(where: { $0.isClan }))
+        XCTAssertEqual(model.families.count, 1)
+        XCTAssertFalse(model.families.contains(where: { $0.isClan }))
+        XCTAssertEqual(model.activeFamilyId, activeBefore)
+        XCTAssertTrue(model.hasNeighborhoodMembership)
+        XCTAssertEqual(model.foundingNotice, "“Maple” is ready.")
         XCTAssertNil(model.foundingError)
     }
 
@@ -351,10 +355,12 @@ final class FoundingRecordTests: XCTestCase {
             neighborhood_name: "Maple",
             neighborhood_founder_pubkey: nfHex,
             invited_household_name: "House B")
+        let activeBefore = model.activeFamilyId
         await model.acceptFrontDoorInvite(invite)
-        XCTAssertTrue(model.families.contains(where: { $0.isClan }))
+        XCTAssertFalse(model.families.contains(where: { $0.isClan }))
+        XCTAssertEqual(model.activeFamilyId, activeBefore)
         XCTAssertEqual(
-            model.families.first(where: { $0.isClan })?.nodeURLString,
+            model.activeFamilyNeighborhoodMemberships.first?.hoodBaseURLString,
             "https://home.test/api/d/hood")
         XCTAssertNil(model.foundingError)
     }

@@ -51,6 +51,8 @@ public enum HouseDestination: Hashable {
     case photoWall
     case street
     case streetHouse(String) // household founder pubkey hex
+    case neighborhoodList
+    case neighborhood(String) // NeighborhoodMembership.hoodBaseURLString
 }
 
 /// Per-family last-entered bookkeeping for room badges, kept on

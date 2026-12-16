@@ -17,9 +17,8 @@ final class HoodRemovalPurgeTests: XCTestCase {
         #"{"household_founder_pubkey":"\#(founder)","household_name":"\#(name)","neighborhood_founder_pubkey":"\#(nf)","status":"\#(status)","admitted_at":1,"admit_signature":"aa"}"#
     }
 
-    /// A phone with a home family and an active neighborhood
-    /// (clan) record sharing the same founder keys, as founding
-    /// and invite-accept build them.
+    /// A phone with a home family and a neighborhood membership,
+    /// with the neighborhood view open against the hood dataset.
     @MainActor
     private func makeModel(capture: Capture) async throws -> (model: AppModel, myHex: String, clanId: String, homeId: String) {
         let member = try SodiumKit.generateSignKeyPair()
@@ -57,16 +56,16 @@ final class HoodRemovalPurgeTests: XCTestCase {
             displayName: "Me", deviceLabel: "Phone",
             memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
             phase: .enrolled)
+        let membership = NeighborhoodMembership(
+            hoodBaseURLString: "https://hood.test/api/d/hood",
+            neighborhoodName: "Maple Street")
         let home = FamilyRecord(
             nodeURLString: "https://hood.test/api", meta: meta,
-            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [membership])
         _ = try families.addFamily(home)
-        let clan = FamilyRecord(
-            nodeURLString: "https://hood.test/api/d/hood", meta: meta,
-            memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
-        _ = try families.addFamily(clan)
         let manager = EnrollmentManager(
-            store: families.store(for: clan.id), client: client, now: { 1_700_000_000 })
+            store: families.store(for: home.id), client: client, now: { 1_700_000_000 })
         let model = AppModel(
             enrollmentManager: manager,
             groupSessions: GroupSessionManager(
@@ -77,7 +76,8 @@ final class HoodRemovalPurgeTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
-        return (model, myHex, clan.id, home.id)
+        await model.enterNeighborhood(membership)
+        return (model, myHex, home.id, home.id)
     }
 
     @MainActor
@@ -99,9 +99,8 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertNotNil(model.foundingNotice, file: file, line: line)
     }
 
-    /// William's live bug: a single enrolled family record on the
-    /// phone, switched to the neighborhood (clan) view — no separate
-    /// home duplicate in the store.
+    /// Legacy clan-only record migrates to a home record plus
+    /// membership on bootstrap; local forget keeps that one family.
     @MainActor
     func testLocalForgetKeepsSingleNeighborhoodFamilyRecord() async throws {
         let member = try SodiumKit.generateSignKeyPair()
@@ -151,15 +150,19 @@ final class HoodRemovalPurgeTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
+        let homeId = try XCTUnwrap(model.families.first?.id)
         XCTAssertEqual(model.families.count, 1)
-        XCTAssertTrue(model.isClanFamily)
+        XCTAssertFalse(model.families.contains(where: \.isClan))
+        XCTAssertTrue(model.hasNeighborhoodMembership)
+        let membership = try XCTUnwrap(model.activeFamilyNeighborhoodMemberships.first)
+        await model.enterNeighborhood(membership)
 
         await model.forgetNeighborhoodLocally(serverCall: {})
 
         XCTAssertEqual(model.families.count, 1)
-        assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clan.id)
+        assertFamilyIntactAfterNeighborhoodCleared(model, familyId: homeId)
         XCTAssertEqual(
-            model.familyStore.record(id: clan.id)?.nodeURLString,
+            model.familyStore.record(id: homeId)?.nodeURLString,
             "https://hood.test/api")
     }
 
@@ -169,7 +172,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let (model, _, clanId, _) = try await makeModel(capture: capture)
         XCTAssertTrue(model.isClanFamily)
         XCTAssertTrue(model.canForgetNeighborhoodLocally)
-        XCTAssertTrue(model.families.contains { $0.id == clanId && $0.isClan })
+        XCTAssertFalse(model.families.contains(where: \.isClan))
 
         await model.forgetNeighborhoodLocally(serverCall: {})
 
@@ -237,9 +240,9 @@ final class HoodRemovalPurgeTests: XCTestCase {
 
         await model.loadNeighborhoodMembers()
 
-        XCTAssertTrue(model.families.contains { $0.id == clanId && $0.isClan },
+        XCTAssertTrue(model.hasNeighborhoodMembership,
                       "a healthy neighborhood is never reconciled away")
-        XCTAssertTrue(model.isClanFamily)
+        XCTAssertFalse(model.families.contains(where: \.isClan))
         XCTAssertEqual(model.neighborhoodName, "Maple Street")
         XCTAssertEqual(model.neighborhoodMembers.count, 1)
     }
