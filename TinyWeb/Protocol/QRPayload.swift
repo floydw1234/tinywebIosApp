@@ -90,6 +90,23 @@ public enum EntryCode {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
+    /// The one rule for what counts as a family box URL:
+    /// non-blank, parseable, `http`/`https`, non-empty host.
+    /// Owned here (the code that carries URLs between phones) and
+    /// reused by the persisted-family reader, so a stored blank
+    /// or malformed URL reads as unconfigured through the same
+    /// validation a scanned code passes. `nil` otherwise.
+    public static func validatedNodeURL(_ text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
     /// Parses one scanned string. Throws `EntryCodeError` for
     /// anything that is not a well-formed code of ours.
     public static func parse(_ raw: String) throws -> EntryRoute {
@@ -110,10 +127,7 @@ public enum EntryCode {
             guard let nodeText = value("node"), !nodeText.isEmpty else {
                 throw EntryCodeError.missingNode
             }
-            guard let url = URL(string: nodeText),
-                  let nodeScheme = url.scheme?.lowercased(),
-                  nodeScheme == "http" || nodeScheme == "https",
-                  let host = url.host, !host.isEmpty else {
+            guard let url = EntryCode.validatedNodeURL(nodeText) else {
                 throw EntryCodeError.badNode
             }
             return url

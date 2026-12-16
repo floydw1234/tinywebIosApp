@@ -1,7 +1,14 @@
 // TinyWeb build configuration (committed defaults).
 // The coordinator creates Local.xcconfig on the Mac with the real
 // TW_API_KEY; it is gitignored and never committed.
+//
+// TW_NODE_BASE is intentionally empty in the committed default:
+// an unconfigured build has no family box named, so the app
+// refuses wire/push visibly instead of talking to any default
+// host (CB-7, shim-no-dev-url-default). Production builds set
+// TW_NODE_BASE in Local.xcconfig; enrolled families always talk
+// to their own record's URL regardless of this build seed.
 
 TW_API_KEY =
-TW_NODE_BASE = https:/$()/dev.tinyweb.win/api
+TW_NODE_BASE =
 #include? "Local.xcconfig"

@@ -589,7 +589,7 @@ final class EnrollmentApprovalTests: XCTestCase {
         let manager = try healManager(store: store, presented: Self.edgeHash)
         TlsPinRejectionLog.shared.record(
             expected: Self.nodeHash, actual: Self.edgeHash,
-            baseURL: manager.client.configuration.baseURL)
+            baseURL: try XCTUnwrap(manager.client.configuration.baseURL))
 
         let healed = await manager.healTlsPinIfRejected()
 
@@ -616,7 +616,7 @@ final class EnrollmentApprovalTests: XCTestCase {
         let manager = try healManager(store: store, presented: Self.nodeHash)
         TlsPinRejectionLog.shared.record(
             expected: Self.nodeHash, actual: Self.nodeHash,
-            baseURL: manager.client.configuration.baseURL)
+            baseURL: try XCTUnwrap(manager.client.configuration.baseURL))
 
         let healed = await manager.healTlsPinIfRejected()
 

@@ -427,7 +427,8 @@ struct EnrollmentStatusCard: View {
                     row("Name", meta.displayName)
                     row("This phone", meta.deviceLabel)
                 }
-                row("Family box", model.configuration.baseURL.absoluteString)
+                row("Family box", model.configuration.baseURL?.absoluteString
+                      ?? TinyWebClientConfiguration.missingBaseURLMessage)
                 row("Apps", enabledAppsSummary)
                 if model.isLoading { ProgressView() }
                 HStack {

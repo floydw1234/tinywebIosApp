@@ -261,6 +261,11 @@ public enum TinyWebClientError: Error, Equatable {
     /// A signed call was attempted without an identity.
     case missingIdentity
     case invalidBaseURL(String)
+    /// Wire/push was attempted with no family box URL configured
+    /// (blank build setting and no family record naming a box).
+    /// Refused before any transport: an unconfigured phone never
+    /// talks to a box nobody named.
+    case missingBaseURL
 
     public var status: Int? {
         switch self {
@@ -278,6 +283,7 @@ public enum TinyWebClientError: Error, Equatable {
         case .decoding(let detail): return detail
         case .missingIdentity: return "No enrolled identity loaded."
         case .invalidBaseURL(let value): return "Invalid node base URL: \(value)"
+        case .missingBaseURL: return TinyWebClientConfiguration.missingBaseURLMessage
         }
     }
 }
@@ -318,26 +324,50 @@ public enum TransportRetry {
 /// Node location + API key. Resolved from the app Info.plist
 /// (`TWNodeBase` / `TWApiKey`, fed by Config.xcconfig) with
 /// injectable overrides for tests.
+///
+/// `baseURL == nil` is the explicit unconfigured state: no build
+/// box was named and no family record names one either. Nothing
+/// invents a host to fill it — wire/push refuse with
+/// `TinyWebClientError.missingBaseURL` until a scanned code (or a
+/// configured build) names the family's own box. CB-7: a blank
+/// URL is never a silent pointer at the dev box.
 public struct TinyWebClientConfiguration: Equatable {
-    public var baseURL: URL
+    public var baseURL: URL?
     public var apiKey: String
     /// When set, HTTPS to `baseURL`'s host is pinned to this
     /// leaf-certificate SHA-256 (hex). Omit until the box
     /// identity is learned.
     public var tlsCertSha256: String?
 
-    public init(baseURL: URL, apiKey: String = "", tlsCertSha256: String? = nil) {
+    public init(baseURL: URL?, apiKey: String = "", tlsCertSha256: String? = nil) {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.tlsCertSha256 = tlsCertSha256
     }
 
-    public static let defaultBaseURLString = "https://dev.tinyweb.win/api"
+    /// The one missing-box message: shown whenever wire/push is
+    /// attempted before any family box URL is known. Wording
+    /// matches Android's `NodeUrlGate.MISSING_MESSAGE`.
+    public static let missingBaseURLMessage =
+        "This family's box address isn't set yet. Scan a code from your family box to continue."
+
+    /// The API key the same resolution reads from the Info.plist
+    /// (override wins). Factored out so the unconfigured entry
+    /// point keeps the configured key without a second resolver.
+    static func apiKeyValue(
+        _ info: [String: Any], override: String? = nil
+    ) -> String {
+        (override ?? (info["TWApiKey"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// - Parameters:
     ///   - baseURLOverride: wins over the Info.plist value when set.
     ///   - apiKeyOverride: wins over the Info.plist value when set.
     ///   - infoDictionary: defaults to the main bundle's Info.plist.
+    /// - Throws: `.missingBaseURL` when the resolved base string
+    ///   is blank — an unconfigured build refuses instead of
+    ///   falling back to any default host.
     public static func fromInfoPlist(
         baseURLOverride: String? = nil,
         apiKeyOverride: String? = nil,
@@ -346,13 +376,14 @@ public struct TinyWebClientConfiguration: Equatable {
         let info = infoDictionary ?? Bundle.main.infoDictionary ?? [:]
         let baseString = (baseURLOverride ?? (info["TWNodeBase"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedBase = baseString.isEmpty ? defaultBaseURLString : baseString
-        guard let url = URL(string: resolvedBase) else {
-            throw TinyWebClientError.invalidBaseURL(resolvedBase)
+        guard !baseString.isEmpty else {
+            throw TinyWebClientError.missingBaseURL
         }
-        let key = (apiKeyOverride ?? (info["TWApiKey"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return TinyWebClientConfiguration(baseURL: url, apiKey: key)
+        guard let url = URL(string: baseString) else {
+            throw TinyWebClientError.invalidBaseURL(baseString)
+        }
+        return TinyWebClientConfiguration(
+            baseURL: url, apiKey: apiKeyValue(info, override: apiKeyOverride))
     }
 }
 
@@ -831,8 +862,9 @@ public final class TinyWebClient {
         if transport != nil {
             self.session = session
             self.sessionBox = nil
-        } else if let pin = TlsPinning.normalizeFingerprint(configuration.tlsCertSha256) {
-            let box = PinnedURLSessionBox(baseURL: configuration.baseURL, expectedFingerprint: pin)
+        } else if let pin = TlsPinning.normalizeFingerprint(configuration.tlsCertSha256),
+                  let baseURL = configuration.baseURL {
+            let box = PinnedURLSessionBox(baseURL: baseURL, expectedFingerprint: pin)
             self.sessionBox = box
             self.session = box.session
         } else {
@@ -856,10 +888,11 @@ public final class TinyWebClient {
         self.init(configuration: config, identity: identity, session: session)
     }
 
-    /// A copy of this client pointed at a different family box,
-    /// keeping the API key, transport and clock. Used to route a
-    /// scanned code's node URL into this enrollment.
-    public func withBaseURL(_ baseURL: URL) -> TinyWebClient {
+    /// A copy of this client pointed at a different family box
+    /// (`nil` = unconfigured, refuses before transport), keeping
+    /// the API key, transport and clock. Used to route a scanned
+    /// code's node URL into this enrollment.
+    public func withBaseURL(_ baseURL: URL?) -> TinyWebClient {
         withConfiguration(TinyWebClientConfiguration(
             baseURL: baseURL, apiKey: configuration.apiKey,
             tlsCertSha256: configuration.tlsCertSha256))
@@ -897,10 +930,13 @@ public final class TinyWebClient {
     /// cannot capture anything from this client.
     var usesInjectedTransport: Bool { transportOverride != nil }
 
-    public var baseURLString: String {
-        var value = configuration.baseURL.absoluteString
-        while value.hasSuffix("/") { value.removeLast() }
-        return value
+    /// The configured base URL with trailing slashes removed;
+    /// `nil` when unconfigured (no box named).
+    public var baseURLString: String? {
+        guard let value = configuration.baseURL?.absoluteString else { return nil }
+        var trimmed = value
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        return trimmed
     }
 
     // MARK: Request plumbing
@@ -948,7 +984,11 @@ public final class TinyWebClient {
         accept: String? = nil,
         signed: Bool
     ) throws -> URLRequest {
-        let urlString = baseURLString + nodePath + (query.isEmpty ? "" : "?\(query)")
+        // The refusal gate: no box named, no request built.
+        guard let base = baseURLString else {
+            throw TinyWebClientError.missingBaseURL
+        }
+        let urlString = base + nodePath + (query.isEmpty ? "" : "?\(query)")
         guard let url = URL(string: urlString) else {
             throw TinyWebClientError.invalidBaseURL(urlString)
         }
@@ -979,9 +1019,14 @@ public final class TinyWebClient {
                 (data, response) = try await transportOverride(request)
             } else if let pin = TlsPinning.normalizeFingerprint(
                 configuration.tlsCertSha256) {
+                // Unreachable with a nil base (`makeRequest` refused
+                // first); guarded so the pin path never invents one.
+                guard let pinnedBase = configuration.baseURL else {
+                    throw TinyWebClientError.missingBaseURL
+                }
                 (data, response) = try await PinnedNWTransport.perform(
                     request, expectedFingerprint: pin,
-                    baseURL: configuration.baseURL)
+                    baseURL: pinnedBase)
             } else {
                 (data, response) = try await session.data(for: request)
             }
@@ -1042,9 +1087,9 @@ public final class TinyWebClient {
         // rejection recorded for this base URL within 60s, or a
         // cert-specific URLError. Plain cancellations/stalls keep
         // the generic message even when a pin is configured.
-        if configuration.tlsCertSha256 != nil {
+        if configuration.tlsCertSha256 != nil, let baseURL = configuration.baseURL {
             let hasRecentRejection = TlsPinRejectionLog.shared.recentRejection(
-                for: configuration.baseURL, within: 60) != nil
+                for: baseURL, within: 60) != nil
             if hasRecentRejection || TlsPinning.isCertSpecificError(error) {
                 return .transport(TlsPinning.mismatchPlainMessage)
             }
@@ -1832,10 +1877,11 @@ public extension TinyWebClient {
     /// Playback URL for one blob: the token authorizes only
     /// that blob and AVPlayer uses the URL as-is (no headers).
     func playbackURL(mediaBlobId: String, streamToken: String) -> URL? {
+        guard let base = baseURLString else { return nil }
         let encoded = streamToken.addingPercentEncoding(
             withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         ) ?? streamToken
-        return URL(string: "\(baseURLString)/blobs/\(mediaBlobId)?stream_token=\(encoded)")
+        return URL(string: "\(base)/blobs/\(mediaBlobId)?stream_token=\(encoded)")
     }
 
     /// GET /blobs/<id> (signed) — small blobs such as posters,
