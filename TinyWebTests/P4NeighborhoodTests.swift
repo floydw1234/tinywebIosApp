@@ -237,7 +237,7 @@ final class P4NeighborhoodTests: XCTestCase {
         XCTAssertTrue(model.isEnrolled)
         XCTAssertEqual(model.shellRoute, .house)
         XCTAssertEqual(
-            model.signedClient?.configuration.baseURL.absoluteString,
+            model.signedClient?.configuration.baseURL?.absoluteString,
             "https://box.test/d/smiths")
         XCTAssertEqual(model.familyConfig.trimmedHouseholdName, "The Smiths")
         XCTAssertEqual(families.record(id: record.id)?.householdName, "The Smiths")
