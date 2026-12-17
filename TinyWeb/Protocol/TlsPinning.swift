@@ -581,9 +581,10 @@ public enum PinnedNWTransport {
             let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
             headers[key] = value
         }
-        let lower = Dictionary(uniqueKeysWithValues: headers.map {
-            ($0.key.lowercased(), $0.value)
-        })
+        // Header names may repeat in different case; must not trap.
+        let lower = Dictionary(
+            headers.map { ($0.key.lowercased(), $0.value) },
+            uniquingKeysWith: { first, _ in first })
         if (lower["transfer-encoding"] ?? "").lowercased().contains("chunked") {
             body = try decodeChunked(body)
         } else if let lengthText = lower["content-length"], let length = Int(lengthText) {

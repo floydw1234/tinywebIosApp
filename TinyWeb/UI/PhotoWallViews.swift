@@ -247,7 +247,7 @@ struct PhotoPostCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            NavigationLink(value: HouseDestination.photo(post.blob_id)) {
+            NavigationLink(value: model.destination(.photo(post.blob_id))) {
                 PhotoImageView(model: model, blobIdHex: post.blob_id)
             }
             .buttonStyle(.plain)

@@ -227,23 +227,24 @@ final class P5NeighborhoodTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
-        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
+        let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
+        await hood.refreshAll()
 
-        XCTAssertTrue(model.isClanFamily)
-        XCTAssertFalse(model.isClanAdmin)
-        XCTAssertFalse(model.canPostAnnouncement)
-        XCTAssertFalse(model.showsBedroomRooms)
-        XCTAssertTrue(model.houseLayout.bedrooms.isEmpty)
+        XCTAssertTrue(hood.isClanFamily)
+        XCTAssertFalse(hood.isClanAdmin)
+        XCTAssertFalse(hood.canPostAnnouncement)
+        XCTAssertFalse(hood.showsBedroomRooms)
+        XCTAssertTrue(hood.houseLayout.bedrooms.isEmpty)
         // Clan permissions load fetched roles only — no
         // visibility/monitoring endpoints were touched.
-        XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/family/visibility") })
-        XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/family/monitoring") })
-        XCTAssertTrue(model.familyVisibility.isEmpty)
-        XCTAssertNil(model.familyMonitoring)
+        XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/d/hood/family/visibility") })
+        XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/d/hood/family/monitoring") })
+        XCTAssertTrue(hood.familyVisibility.isEmpty)
+        XCTAssertNil(hood.familyMonitoring)
 
         // A clan member cannot announce (clan-admins-only).
-        await model.postAnnouncement(text: "Hello neighborhood")
-        XCTAssertEqual(model.intercomNotice, "Only clan admins can announce here.")
+        await hood.postAnnouncement(text: "Hello neighborhood")
+        XCTAssertEqual(hood.intercomNotice, "Only clan admins can announce here.")
     }
 
     @MainActor
@@ -291,11 +292,12 @@ final class P5NeighborhoodTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
-        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
-        XCTAssertTrue(model.isClanAdmin)
-        XCTAssertTrue(model.canPostAnnouncement)
-        await model.postAnnouncement(text: "Block party Saturday")
-        XCTAssertNil(model.intercomNotice)
+        let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
+        await hood.refreshAll()
+        XCTAssertTrue(hood.isClanAdmin)
+        XCTAssertTrue(hood.canPostAnnouncement)
+        await hood.postAnnouncement(text: "Block party Saturday")
+        XCTAssertNil(hood.intercomNotice)
     }
 
     @MainActor
