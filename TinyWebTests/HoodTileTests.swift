@@ -120,8 +120,14 @@ final class HoodTileTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         seen.paths.removeAll()
-        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
-        await model.refreshAll()
+        let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
+        await hood.refreshAll()
+        // The house-only loaders themselves refuse to run here.
+        await hood.loadHouseholdMembers()
+        await hood.loadChores()
+        await hood.loadLocations()
+        XCTAssertFalse(seen.paths.isEmpty)
+        XCTAssertTrue(seen.paths.allSatisfy { $0.contains("/d/hood/") })
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/household/config") })
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/household/devices") })
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/chores") })
@@ -129,7 +135,7 @@ final class HoodTileTests: XCTestCase {
     }
 
     @MainActor
-    func testLeaveNeighborhoodReloadsHomeState() async throws {
+    func testHomeAndNeighborhoodNeverShareClientStateOrWrites() async throws {
         final class Seen: @unchecked Sendable { var paths: [String] = [] }
         let seen = Seen()
         let member = try SodiumKit.generateSignKeyPair()
@@ -144,6 +150,11 @@ final class HoodTileTests: XCTestCase {
                 let path = request.url?.path ?? ""
                 if path.hasSuffix("/family/roles") {
                     return (Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8),
+                            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+                }
+                if path.hasSuffix("/users") {
+                    let name = path.contains("/d/hood/") ? "Neighbor" : "Housemate"
+                    return (Data("{\"users\":[{\"pubkey\":\"bb22\",\"username\":\"\(name)\"}]}".utf8),
                             HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
                 }
                 return (Data(#"{"users":[]}"#.utf8),
@@ -172,15 +183,36 @@ final class HoodTileTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         let homeClient = try XCTUnwrap(model.signedClient)
-        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
-        XCTAssertTrue(model.isInNeighborhoodView)
-        XCTAssertFalse(model.signedClient === homeClient)
+        let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
+        XCTAssertTrue(model.neighborhoodModel(hoodBaseURLString: hoodBase) === hood)
+        XCTAssertEqual(homeClient.baseURLString, "https://home.test/api")
+        XCTAssertEqual(hood.signedClient?.baseURLString, hoodBase)
+
+        // Both refresh at once; each keeps its own people.
+        model.showError("home banner")
+        XCTAssertNil(hood.errorMessage)
+        async let homeRefresh: Void = model.refreshAll()
+        async let hoodRefresh: Void = hood.refreshAll()
+        _ = await (homeRefresh, hoodRefresh)
+        XCTAssertEqual(model.users.map(\.username), ["Housemate"])
+        XCTAssertEqual(hood.users.map(\.username), ["Neighbor"])
+
+        // Reading the client through the guarded accessor never
+        // moves either model to the other dataset.
+        XCTAssertTrue(try model.activeSignedClient() === homeClient)
+        XCTAssertEqual(try hood.activeSignedClient().baseURLString, hoodBase)
+
+        // A post from each lands only on its own dataset.
+        let photo = String(repeating: "ab", count: 32)
         seen.paths.removeAll()
-        await model.leaveNeighborhoodViewAndReloadHome()
-        XCTAssertFalse(model.isInNeighborhoodView)
-        XCTAssertTrue(model.signedClient === homeClient)
-        XCTAssertTrue(seen.paths.contains { $0.hasSuffix("/household/config") })
-        XCTAssertTrue(seen.paths.contains { $0.hasSuffix("/household/devices") })
+        await hood.sendFeedComment(blobIdHex: photo, text: "Block party")
+        XCTAssertFalse(seen.paths.isEmpty)
+        XCTAssertTrue(seen.paths.allSatisfy { $0.contains("/d/hood/") })
+        seen.paths.removeAll()
+        await model.sendFeedComment(blobIdHex: photo, text: "Dinner")
+        XCTAssertFalse(seen.paths.isEmpty)
+        XCTAssertFalse(seen.paths.contains { $0.contains("/d/hood/") })
+        XCTAssertNotEqual(model.houseFamilyId, hood.houseFamilyId)
     }
 
     @MainActor
@@ -231,7 +263,7 @@ final class HoodTileTests: XCTestCase {
     }
 
     @MainActor
-    func testEnterAndLeavePreserveNavigationPath() async throws {
+    func testRoomsOpenedInNeighborhoodStayInNeighborhood() async throws {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
@@ -270,17 +302,12 @@ final class HoodTileTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        // The tile push puts the neighborhood destination on the
-        // live path before the appear-task enters: entering must
-        // not mutate the path that presented it, and leaving must
-        // not touch the path either (the pop already happened).
         model.housePath = [.neighborhood(hoodBase)]
-        await model.enterNeighborhood(try XCTUnwrap(record.neighborhoodMemberships.first))
-        XCTAssertTrue(model.isInNeighborhoodView)
+        let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
+        await hood.refreshAll()
         XCTAssertEqual(model.housePath, [.neighborhood(hoodBase)])
-        await model.leaveNeighborhoodViewAndReloadHome()
-        XCTAssertFalse(model.isInNeighborhoodView)
-        XCTAssertEqual(model.housePath, [.neighborhood(hoodBase)])
+        XCTAssertEqual(hood.destination(.livingRoom), .inNeighborhood(hoodBase, .livingRoom))
+        XCTAssertEqual(model.destination(.livingRoom), .livingRoom)
     }
 }
 

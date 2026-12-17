@@ -22,15 +22,15 @@ def ck(name, ok):
 ck("membership: struct + migration", "struct NeighborhoodMembership" in membership and "migrateLegacyClanRecords" in membership)
 ck("membership: NeighborhoodLoadSet deleted", "NeighborhoodLoadSet" not in membership and "NeighborhoodLoadSet" not in model and "NeighborhoodLoadSet" not in tests)
 ck("app: hood step list drops household steps", model.count("inNeighborhoodView ? nil") == 2 and "keepingCachedClanHouseholdName" not in model)
-ck("app: leave reloads home", "func leaveNeighborhoodViewAndReloadHome" in model and "leaveNeighborhoodViewAndReloadHome" in hood_views and "func drainInFlightRefresh" in model)
+ck("app: no client swap on enter/leave", "homeSignedClientBackup" not in model and "enterNeighborhood" not in model and ".onDisappear" not in hood_views)
 ck("app: migration surfaces loudly", "try? NeighborhoodMembershipStore.migrateLegacyClanRecords" not in model and "could not be moved" in model and "surfaceMigrationError" in model)
 ck("tests: real household paths asserted", 'hasSuffix("/household/config")' in tests and 'hasSuffix("/household/devices")' in tests and "/household/members" not in tests)
 ck("store: neighborhoodMemberships field", "neighborhoodMemberships" in store)
 ck("app: ensureClanFamilyRecord removed", "ensureClanFamilyRecord" not in model)
-ck("app: enterNeighborhood", "func enterNeighborhood" in model)
+ck("app: one model per neighborhood", "func neighborhoodModel(" in model and "case .inNeighborhood" in house_views)
 ck("app: upsert membership", "upsertNeighborhoodMembership" in model)
 ck("app: legacy migration on bootstrap", "migrateLegacyClanRecords" in model)
-ck("app: isClanFamily is tile view", "isInNeighborhoodView" in model and "activeFamily?.isClan" not in model.split("isClanFamily")[1].split("public var")[0])
+ck("app: isClanFamily is tile view", "isClanFamily: Bool { neighborhood != nil }" in model and "activeFamily?.isClan" not in model.split("isClanFamily")[1].split("public var")[0])
 ck("app: founding notice in place", "is ready.\"" in model and "Switched to the neighborhood" not in model)
 ck("house: neighborhood destinations", "case neighborhoodList" in house and "case neighborhood" in house)
 ck("ui: home tile", "neighborhoodTileSection" in house_views)
@@ -40,7 +40,7 @@ for fn in [
     "testLegacyClanRecordMigratesToMembership",
     "testFoundingDoesNotSwitchFamily",
     "testNeighborhoodRefreshOmitsHouseholdLoadSteps",
-    "testLeaveNeighborhoodReloadsHomeState",
+    "testHomeAndNeighborhoodNeverShareClientStateOrWrites",
     "testMigrationFailureSurfacesError",
 ]:
     ck(f"tests: {fn}", fn in tests)

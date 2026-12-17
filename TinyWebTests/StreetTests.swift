@@ -251,7 +251,7 @@ final class StreetNavigationTests: XCTestCase {
         _ = try families.addFamily(record)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
-        let model = AppModel(
+        let home = AppModel(
             enrollmentManager: manager,
             groupSessions: GroupSessionManager(
                 identityProvider: { try manager.identity() },
@@ -259,7 +259,9 @@ final class StreetNavigationTests: XCTestCase {
                     .appendingPathComponent("tw-street-\(UUID().uuidString).json")),
             configuration: client.configuration,
             familyStore: families)
-        await model.bootstrap()
+        await home.bootstrap()
+        let model = try XCTUnwrap(home.neighborhoodModel(
+            hoodBaseURLString: try XCTUnwrap(home.activeFamilyNeighborhoodMemberships.first).hoodBaseURLString))
         XCTAssertTrue(model.streetHouses.isEmpty, "no houses before the roster loads")
         await model.loadNeighborhoodMembers()
         XCTAssertEqual(model.streetHouses.map(\.householdName), ["Founders", "Mine"])
@@ -319,7 +321,7 @@ final class StreetNavigationTests: XCTestCase {
         _ = try families.addFamily(record)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
-        let model = AppModel(
+        let home = AppModel(
             enrollmentManager: manager,
             groupSessions: GroupSessionManager(
                 identityProvider: { try manager.identity() },
@@ -327,7 +329,9 @@ final class StreetNavigationTests: XCTestCase {
                     .appendingPathComponent("tw-street-\(UUID().uuidString).json")),
             configuration: client.configuration,
             familyStore: families)
-        await model.bootstrap()
+        await home.bootstrap()
+        let model = try XCTUnwrap(home.neighborhoodModel(
+            hoodBaseURLString: try XCTUnwrap(home.activeFamilyNeighborhoodMemberships.first).hoodBaseURLString))
         XCTAssertNil(model.neighborhoodName)
         XCTAssertFalse(model.streetHouses.contains(where: \.isFounding))
 

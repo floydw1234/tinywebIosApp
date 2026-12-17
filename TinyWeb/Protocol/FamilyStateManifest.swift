@@ -185,6 +185,21 @@ public enum FamilyStateManifest {
         try? FileManager.default.removeItem(at: backupTempFileURL())
     }
 
+    // MARK: Neighborhood bookkeeping scope
+
+    /// Prefix of every neighborhood scope key of one family.
+    static func neighborhoodScopePrefix(familyId: String) -> String {
+        "\(familyId).hood."
+    }
+
+    /// Stands in for the family id in the badge, photo-seen and
+    /// announcement-dismiss stores of one of its neighborhoods.
+    public static func neighborhoodScopeKey(
+        familyId: String, hoodBaseURLString: String
+    ) -> String {
+        neighborhoodScopePrefix(familyId: familyId) + hoodBaseURLString
+    }
+
     // MARK: Erasing one family's durable state (forget)
 
     /// Erases exactly [familyId]'s durable manifest state from
@@ -208,7 +223,13 @@ public enum FamilyStateManifest {
             forKey: AnnouncementDismissStore(defaults: defaults).key(familyId: familyId))
         let badgePrefix = HouseBadgeStore(defaults: defaults).keyPrefix(familyId: familyId)
         let missedPrefix = MissedCallStore(defaults: defaults).keyPrefix(familyId: familyId)
-        for key in allKeys where key.hasPrefix(badgePrefix) || key.hasPrefix(missedPrefix) {
+        // Badge keys of its neighborhoods already share the family's
+        // badge prefix; the two single-key stores need their own.
+        let hoodScope = neighborhoodScopePrefix(familyId: familyId)
+        let hoodPhotoPrefix = PhotoWallSeenStore(defaults: defaults).key(familyId: hoodScope)
+        let hoodAnnouncementPrefix = AnnouncementDismissStore(defaults: defaults).key(familyId: hoodScope)
+        for key in allKeys where key.hasPrefix(badgePrefix) || key.hasPrefix(missedPrefix)
+            || key.hasPrefix(hoodPhotoPrefix) || key.hasPrefix(hoodAnnouncementPrefix) {
             defaults.removeObject(forKey: key)
         }
         eraseParentInviteKeys(defaults: defaults, familyId: familyId)

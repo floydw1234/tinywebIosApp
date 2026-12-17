@@ -22,15 +22,11 @@ struct NeighborhoodListView: View {
     }
 }
 
-/// Neighborhood rooms while the active family stays the home record.
+/// Neighborhood rooms, on the neighborhood's own model. Opening and
+/// closing this screen changes nothing at home.
 struct NeighborhoodHomeView: View {
     @ObservedObject var model: AppModel
-    let hoodBaseURL: String
     @State private var showIntercom = false
-
-    private var membership: NeighborhoodMembership? {
-        model.neighborhoodMembership(hoodBaseURLString: hoodBaseURL)
-    }
 
     var body: some View {
         ZStack {
@@ -46,21 +42,21 @@ struct NeighborhoodHomeView: View {
                         )
                     }
                     if FeatureRegistry.isLivingRoomVisible(
-                        config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                        config: model.roomVisibilityConfig, isEnrolled: model.hasEnrolledFamily) {
                         neighborhoodRoomCard(
-                            destination: .livingRoom, room: .livingRoom,
+                            destination: .livingRoom,
                             title: "Bulletin Board", systemImage: "pin",
                             subtitle: "Shared with the whole neighborhood")
                     }
                     if FeatureRegistry.isKitchenVisible(
-                        config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                        config: model.roomVisibilityConfig, isEnrolled: model.hasEnrolledFamily) {
                         neighborhoodRoomCard(
-                            destination: .kitchen, room: .kitchen,
+                            destination: .kitchen,
                             title: "Events", systemImage: "calendar",
                             subtitle: "Neighborhood calendar")
                     }
                     neighborhoodRoomCard(
-                        destination: .street, room: .frontDoor,
+                        destination: .street,
                         title: "Street", systemImage: "house.and.flag",
                         subtitle: "Step out — every family a house")
                     if NeighborhoodPolicy.showsMembershipOnHome(isClan: true)
@@ -69,7 +65,7 @@ struct NeighborhoodHomeView: View {
                     }
                     HStack(spacing: 12) {
                         neighborhoodRoomCard(
-                            destination: .frontDoor, room: .frontDoor,
+                            destination: .frontDoor,
                             title: "Front Door", systemImage: "door.left.hand.open",
                             subtitle: "Invites and membership")
                     }
@@ -78,7 +74,7 @@ struct NeighborhoodHomeView: View {
             }
             .refreshable { await model.refreshAll() }
         }
-        .navigationTitle(membership?.displayLabel ?? "Neighborhood")
+        .navigationTitle(model.neighborhood?.displayLabel ?? "Neighborhood")
         .toolbar {
             if model.canPostAnnouncement {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -95,21 +91,16 @@ struct NeighborhoodHomeView: View {
             IntercomSheet(model: model)
         }
         .task {
-            if let membership, !model.isInNeighborhoodView {
-                await model.enterNeighborhood(membership)
-            } else if model.users.isEmpty {
-                await model.refreshAll()
-            }
+            await model.refreshAll()
             model.refreshHouseBadges()
         }
-        .onDisappear { Task { await model.leaveNeighborhoodViewAndReloadHome() } }
     }
 
     private func neighborhoodRoomCard(
-        destination: HouseDestination, room: HouseRoomID,
+        destination: HouseDestination,
         title: String, systemImage: String, subtitle: String
     ) -> some View {
-        NavigationLink(value: destination) {
+        NavigationLink(value: model.destination(destination)) {
             HStack(spacing: 12) {
                 Image(systemName: systemImage).font(.title2)
                 VStack(alignment: .leading, spacing: 2) {
@@ -123,6 +114,5 @@ struct NeighborhoodHomeView: View {
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
         }
         .buttonStyle(.plain)
-        .onAppear { model.enterHouseRoom(room) }
     }
 }

@@ -72,7 +72,7 @@ struct StreetView: View {
         // Your own house shows on the Street marked as yours,
         // but it is not a visitable porch entry.
         if house.isVisitable {
-            NavigationLink(value: HouseDestination.streetHouse(house.householdFounderPubkey)) {
+            NavigationLink(value: model.destination(.streetHouse(house.householdFounderPubkey))) {
                 houseCardContent(house, visitable: true)
             }
             .buttonStyle(.plain)
@@ -137,7 +137,7 @@ struct StreetHouseView: View {
                         }
                         Text(visitBodyText(for: house))
                             .font(.subheadline).foregroundStyle(.secondary)
-                        NavigationLink(value: HouseDestination.livingRoom) {
+                        NavigationLink(value: model.destination(.livingRoom)) {
                             HStack(spacing: 12) {
                                 Image(systemName: "pin").font(.title2)
                                 VStack(alignment: .leading, spacing: 2) {

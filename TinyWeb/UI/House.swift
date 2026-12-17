@@ -53,6 +53,10 @@ public enum HouseDestination: Hashable {
     case streetHouse(String) // household founder pubkey hex
     case neighborhoodList
     case neighborhood(String) // NeighborhoodMembership.hoodBaseURLString
+    /// A room opened inside a neighborhood (hood base URL + room):
+    /// the route itself says whose room it is. Built by
+    /// `AppModel.destination(_:)`.
+    indirect case inNeighborhood(String, HouseDestination)
 }
 
 /// Per-family last-entered bookkeeping for room badges, kept on
@@ -346,8 +350,10 @@ public enum HouseViewModel {
         myPubkeyHex: String?,
         now: Date = Date()
     ) -> [BedroomDoor] {
+        // A box reply naming one partner twice must not trap.
         let byPartner = Dictionary(
-            uniqueKeysWithValues: conversations.map { ($0.partnerPubkeyHex, $0) }
+            conversations.map { ($0.partnerPubkeyHex, $0) },
+            uniquingKeysWith: { first, _ in first }
         )
         return users
             .filter { $0.pubkey != myPubkeyHex }

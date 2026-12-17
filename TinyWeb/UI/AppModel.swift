@@ -112,12 +112,25 @@ public final class AppModel: ObservableObject {
     public private(set) var configuration: TinyWebClientConfiguration
     /// Signed client, built once enrollment is approved/loaded.
     @Published public private(set) var signedClient: TinyWebClient?
-    /// While the neighborhood view is on screen, loaders talk to
-    /// the hood dataset through `signedClient`; the home client is
-    /// held in `homeSignedClientBackup` until `leaveNeighborhoodView`.
-    private var homeSignedClientBackup: TinyWebClient?
-    @Published public private(set) var isInNeighborhoodView = false
-    @Published public private(set) var activeNeighborhoodMembership: NeighborhoodMembership?
+
+    // Dataset scope. One model talks to ONE dataset for its whole
+    // life: the app's model to the family's primary dataset, and a
+    // neighborhood model (made only by `neighborhoodModel(...)`) to
+    // that neighborhood's. Client, loaded data, errors and refresh
+    // all live on the model, so nothing is swapped when a screen
+    // opens or closes and neither context can read or write the
+    // other's dataset.
+    /// The neighborhood this model is fixed to; nil on the family's.
+    public let neighborhood: NeighborhoodMembership?
+    /// The family whose membership a neighborhood model was made
+    /// for. Fixed, so late work never follows a family switch.
+    private let neighborhoodFamilyId: String?
+    /// The family model that owns this neighborhood model. It alone
+    /// writes the family record and the navigation path.
+    private weak var home: AppModel?
+    /// This family's neighborhood models by hood base URL, kept
+    /// while the family is active; dropped with its projection.
+    private var neighborhoodModels: [String: AppModel] = [:]
     /// Monotonic counter bumped whenever the active family
     /// changes (switch or leave). Loaders capture it (with the
     /// client) at entry and drop results that arrive after a
@@ -760,8 +773,12 @@ public final class AppModel: ObservableObject {
         locationSharingStore: LocationSharingStore = LocationSharingStore(),
         parentInviteDefaults: UserDefaults = .standard,
         parentInviteNow: @escaping () -> Date = { Date() },
-        presenceExchangeHandler: PresenceExchangeHandler? = nil
+        presenceExchangeHandler: PresenceExchangeHandler? = nil,
+        neighborhood: NeighborhoodMembership? = nil,
+        neighborhoodFamilyId: String? = nil
     ) {
+        self.neighborhood = neighborhood
+        self.neighborhoodFamilyId = neighborhoodFamilyId
         self.enrollmentManager = enrollmentManager
         self.groupSessions = groupSessions
         self.configuration = configuration
@@ -868,8 +885,65 @@ public final class AppModel: ObservableObject {
                 self.errorMessage = message
             }
         )
-        restorePersistedParentInvite()
+        // Letting people into the family is the family model's job.
+        if neighborhood == nil { restorePersistedParentInvite() }
     }
+
+    // MARK: Neighborhood models
+
+    /// The model for one of this family's neighborhoods, made on
+    /// first use. It signs with the same identity and shares the
+    /// family's group-key sessions (one writer for that state file),
+    /// and starts none of the phone-wide services (push, calls,
+    /// location): those start from the family model only. Rebuilt
+    /// when the family's manager or the membership row changed.
+    public func neighborhoodModel(hoodBaseURLString: String) -> AppModel? {
+        guard neighborhood == nil, let familyId = activeFamilyId,
+              let membership = neighborhoodMembership(hoodBaseURLString: hoodBaseURLString),
+              let hoodURL = URL(string: hoodBaseURLString) else { return nil }
+        let manager = currentEnrollmentManager()
+        if let existing = neighborhoodModels[hoodBaseURLString],
+           existing.enrollmentManager === manager, existing.neighborhood == membership {
+            return existing
+        }
+        let created = AppModel(
+            neighborhood: membership, hoodURL: hoodURL, familyId: familyId, home: self)
+        neighborhoodModels[hoodBaseURLString] = created
+        return created
+    }
+
+    private convenience init(
+        neighborhood: NeighborhoodMembership, hoodURL: URL, familyId: String, home: AppModel
+    ) {
+        var hoodConfiguration = home.configuration
+        hoodConfiguration.baseURL = hoodURL
+        self.init(
+            enrollmentManager: home.enrollmentManager,
+            groupSessions: home.groupSessions,
+            configuration: hoodConfiguration,
+            familyStore: home.familyStore,
+            houseBadgeStore: home.houseBadgeStore,
+            announcementDismissStore: home.announcementDismissStore,
+            locationSharingStore: home.locationSharingStore,
+            parentInviteDefaults: home.parentInviteDefaults,
+            neighborhood: neighborhood,
+            neighborhoodFamilyId: familyId)
+        self.home = home
+        refreshStepSleep = home.refreshStepSleep
+        meta = home.meta
+        buildSignedClient()
+    }
+
+    /// The navigation value for a room in THIS model's context, so
+    /// a room opened from a neighborhood stays in the neighborhood.
+    public func destination(_ room: HouseDestination) -> HouseDestination {
+        guard let neighborhood else { return room }
+        return .inNeighborhood(neighborhood.hoodBaseURLString, room)
+    }
+
+    /// Which rooms may show is the family's own setting for this
+    /// phone, and it applies in a neighborhood too.
+    public var roomVisibilityConfig: FamilyConfig { home?.familyConfig ?? familyConfig }
 
     // MARK: Parent invite persistence
 
@@ -1055,6 +1129,8 @@ public final class AppModel: ObservableObject {
     /// a forgotten family in that state.
     @discardableResult
     public func currentEnrollmentManager() -> EnrollmentManager {
+        // A neighborhood model stays with the family it was made for.
+        guard neighborhood == nil else { return enrollmentManager }
         if let active = familyStore.activeRecord,
            (enrollmentManager.store as? FamilyRecordStore)?.familyId != active.id {
             rebindEnrollmentManager(to: active)
@@ -1099,8 +1175,11 @@ public final class AppModel: ObservableObject {
     public var isPending: Bool { meta?.phase == .pending }
     /// Every family on this phone, in the order they were added.
     public var families: [FamilyRecord] { familyStore.families }
-    public var activeFamilyId: String? { familyStore.activeFamilyId }
-    public var activeFamily: FamilyRecord? { familyStore.activeRecord }
+    public var activeFamilyId: String? { neighborhoodFamilyId ?? familyStore.activeFamilyId }
+    public var activeFamily: FamilyRecord? {
+        if let neighborhoodFamilyId { return familyStore.record(id: neighborhoodFamilyId) }
+        return familyStore.activeRecord
+    }
     /// True when any family on this phone is enrolled (the
     /// active one may still be waiting to join).
     public var hasEnrolledFamily: Bool {
@@ -1133,9 +1212,16 @@ public final class AppModel: ObservableObject {
 
     // MARK: House
 
-    /// The family id badge bookkeeping is keyed by; nil before
-    /// any family exists on this phone.
-    public var houseFamilyId: String? { familyStore.activeFamilyId }
+    /// The key for on-phone bookkeeping (badges, photos seen,
+    /// announcements dismissed): the family id, or that id plus the
+    /// neighborhood, so seeing one never marks the other as seen.
+    /// Nil before any family exists on this phone.
+    public var houseFamilyId: String? {
+        guard let activeFamilyId else { return nil }
+        guard let neighborhood else { return activeFamilyId }
+        return FamilyStateManifest.neighborhoodScopeKey(
+            familyId: activeFamilyId, hoodBaseURLString: neighborhood.hoodBaseURLString)
+    }
 
     /// True when this phone helps run the active house: the
     /// box reported a `helper` membership kind for it, live from
@@ -1160,11 +1246,10 @@ public final class AppModel: ObservableObject {
             && NeighborhoodPolicy.showsBedrooms(isClan: isClanFamily)
     }
 
-    // MARK: Neighborhood (tile / hood view)
+    // MARK: Neighborhood
 
-    /// True while the neighborhood screen is open for the active
-    /// home family. Household loaders stay on the home dataset.
-    public var isClanFamily: Bool { isInNeighborhoodView }
+    /// True when this model is a neighborhood's, not the family's.
+    public var isClanFamily: Bool { neighborhood != nil }
 
     public var activeFamilyNeighborhoodMemberships: [NeighborhoodMembership] {
         activeFamily?.neighborhoodMemberships ?? []
@@ -1626,6 +1711,11 @@ public final class AppModel: ObservableObject {
         }
         do {
             signedClient = try currentEnrollmentManager().signedClient(configuration: configuration)
+            // Phone-wide services belong to the family model.
+            guard neighborhood == nil else { return }
+            // A rebuild can follow a healed TLS pin, which the
+            // neighborhood clients carry too.
+            for hood in neighborhoodModels.values { hood.buildSignedClient() }
             applyLocationSharing()
             startCallPolling()
             // Enrollment now exists: register any token that
@@ -1788,7 +1878,7 @@ public final class AppModel: ObservableObject {
         games = []; openGameIdHex = ""; gameChatLines = []
         neighborhoodMembers = []; neighborhoodMembersError = nil
         neighborhoodMembersNotice = nil; cachedClanConfig = nil
-        leaveNeighborhoodView()
+        neighborhoodModels = [:]
         groupCallRostersByGroup = [:]
         groupCallMesh = nil; groupCallGroupId = nil; groupCallMedia = .voice
         groupCallRemoteTracks = [:]; groupCallMinimized = false
@@ -1893,7 +1983,6 @@ public final class AppModel: ObservableObject {
             _ = currentEnrollmentManager()
             return
         }
-        leaveNeighborhoodView()
         guard let record = familyStore.record(id: id) else {
             errorMessage = "That family is no longer on this phone."
             return
@@ -2848,20 +2937,6 @@ public final class AppModel: ObservableObject {
         inFlightRefresh = nil
     }
 
-    /// Waits for any refresh already in flight to finish.
-    /// Context switches (enter/leave the neighborhood view) call
-    /// this before their own `refreshAll()`: coalescing is correct
-    /// within one context, but without the drain the new context's
-    /// reload could be satisfied by the old context's refresh
-    /// completing — leaving the new context never loaded. Results
-    /// landing after the client swap are dropped by the loaders'
-    /// client-identity guards; the fresh refresh reloads anyway.
-    private func drainInFlightRefresh() async {
-        while let inFlightRefresh {
-            await inFlightRefresh.value
-        }
-    }
-
     /// One named refresh step plus its idempotent (read-only
     /// GET) tag, kept so the post-pass can re-run a failed step
     /// in the same relative order it first ran.
@@ -2877,14 +2952,13 @@ public final class AppModel: ObservableObject {
         loaderErrors = [:]
         loaderErrorKinds = [:]
         refreshStepErrors = [:]
-        // One step-list rule, owned here. The view context captured
-        // at entry decides the steps: the neighborhood view runs
-        // only hood steps — no Family settings, no Household
-        // members (their /household/* routes are absent or wrong
-        // on the hood dataset) — while the home view runs the
-        // full house load-set. AppModel owns signedClient and
-        // this list; no other type keeps a second copy of the rule.
-        let inNeighborhoodView = isInNeighborhoodView
+        // One step-list rule, owned here. The model's own dataset
+        // decides the steps: a neighborhood model runs only hood
+        // steps — no Family settings, no Household members (their
+        // /household/* routes are absent or wrong on the hood
+        // dataset) — while the family model runs the full house
+        // load-set. No other type keeps a second copy of the rule.
+        let inNeighborhoodView = isClanFamily
         // Every step below is a read-only GET except Games, whose
         // refresh can post a game finish/duties for an open game,
         // so Games alone keeps the default (no extended retry).
@@ -3249,7 +3323,8 @@ public final class AppModel: ObservableObject {
                 familyVisibility = []
                 familyMonitoring = nil
                 familyVisibilityMonitoringEnabled = nil
-                persistMyMembershipKind(myFamilyMemberRole?.membershipKind)
+                // The membership kind on the family record is the
+                // FAMILY roster's answer; never written from here.
             }
             familyPermissionsError = nil
             return
@@ -3614,18 +3689,20 @@ public final class AppModel: ObservableObject {
     }
 
     public func loadNeighborhoodMembers() async {
-        guard let membership = activeNeighborhoodMembership
+        // A neighborhood model loads its own neighborhood; the
+        // family model loads its first membership, for the invite
+        // tools at the family's Front Door.
+        guard let membership = neighborhood
             ?? activeFamilyNeighborhoodMemberships.first else {
             neighborhoodMembers = []
             hostPendingVisits = []
             return
         }
-        guard let hood = try? signedClient(baseURLString: membership.hoodBaseURLString) else {
+        guard let client = try? signedClient(baseURLString: membership.hoodBaseURLString) else {
             neighborhoodMembers = []
             hostPendingVisits = []
             return
         }
-        let client = isInNeighborhoodView ? (signedClient ?? hood) : hood
         neighborhoodMembersError = nil
         do {
             let reply = try await client.getNeighborhoodMembers()
@@ -3685,7 +3762,7 @@ public final class AppModel: ObservableObject {
     public func forgetNeighborhoodLocally(
         serverCall: (() async throws -> Void)? = nil
     ) async {
-        guard let membership = activeNeighborhoodMembership
+        guard let membership = neighborhood
             ?? activeFamilyNeighborhoodMemberships.first,
               let homeId = activeFamilyId else { return }
         let name = cachedClanConfig?.neighborhood_name ?? membership.neighborhoodName
@@ -3721,106 +3798,37 @@ public final class AppModel: ObservableObject {
         await bestEffort()
     }
 
-    /// Removes one neighborhood membership from a home family and
-    /// clears cached hood surfaces. When the neighborhood view was
-    /// open, reloads the home dataset.
+    /// Removes one neighborhood membership from a home family, its
+    /// model and the family's cached copy of it. Always runs on the
+    /// family model, the one writer of the record and the path. The
+    /// family's own data was never touched, so nothing reloads.
     private func removeLocalNeighborhoodMembership(
         membership: NeighborhoodMembership, familyId: String, notice: String
     ) async {
-        leaveNeighborhoodView()
-        neighborhoodMembers = []
-        neighborhoodMembersError = nil
-        neighborhoodMembersNotice = nil
-        cachedClanConfig = nil
-        streetVisit = nil
-        streetVisitBusy = false
-        streetVisitError = nil
-        streetVisitNotice = nil
-        hostPendingVisits = []
-        activeNeighborhoodMembership = nil
+        if isClanFamily {
+            await home?.removeLocalNeighborhoodMembership(
+                membership: membership, familyId: familyId, notice: notice)
+            return
+        }
         if var record = familyStore.record(id: familyId) {
             record.neighborhoodMemberships.removeAll {
                 $0.hoodBaseURLString == membership.hoodBaseURLString
             }
-            try? familyStore.updateFamily(record)
+            do {
+                try familyStore.updateFamily(record)
+            } catch { surface(error); return }
         }
+        // The answer may land after a switch: the record above is
+        // the right one, but the screen is another family's now.
+        guard familyId == activeFamilyId else { return }
+        neighborhoodModels.removeValue(forKey: membership.hoodBaseURLString)
+        neighborhoodMembers = []
+        neighborhoodMembersError = nil
+        neighborhoodMembersNotice = nil
+        cachedClanConfig = nil
         housePath = []
         foundingError = nil
         foundingNotice = notice
-        await refreshAll()
-    }
-
-    /// Legacy clan records (pre-tile builds): drop the pseudo-family.
-    private func removeLocalNeighborhoodRecord(id: String, notice: String) async {
-        leaveNeighborhoodView()
-        try? familyStore.removeFamily(id: id)
-        neighborhoodMembers = []
-        neighborhoodMembersError = nil
-        neighborhoodMembersNotice = nil
-        cachedClanConfig = nil
-        foundingError = nil
-        foundingNotice = notice
-    }
-
-    /// Found a neighborhood. When the family has no name on the box
-    /// yet, `familyName` is the name the founder typed right on the
-    /// founding screen: it is saved to the box first
-    /// (`POST /household/config`), and founding only proceeds with
-    /// the saved name. A save failure stops founding and shows the
-    /// box's reason — founding never dead-ends on an unnamed family.
-    public func enterNeighborhood(_ membership: NeighborhoodMembership) async {
-        guard let home = activeFamily, !home.isClan else { return }
-        leaveNeighborhoodView()
-        do {
-            let hood = try signedClient(baseURLString: membership.hoodBaseURLString)
-            homeSignedClientBackup = signedClient
-            signedClient = hood
-            isInNeighborhoodView = true
-            activeNeighborhoodMembership = membership
-            // Never reset housePath here: this runs in the pushed
-            // view's appear-task, mid-push-transition, so a write
-            // would pop the caller. Path resets belong only at
-            // explicit user-action sites (switch/forget).
-            await drainInFlightRefresh()
-            await refreshAll()
-        } catch {
-            leaveNeighborhoodView()
-            errorMessage = Self.foundingBoxMessage(for: error)
-        }
-    }
-
-    public func leaveNeighborhoodView() {
-        guard isInNeighborhoodView || homeSignedClientBackup != nil else { return }
-        isInNeighborhoodView = false
-        activeNeighborhoodMembership = nil
-        if let homeClient = homeSignedClientBackup {
-            signedClient = homeClient
-            homeSignedClientBackup = nil
-        }
-    }
-
-    /// Symmetric with `enterNeighborhood`: restore the home
-    /// client, drop the hood-only caches, and reload home state,
-    /// so no hood-loaded people, groups, events or config are
-    /// left dressed as home data. Internal callers that already
-    /// reload or tear down (`switchFamily`,
-    /// `removeLocalNeighborhoodMembership`, `resetPerFamilyProjection`)
-    /// use the synchronous `leaveNeighborhoodView()` restore
-    /// primitive above instead.
-    public func leaveNeighborhoodViewAndReloadHome() async {
-        guard isInNeighborhoodView || homeSignedClientBackup != nil else { return }
-        leaveNeighborhoodView()
-        neighborhoodMembers = []
-        neighborhoodMembersError = nil
-        neighborhoodMembersNotice = nil
-        cachedClanConfig = nil
-        streetVisit = nil
-        streetVisitBusy = false
-        streetVisitError = nil
-        streetVisitNotice = nil
-        hostPendingVisits = []
-        await drainInFlightRefresh()
-        await refreshAll()
     }
 
     private func upsertNeighborhoodMembership(
@@ -3844,13 +3852,19 @@ public final class AppModel: ObservableObject {
         try familyStore.updateFamily(record)
     }
 
+    /// Found a neighborhood. When the family has no name on the box
+    /// yet, `familyName` is the name the founder typed right on the
+    /// founding screen: it is saved to the box first
+    /// (`POST /household/config`), and founding only proceeds with
+    /// the saved name. A save failure stops founding and shows the
+    /// box's reason — founding never dead-ends on an unnamed family.
     public func foundNeighborhood(named rawName: String, familyName inlineFamilyName: String? = nil) async {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             foundingError = "Enter a neighborhood name."
             return
         }
-        guard isFamilyFounder, !isInNeighborhoodView else {
+        guard isFamilyFounder, !isClanFamily else {
             foundingError = "Only a family founder can start a neighborhood from the front door."
             return
         }
@@ -3957,7 +3971,7 @@ public final class AppModel: ObservableObject {
         // entry points (home Front Door and clan roster). Using the
         // active family's URL verbatim posts hood calls to the
         // primary dataset when starting from home.
-        let dataset = activeFamily?.neighborhoodMemberships.first?.datasetName
+        let dataset = (neighborhood ?? activeFamily?.neighborhoodMemberships.first)?.datasetName
             ?? activeFamily?.hostedDatasetName
             ?? NeighborhoodFoundingURLs.defaultDatasetName
         let hoodBase = activeFamily.map {
@@ -4793,6 +4807,7 @@ public final class AppModel: ObservableObject {
     /// Fetches `GET /locations`. Only sharing members come back;
     /// a failure warns instead of blocking the House.
     public func loadLocations() async {
+        guard !isClanFamily else { return } // house-only route
         guard let client = signedClient else { return }
         do {
             locations = try await client.getLocations()
@@ -5626,7 +5641,9 @@ public final class AppModel: ObservableObject {
     }
 
     /// Refreshes parent detection and the device cache used for TV remote pass.
+    /// House-only: the route is absent in a neighborhood.
     public func loadHouseholdMembers() async {
+        guard !isClanFamily else { return }
         guard let client = signedClient else { return }
         let generation = familyGeneration
         do {
@@ -6043,6 +6060,7 @@ public final class AppModel: ObservableObject {
     /// and records `choresError` — the chart must show itself
     /// unavailable in plain words, never as "no chores".
     public func loadChores() async {
+        guard !isClanFamily else { return } // house-only route
         guard let client = signedClient else { return }
         let generation = familyGeneration
         do {
@@ -8446,7 +8464,9 @@ public final class AppModel: ObservableObject {
                     groupThread = []
                 }
                 chatPath.removeAll { $0 == .group(groupId) }
-                housePath.removeAll { $0 == .group(groupId) }
+                // One navigation path, owned by the family model.
+                let closed = destination(.group(groupId))
+                (home ?? self).housePath.removeAll { $0 == closed }
             } else {
                 await loadGroupThread(group: groups.first(where: { $0.group_id == groupId }) ?? updated)
             }

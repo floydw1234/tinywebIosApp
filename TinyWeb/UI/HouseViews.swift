@@ -57,7 +57,7 @@ struct HouseView: View {
                 }
                 .refreshable { await model.refreshAll() }
             }
-            .navigationTitle(model.isClanFamily ? "Neighborhood" : "House")
+            .navigationTitle("House")
             .toolbar {
                 if model.canPostAnnouncement {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -79,47 +79,38 @@ struct HouseView: View {
             }
             .onAppear { model.refreshHouseBadges(); model.stopGamePolling() }
             .navigationDestination(for: HouseDestination.self) { destination in
-                switch destination {
-                case .livingRoom:
-                    LivingRoomView(model: model)
-                case .kitchen:
-                    KitchenView(model: model)
-                case .gameRoom:
-                    GameRoomView(model: model)
-                case .gameMatch(let gameId):
-                    GameMatchView(model: model, gameIdHex: gameId)
-                case .frontDoor:
-                    FrontDoorView(model: model)
-                case .utilityRoom:
-                    UtilityRoomView(model: model)
-                case .bedroom(let pubkeyHex):
-                    BedroomView(model: model, partnerHex: pubkeyHex)
-                case .familyMap(let centeredOn):
-                    FamilyMapView(model: model, centeredOnHex: centeredOn)
-                case .photo(let blobId):
-                    PhotoDetailView(model: model, post: model.wallPosts.first { $0.blob_id == blobId } ?? NodePhotoPost(blob_id: blobId))
-                case .photoWall:
-                    PhotoWallFeedView(model: model)
-                case .street:
-                    StreetView(model: model)
-                case .streetHouse(let founderPubkey):
-                    StreetHouseView(model: model, founderPubkey: founderPubkey)
-                case .neighborhoodList:
-                    NeighborhoodListView(model: model)
-                case .neighborhood(let hoodBase):
-                    NeighborhoodHomeView(model: model, hoodBaseURL: hoodBase)
-                case .group(let groupId):
-                    if let group = model.groups.first(where: { $0.group_id == groupId }) {
-                        GroupThreadView(model: model, group: group)
-                    } else {
-                        ContentUnavailableView(
-                            "Group Unavailable", systemImage: "person.3.slash",
-                            description: Text("Pull to refresh the group list.")
-                        )
-                    }
-                }
+                routedView(destination)
             }
         }
+    }
+
+    /// Picks the model a route belongs to. Rooms opened inside a
+    /// neighborhood get that neighborhood's model, the rest the
+    /// family's, so a room can only show and write its own dataset.
+    @ViewBuilder
+    private func routedView(_ destination: HouseDestination) -> some View {
+        switch destination {
+        case .neighborhood(let hoodBase):
+            if let hood = model.neighborhoodModel(hoodBaseURLString: hoodBase) {
+                NeighborhoodHomeView(model: hood)
+            } else {
+                neighborhoodUnavailable
+            }
+        case .inNeighborhood(let hoodBase, let room):
+            if let hood = model.neighborhoodModel(hoodBaseURLString: hoodBase) {
+                HouseRoomView(model: hood, room: room)
+            } else {
+                neighborhoodUnavailable
+            }
+        default:
+            HouseRoomView(model: model, room: destination)
+        }
+    }
+
+    private var neighborhoodUnavailable: some View {
+        ContentUnavailableView(
+            "Neighborhood Unavailable", systemImage: "house.slash",
+            description: Text("This neighborhood is no longer on this phone."))
     }
 
     private var bedroomsSection: some View {
@@ -275,6 +266,57 @@ struct HouseView: View {
     }
 }
 
+/// One room, in whichever context its model belongs to. Observes
+/// that model, so rooms looked up in loaded data (a group, a photo)
+/// appear when it loads.
+struct HouseRoomView: View {
+    @ObservedObject var model: AppModel
+    let room: HouseDestination
+
+    var body: some View {
+        switch room {
+        case .livingRoom:
+            LivingRoomView(model: model)
+        case .kitchen:
+            KitchenView(model: model)
+        case .gameRoom:
+            GameRoomView(model: model)
+        case .gameMatch(let gameId):
+            GameMatchView(model: model, gameIdHex: gameId)
+        case .frontDoor:
+            FrontDoorView(model: model)
+        case .utilityRoom:
+            UtilityRoomView(model: model)
+        case .bedroom(let pubkeyHex):
+            BedroomView(model: model, partnerHex: pubkeyHex)
+        case .familyMap(let centeredOn):
+            FamilyMapView(model: model, centeredOnHex: centeredOn)
+        case .photo(let blobId):
+            PhotoDetailView(model: model, post: model.wallPosts.first { $0.blob_id == blobId } ?? NodePhotoPost(blob_id: blobId))
+        case .photoWall:
+            PhotoWallFeedView(model: model)
+        case .street:
+            StreetView(model: model)
+        case .streetHouse(let founderPubkey):
+            StreetHouseView(model: model, founderPubkey: founderPubkey)
+        case .neighborhoodList:
+            NeighborhoodListView(model: model)
+        case .group(let groupId):
+            if let group = model.groups.first(where: { $0.group_id == groupId }) {
+                GroupThreadView(model: model, group: group)
+            } else {
+                ContentUnavailableView(
+                    "Group Unavailable", systemImage: "person.3.slash",
+                    description: Text("Pull to refresh the group list.")
+                )
+            }
+        case .neighborhood, .inNeighborhood:
+            // Resolved by HouseView before a room is built.
+            EmptyView()
+        }
+    }
+}
+
 /// House intercom banner: the newest announcement until dismissed.
 struct AnnouncementBanner: View {
     let announcement: NodeAnnouncement
@@ -370,7 +412,7 @@ struct LivingRoomView: View {
                 tvCard
             }
             if FeatureRegistry.isPhotoWallVisible(
-                config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+                config: model.roomVisibilityConfig, isEnrolled: model.hasEnrolledFamily) {
                 photoWallTile
             }
             if !model.houseLayout.otherGroups.isEmpty {
@@ -404,7 +446,7 @@ struct LivingRoomView: View {
     }
 
     private var photoWallTile: some View {
-        NavigationLink(value: HouseDestination.photoWall) {
+        NavigationLink(value: model.destination(HouseDestination.photoWall)) {
             HStack(spacing: 8) {
                 Image(systemName: "photo.on.rectangle.angled")
                 Text("Photo Wall").bold()
@@ -428,7 +470,7 @@ struct LivingRoomView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(model.houseLayout.otherGroups, id: \.group_id) { group in
-                        NavigationLink(value: HouseDestination.group(group.group_id)) {
+                        NavigationLink(value: model.destination(.group(group.group_id))) {
                             Label(group.name, systemImage: "person.3")
                                 .font(.subheadline)
                                 .padding(.horizontal, 12)
@@ -802,9 +844,10 @@ struct AddChoreSheet: View {
     }
 }
 
-/// Front door: joining lives here. Scan to set up another
-/// family, family switching, and the in-person (Bluetooth
-/// presence) approval entry point for letting someone in.
+/// Front door: joining lives here, scoped to the context it is
+/// opened in. At home: scan to set up another family, family
+/// switching, and the in-person (Bluetooth presence) approval entry
+/// point for letting someone in. In a neighborhood: membership.
 struct FrontDoorView: View {
     @ObservedObject var model: AppModel
     @State private var showEntryScanner = false
@@ -815,33 +858,13 @@ struct FrontDoorView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     ErrorBanner(model: model)
-                    familiesCard
-                    joinOrSetUpCard
-                    if model.isFamilyFounder {
-                        RemoteInviteFounderCard(model: model)
-                    }
-                    if model.isFamilyFounder, !model.isInNeighborhoodView,
-                       !model.hasNeighborhoodMembership {
-                        FoundNeighborhoodCard(model: model)
-                    }
-                    if model.showsNeighborhoodInviteTools, !model.isClanFamily {
-                        NeighborhoodInviteCard(model: model)
-                    }
-                    // Membership lives at the Front Door (join +
-                    // founder inbox + membership), not the home
-                    // screen: the member-families card (roster,
-                    // remove, withdraw, invite) shows here in the
-                    // neighborhood, with the same flow as before.
                     if NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: model.isClanFamily) {
+                        // A neighborhood is not a family: its door has
+                        // member families and invites, and none of the
+                        // family's joining, switching or approval tools.
                         NeighborhoodMembersCard(model: model)
-                    }
-                    if model.frontDoorInboxViewModel.showsInbox {
-                        FrontDoorInboxCard(
-                            model: model, viewModel: model.frontDoorInboxViewModel)
-                    }
-                    ApproveJoinCard(model: model)
-                    if model.isPending {
-                        PendingCard(model: model)
+                    } else {
+                        familyDoorCards
                     }
                 }
                 .padding()
@@ -856,6 +879,29 @@ struct FrontDoorView: View {
                 onCode: { model.handleSettingsScannedCode($0) },
                 onUnavailable: { model.showError($0) }
             )
+        }
+    }
+
+    @ViewBuilder
+    private var familyDoorCards: some View {
+        familiesCard
+        joinOrSetUpCard
+        if model.isFamilyFounder {
+            RemoteInviteFounderCard(model: model)
+        }
+        if model.isFamilyFounder, !model.hasNeighborhoodMembership {
+            FoundNeighborhoodCard(model: model)
+        }
+        if model.showsNeighborhoodInviteTools {
+            NeighborhoodInviteCard(model: model)
+        }
+        if model.frontDoorInboxViewModel.showsInbox {
+            FrontDoorInboxCard(
+                model: model, viewModel: model.frontDoorInboxViewModel)
+        }
+        ApproveJoinCard(model: model)
+        if model.isPending {
+            PendingCard(model: model)
         }
     }
 
