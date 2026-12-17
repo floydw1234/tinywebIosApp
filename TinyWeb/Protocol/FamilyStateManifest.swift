@@ -25,8 +25,7 @@ import Foundation
 /// the owner-keyed value already exists) so committed in-flight
 /// games keep their secret; writes only ever use the owner-keyed
 /// format. Unadopted legacy keys have no owner and are not erased
-/// on forget. Location-sharing preference keys are device-global
-/// (this phone's standing opt-in) and never erased per family.
+/// on forget.
 public enum FamilyStateManifest {
 
     // MARK: Game secrets (Crazy Eights salt; battleship salt+fleet)
@@ -180,16 +179,22 @@ public enum FamilyStateManifest {
         neighborhoodScopePrefix(familyId: familyId) + hoodBaseURLString
     }
 
+    /// Whether this family's voice-lobby tip has done its job.
+    public static func joinedLobbyKey(familyId: String) -> String {
+        "hasJoinedLobbyOnce.\(familyId)"
+    }
+
     // MARK: Erasing one family's durable state (forget)
 
     /// Erases exactly [familyId]'s durable manifest state from
     /// [defaults]: v1 game secrets, photo-seen marker, house
     /// last-entered badges, missed-call marks, announcement dismiss,
-    /// and persisted parent invite. The `FamilyRecord` itself is
+    /// location-sharing choice, voice-lobby tip, and persisted parent
+    /// invite. The `FamilyRecord` itself is
     /// erased by `FamilyStore.removeFamily` (its single writer);
     /// in-memory TURN/blob entries are erased by the caller through
-    /// [TurnCaches] / [eraseBlobCacheEntries]. Device-global keys
-    /// (location sharing) and unadopted legacy secrets are kept.
+    /// [TurnCaches] / [eraseBlobCacheEntries]. Unadopted legacy
+    /// secrets are kept.
     public static func eraseFamilyDurableState(defaults: UserDefaults, familyId: String) {
         // Snapshot the key list first: `dictionaryRepresentation`
         // is a copy, so removing while iterating it is safe.
@@ -201,6 +206,7 @@ public enum FamilyStateManifest {
             forKey: PhotoWallSeenStore(defaults: defaults).key(familyId: familyId))
         defaults.removeObject(
             forKey: AnnouncementDismissStore(defaults: defaults).key(familyId: familyId))
+        defaults.removeObject(forKey: joinedLobbyKey(familyId: familyId))
         let badgePrefix = HouseBadgeStore(defaults: defaults).keyPrefix(familyId: familyId)
         let missedPrefix = MissedCallStore(defaults: defaults).keyPrefix(familyId: familyId)
         // Badge keys of its neighborhoods already share the family's
@@ -208,7 +214,9 @@ public enum FamilyStateManifest {
         let hoodScope = neighborhoodScopePrefix(familyId: familyId)
         let hoodPhotoPrefix = PhotoWallSeenStore(defaults: defaults).key(familyId: hoodScope)
         let hoodAnnouncementPrefix = AnnouncementDismissStore(defaults: defaults).key(familyId: hoodScope)
+        let locationPrefix = LocationSharingStore(defaults: defaults).keyPrefix(familyId: familyId)
         for key in allKeys where key.hasPrefix(badgePrefix) || key.hasPrefix(missedPrefix)
+            || key.hasPrefix(locationPrefix)
             || key.hasPrefix(hoodPhotoPrefix) || key.hasPrefix(hoodAnnouncementPrefix) {
             defaults.removeObject(forKey: key)
         }

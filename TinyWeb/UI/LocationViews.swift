@@ -2,8 +2,8 @@ import CoreLocation
 import MapKit
 import SwiftUI
 
-/// Settings: this phone's location-sharing choice. Per-person
-/// opt-in on this device only — Off / While using the app /
+/// Settings: what this phone shares with the family on screen.
+/// Opt-in per family, on this device only — Off / While using the app /
 /// Always, plus precise or approximate. Plain family wording;
 /// sharing is for coordinating, never described as safety.
 struct LocationSharingSection: View {
@@ -13,7 +13,7 @@ struct LocationSharingSection: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Location sharing").font(.title3).bold()
-                Text("Share where you are with your family so you can see each other on the family map in the kitchen. You choose here, on your phone — no one else can turn this on for you.")
+                Text("Share where you are with this family so you can see each other on the family map in the kitchen. You choose here, on your phone, for each family separately — no one else can turn this on for you.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Picker("Share my location", selection: modeBinding) {
                     ForEach(LocationSharingMode.allCases, id: \.self) { mode in

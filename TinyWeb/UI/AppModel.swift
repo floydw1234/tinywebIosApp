@@ -535,11 +535,12 @@ public final class AppModel: ObservableObject {
     // Location sharing (per-device opt-in; current location only)
     /// Latest fetched locations: only members currently sharing.
     @Published public private(set) var locations: [NodeLocation] = []
-    /// This phone's sharing choice (mode + precise/approximate).
+    /// What this phone shares with THIS family (mode +
+    /// precise/approximate).
     @Published public private(set) var locationPreferences: LocationSharingPreferences
     public let locationSharingStore: LocationSharingStore
-    /// The phone's significant-change publisher, shared by its
-    /// families; it runs for the one on screen while sharing is on.
+    /// The phone's one GPS. `PhoneModel` runs it for every family
+    /// that is shared with; this model reads only its permission.
     public let locationPublisher: LocationPublisher
     private var locationCancellables: Set<AnyCancellable> = []
 
@@ -787,7 +788,6 @@ public final class AppModel: ObservableObject {
         self.locationSharingStore = locationSharingStore
         self.parentInviteDefaults = parentInviteDefaults
         self.parentInviteNow = parentInviteNow
-        self.locationPreferences = locationSharingStore.load()
         self.locationPublisher = locationPublisher ?? LocationPublisher()
         self.groupStateBaseFile = groupStateBaseFile ?? groupSessions.stateFileURL
         let resolvedStore: FamilyStore
@@ -814,7 +814,9 @@ public final class AppModel: ObservableObject {
             resolvedStore = created
         }
         self.familyStore = resolvedStore
-        self.familyId = familyId ?? resolvedStore.activeFamilyId
+        let ownFamilyId = familyId ?? resolvedStore.activeFamilyId
+        self.familyId = ownFamilyId
+        self.locationPreferences = locationSharingStore.load(familyId: ownFamilyId)
         if let failure = resolvedStore.openFailure {
             storeFatalMessage = failure.errorDescription
                 ?? FamilyStoreOpenException.blockingMessage
@@ -935,19 +937,16 @@ public final class AppModel: ObservableObject {
         mediaPermissionRequester = other.mediaPermissionRequester
     }
 
-    /// True for the family the person is looking at; the phone-wide
-    /// services (call polling, location) run for that one.
+    /// True for the family the person is looking at; call and game
+    /// polling run for that one.
     private var isOnScreen: Bool { phone.map { $0.model === self } ?? true }
 
     /// This family comes on screen, with whatever it had loaded.
     func enterScreen() {
-        // The sharing choice is the phone's; another family's
-        // Settings may have changed it since this model read it.
-        locationPreferences = locationSharingStore.load()
         switch activeFamily?.meta.phase {
         case .enrolled:
             statusText = "Enrolled."
-            if signedClient == nil { buildSignedClient() } else { startOnScreenServices() }
+            if signedClient == nil { buildSignedClient() } else { startCallPolling() }
         case .pending:
             statusText = "Waiting for a parent to let you in…"
         case .keys:
@@ -971,7 +970,6 @@ public final class AppModel: ObservableObject {
     /// loaded stays.
     func leaveScreen() {
         stopEngines()
-        locationPublisher.stop()
         housePath = []; chatPath = []
         selectedPartnerHex = nil; selectedGroupId = nil; openGameIdHex = ""
         // Shown once and never kept past the screen that made them.
@@ -1808,6 +1806,8 @@ public final class AppModel: ObservableObject {
         // The store has settled which family this launch shows.
         familyId = familyStore.activeFamilyId
         phone?.adopt(self)
+        locationSharingStore.adoptPhoneWideChoice(familyId: familyId)
+        locationPreferences = locationSharingStore.load(familyId: familyId)
         if let active = activeFamily {
             configuration = TinyWebClientConfiguration(
                 baseURL: active.nodeURL, apiKey: configuration.apiKey,
@@ -1858,7 +1858,8 @@ public final class AppModel: ObservableObject {
             // A rebuild can follow a healed TLS pin, which the
             // neighborhood clients carry too.
             for hood in neighborhoodModels.values { hood.buildSignedClient() }
-            if isOnScreen { startOnScreenServices() }
+            if isOnScreen { startCallPolling() }
+            phone?.applyLocationSharing()
             // Enrollment now exists: register any token that
             // arrived earlier, and re-register the current one
             // (every launch, every family switch, token change).
@@ -1867,11 +1868,6 @@ public final class AppModel: ObservableObject {
                 registerPendingPushToken()
             }
         } catch { surface(error) }
-    }
-
-    private func startOnScreenServices() {
-        applyLocationSharing()
-        startCallPolling()
     }
 
     // MARK: Family record
@@ -4727,17 +4723,6 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Starts or stops the significant-change publisher to match
-    /// the saved choice. Denied permission leaves it stopped;
-    /// Settings shows that as off, with a note.
-    public func applyLocationSharing() {
-        locationPublisher.apply(mode: locationPreferences.mode) { [weak self] latitude, longitude, accuracy in
-            Task { @MainActor [weak self] in
-                await self?.publishCurrentLocation(latitude: latitude, longitude: longitude, accuracy: accuracy)
-            }
-        }
-    }
-
     /// One significant-change fix: sign + submit a record
     /// (approximate rounding happens before signing when the
     /// person chose approximate).
@@ -4773,20 +4758,17 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Saves a new sharing choice from Settings. Switching to
-    /// Off publishes the tombstone once (best effort) and stops
-    /// updates; switching on requests the matching permission
-    /// and starts significant-change updates.
+    /// Saves a new sharing choice for this family, from Settings.
+    /// Switching to Off publishes the tombstone to this family once
+    /// (best effort); other families' choices are untouched. The
+    /// phone then runs GPS for whoever is still shared with.
     public func setLocationSharing(mode: LocationSharingMode, precise: Bool) async {
+        guard neighborhood == nil, let familyId else { return }
         let preferences = LocationSharingPreferences(mode: mode, precise: precise)
         locationPreferences = preferences
-        locationSharingStore.save(preferences)
-        if mode.isOn {
-            applyLocationSharing()
-        } else {
-            locationPublisher.stop()
-            await publishLocationTombstone()
-        }
+        locationSharingStore.save(preferences, familyId: familyId)
+        phone?.applyLocationSharing(wantsFreshFix: mode.isOn)
+        if !mode.isOn { await publishLocationTombstone() }
     }
 
     // MARK: Watch

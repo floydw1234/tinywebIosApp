@@ -216,4 +216,46 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(phone.familyStore.families.map(\.id), [b.id])
         XCTAssertNil(modelA.signedClient)
     }
+
+    /// Each family's sharing choice is its own: a fix goes to the
+    /// families that chose it, on screen or not, and to no other.
+    @MainActor
+    func testLocationGoesOnlyToFamiliesThatAreSharedWith() async throws {
+        let boxes = Boxes()
+        let (phone, a, b) = try twoFamilyPhone(boxes)
+        try XCTSkipIf(
+            phone.model.locationPublisher.isDenied, "this phone denies TinyWeb location")
+        await phone.model.bootstrap()
+        let store = phone.model.locationSharingStore
+        defer {
+            for id in [a.id, b.id] {
+                FamilyStateManifest.eraseFamilyDurableState(defaults: .standard, familyId: id)
+            }
+        }
+        func hostsSentTo() async -> Set<String> {
+            let before = boxes.requests().count
+            await phone.shareLocation(latitude: 1, longitude: 2, accuracy: 3)
+            return Set(boxes.requests().dropFirst(before)
+                .filter { $0.hasSuffix("/content/submit") }
+                .map { String($0.prefix(while: { $0 != "/" })) })
+        }
+        phone.isInBackground = { false }
+        var sent = await hostsSentTo()
+        XCTAssertEqual(sent, [], "off until chosen")
+
+        // B is not on screen, and A never chose to share.
+        store.save(LocationSharingPreferences(mode: .always, precise: true), familyId: b.id)
+        sent = await hostsSentTo()
+        XCTAssertEqual(sent, ["node-b.test"])
+
+        // "While using the app" stays quiet in the background even
+        // though B's "Always" wakes the phone.
+        await phone.model.setLocationSharing(mode: .whenInUse, precise: true)
+        XCTAssertEqual(store.load(familyId: b.id).mode, .always)
+        sent = await hostsSentTo()
+        XCTAssertEqual(sent, ["node-a.test", "node-b.test"])
+        phone.isInBackground = { true }
+        sent = await hostsSentTo()
+        XCTAssertEqual(sent, ["node-b.test"])
+    }
 }

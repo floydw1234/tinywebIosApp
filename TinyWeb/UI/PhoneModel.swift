@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import UIKit
 
 /// The phone: the top of the model tree, and the only thing that
 /// knows there is more than one family.
@@ -26,6 +27,11 @@ public final class PhoneModel: ObservableObject {
     public let familyStore: FamilyStore
     /// The one PushKit registry and CallKit provider.
     public let voIPPushManager: VoIPPushManager
+    /// The one GPS, running while any family is shared with.
+    private let locationPublisher: LocationPublisher
+    private let locationSharingStore: LocationSharingStore
+    /// Injectable for tests.
+    var isInBackground: () -> Bool = { UIApplication.shared.applicationState == .background }
     /// Family models by family id, made on first use.
     private var models: [String: AppModel] = [:]
 
@@ -38,6 +44,8 @@ public final class PhoneModel: ObservableObject {
         model = first
         familyStore = first.familyStore
         voIPPushManager = first.voIPPushManager
+        locationPublisher = first.locationPublisher
+        locationSharingStore = first.locationSharingStore
         first.phone = self
         adopt(first)
         voIPPushManager.onToken = { [weak self] hex in
@@ -121,6 +129,7 @@ public final class PhoneModel: ObservableObject {
         models.removeValue(forKey: id)?.retire()
         try? FileManager.default.removeItem(at: model.groupStateFile(for: id))
         FamilyStateManifest.eraseFamilyDurableState(defaults: .standard, familyId: id)
+        applyLocationSharing()
         guard wasOnScreen else {
             model.objectWillChange.send()
             return
@@ -134,6 +143,7 @@ public final class PhoneModel: ObservableObject {
     /// removed its record.
     func familyLeft(_ left: AppModel) {
         models = models.filter { $0.value !== left }
+        applyLocationSharing()
         showActiveFamily()
         Task { await model.reload() }
     }
@@ -154,6 +164,49 @@ public final class PhoneModel: ObservableObject {
         models = models.filter { $0.value === model }
         callModel = nil
         model.blockOnUnreadableStore(failure)
+    }
+
+    // MARK: Location
+
+    /// Each family has its own sharing choice; the phone has one GPS.
+    /// It runs while any family is shared with, asking iOS for no
+    /// more than the widest of those choices needs. iOS reports where
+    /// the phone is now only when GPS starts, so a family just turned
+    /// on restarts it instead of waiting for the phone to move.
+    func applyLocationSharing(wantsFreshFix: Bool = false) {
+        guard model.storeFatalMessage == nil else { return }
+        if wantsFreshFix { locationPublisher.stop() }
+        let modes = enrolledFamilies.map {
+            locationSharingStore.load(familyId: $0.id).mode
+        }
+        let widest: LocationSharingMode = modes.contains(.always) ? .always
+            : modes.contains(.whenInUse) ? .whenInUse : .off
+        locationPublisher.apply(mode: widest) { [weak self] latitude, longitude, accuracy in
+            Task { @MainActor [weak self] in
+                await self?.shareLocation(
+                    latitude: latitude, longitude: longitude, accuracy: accuracy)
+            }
+        }
+    }
+
+    /// One fix, to each family by its own choice, whichever is on
+    /// screen. "While using the app" means exactly that, even when
+    /// another family's "Always" is what woke the phone. All at once,
+    /// so a box that cannot be reached delays nobody.
+    func shareLocation(latitude: Double, longitude: Double, accuracy: Double) async {
+        let background = isInBackground()
+        let sharing = enrolledFamilies.filter {
+            let mode = locationSharingStore.load(familyId: $0.id).mode
+            return mode == .always || (mode == .whenInUse && !background)
+        }.map { familyModel(for: $0) }
+        await withTaskGroup(of: Void.self) { group in
+            for family in sharing {
+                group.addTask {
+                    await family.publishCurrentLocation(
+                        latitude: latitude, longitude: longitude, accuracy: accuracy)
+                }
+            }
+        }
     }
 
     // MARK: Push and calls

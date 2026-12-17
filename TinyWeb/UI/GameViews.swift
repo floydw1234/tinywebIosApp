@@ -529,7 +529,14 @@ struct TrophyShelfDetailView: View {
 /// The game-room voice lobby on the room and match screens.
 struct GameRoomVoiceLobbySection: View {
     @ObservedObject var model: AppModel
-    @AppStorage("hasJoinedLobbyOnce") private var hasJoinedLobbyOnce = false
+    @AppStorage private var hasJoinedLobbyOnce: Bool
+
+    init(model: AppModel) {
+        self.model = model
+        _hasJoinedLobbyOnce = AppStorage(
+            wrappedValue: false,
+            FamilyStateManifest.joinedLobbyKey(familyId: model.familyId ?? ""))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

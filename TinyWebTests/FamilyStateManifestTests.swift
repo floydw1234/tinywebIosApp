@@ -117,9 +117,12 @@ final class FamilyStateManifestTests: XCTestCase {
             defaults.set(1_700_000_000.0, forKey: FamilyStateManifest.parentInviteKey(
                 familyKey: familyId, suffix: "createdAt"))
         }
-        // Device-global keeper: must survive a per-family erase.
         let locationStore = LocationSharingStore(defaults: defaults)
-        locationStore.save(LocationSharingPreferences(mode: .off, precise: false))
+        let sharing = LocationSharingPreferences(mode: .always, precise: false)
+        for familyId in [famA, famB] {
+            locationStore.save(sharing, familyId: familyId)
+            defaults.set(true, forKey: FamilyStateManifest.joinedLobbyKey(familyId: familyId))
+        }
 
         FamilyStateManifest.eraseFamilyDurableState(defaults: defaults, familyId: famA)
 
@@ -156,8 +159,11 @@ final class FamilyStateManifestTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: FamilyStateManifest.parentInviteKey(
             familyKey: famB, suffix: "id")), "inv")
 
-        // Device-global location opt-in: untouched.
-        XCTAssertEqual(locationStore.load(), LocationSharingPreferences(mode: .off, precise: false))
+        // Sharing is each family's own: A's is gone, B's stands.
+        XCTAssertEqual(locationStore.load(familyId: famA), .defaults)
+        XCTAssertEqual(locationStore.load(familyId: famB), sharing)
+        XCTAssertFalse(defaults.bool(forKey: FamilyStateManifest.joinedLobbyKey(familyId: famA)))
+        XCTAssertTrue(defaults.bool(forKey: FamilyStateManifest.joinedLobbyKey(familyId: famB)))
     }
 
     // MARK: TURN caches + blob cache keying

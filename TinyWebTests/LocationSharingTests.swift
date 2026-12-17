@@ -260,16 +260,44 @@ final class LocationSharingTests: XCTestCase {
 
     // MARK: Preferences (default Off, persisted on-device)
 
-    func testPreferencesDefaultOffAndPersist() {
+    private func freshDefaults() -> UserDefaults {
         let suite = "location-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    func testPreferencesDefaultOffAndPersistPerFamily() {
+        let defaults = freshDefaults()
         let store = LocationSharingStore(defaults: defaults)
-        XCTAssertEqual(store.load(), LocationSharingPreferences(mode: .off, precise: true))
-        store.save(LocationSharingPreferences(mode: .always, precise: false))
-        XCTAssertEqual(store.load(), LocationSharingPreferences(mode: .always, precise: false))
-        XCTAssertEqual(LocationSharingStore(defaults: defaults).load().mode, .always)
+        let chosen = LocationSharingPreferences(mode: .always, precise: false)
+        XCTAssertEqual(store.load(familyId: "A"), LocationSharingPreferences(mode: .off, precise: true))
+        store.save(chosen, familyId: "A")
+        XCTAssertEqual(LocationSharingStore(defaults: defaults).load(familyId: "A"), chosen)
+        XCTAssertEqual(store.load(familyId: "B"), .defaults)
+        XCTAssertEqual(store.load(familyId: nil), .defaults)
+    }
+
+    /// The old phone-wide choice goes to the family on screen only,
+    /// once, and never over a choice already made for it.
+    func testPhoneWideChoiceGoesToTheFamilyOnScreenOnly() {
+        let defaults = freshDefaults()
+        let store = LocationSharingStore(defaults: defaults)
+        defaults.set("always", forKey: "location.sharing.v1.mode")
+        defaults.set(false, forKey: "location.sharing.v1.precise")
+
+        store.adoptPhoneWideChoice(familyId: "A")
+        store.adoptPhoneWideChoice(familyId: "B")
+
+        XCTAssertEqual(
+            store.load(familyId: "A"), LocationSharingPreferences(mode: .always, precise: false))
+        XCTAssertEqual(store.load(familyId: "B"), .defaults)
+
+        store.save(LocationSharingPreferences(mode: .off, precise: true), familyId: "A")
+        defaults.set("always", forKey: "location.sharing.v1.mode")
+        store.adoptPhoneWideChoice(familyId: "A")
+        XCTAssertEqual(store.load(familyId: "A").mode, .off)
     }
 
     func testCoordinateTextFallback() {
