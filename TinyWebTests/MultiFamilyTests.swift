@@ -406,12 +406,33 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(
             (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
             recordA.id)
-        XCTAssertEqual(model.groupSessions.stateFileURL, stateURL)
+        let expectedAFile = stateURL.deletingLastPathComponent()
+            .appendingPathComponent(
+                "\(stateURL.deletingPathExtension().lastPathComponent)-\(recordA.id).json")
+        XCTAssertEqual(model.groupSessions.stateFileURL, expectedAFile)
+
+        // Relaunch with B active: B still opens B's file, and
+        // forgetting B leaves A's where it is.
+        _ = model.groupSessions.noteGroupMembers(groupIdHex: "aa", membersHex: ["x"])
+        try families.setActive(id: recordB.id)
+        let relaunchedManager = EnrollmentManager(
+            store: families.store(for: recordB.id), client: client,
+            now: { 1_700_000_000 })
+        let relaunched = AppModel(
+            enrollmentManager: relaunchedManager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try relaunchedManager.identity() },
+                stateFileURL: stateURL),
+            configuration: client.configuration, familyStore: families)
+        XCTAssertEqual(relaunched.groupSessions.stateFileURL, expectedBFile)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedAFile.path))
+        try families.setActive(id: recordA.id)
 
         // Forget completion: the non-active family goes without
         // touching A's identity; forgetting the last family
         // leaves no stale keys to sign with.
         await model.forgetFamily(id: recordB.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedAFile.path))
         identity = try model.currentEnrollmentManager().identity()
         XCTAssertEqual(identity.member.publicKey, memberA.publicKey)
         await model.forgetFamily(id: recordA.id)

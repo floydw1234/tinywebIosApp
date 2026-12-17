@@ -758,10 +758,10 @@ public final class AppModel: ObservableObject {
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Lobby")
 
     private var pollTask: Task<Void, Never>?
-    /// Group-session file of the family that was active when
-    /// this model was built; other families get siblings of it.
+    /// The unsuffixed group-session file. No family is bound to it:
+    /// it names the per-family files (`groupStateFile(for:)`), and
+    /// what earlier builds left in it is adopted into those.
     private let groupStateBaseFile: URL
-    private let initialFamilyId: String?
 
     public init(
         enrollmentManager: EnrollmentManager,
@@ -815,7 +815,6 @@ public final class AppModel: ObservableObject {
             resolvedStore = created
         }
         self.familyStore = resolvedStore
-        self.initialFamilyId = resolvedStore.activeFamilyId
         if let failure = resolvedStore.openFailure {
             storeFatalMessage = failure.errorDescription
                 ?? FamilyStoreOpenException.blockingMessage
@@ -885,8 +884,14 @@ public final class AppModel: ObservableObject {
                 self.errorMessage = message
             }
         )
-        // Letting people into the family is the family model's job.
-        if neighborhood == nil { restorePersistedParentInvite() }
+        // A neighborhood model shares its family's sessions, already
+        // bound, and letting people in is the family model's job.
+        if neighborhood == nil {
+            if let active = resolvedStore.activeRecord {
+                self.groupSessions = boundGroupSessions(for: active, manager: enrollmentManager)
+            }
+            restorePersistedParentInvite()
+        }
     }
 
     // MARK: Neighborhood models
@@ -1101,9 +1106,7 @@ public final class AppModel: ObservableObject {
             store: familyStore.store(for: record.id),
             nodeURL: record.nodeURL)
         enrollmentManager = newManager
-        groupSessions = GroupSessionManager(
-            identityProvider: { try newManager.identity() },
-            stateFileURL: groupStateFile(for: record.id))
+        groupSessions = boundGroupSessions(for: record, manager: newManager)
         configuration = TinyWebClientConfiguration(
             baseURL: record.nodeURL, apiKey: configuration.apiKey,
             tlsCertSha256: record.meta.tlsCertSha256)
@@ -1730,15 +1733,41 @@ public final class AppModel: ObservableObject {
 
     // MARK: Families (switching + registry sync)
 
-    /// The group-session state file for one family: the file
-    /// this model was built with for its first family, a
-    /// per-family sibling for every other, so ratchet state
-    /// never leaks between households.
+    /// The group-session state file for one family, named by the
+    /// family's id alone: never by which family was active at launch
+    /// or which came first, so ratchet state never leaks between
+    /// households and forgetting one never deletes another's.
     private func groupStateFile(for familyId: String) -> URL {
-        if familyId == initialFamilyId { return groupStateBaseFile }
         let directory = groupStateBaseFile.deletingLastPathComponent()
         let baseName = groupStateBaseFile.deletingPathExtension().lastPathComponent
         return directory.appendingPathComponent("\(baseName)-\(familyId).json")
+    }
+
+    /// Group sessions over `record`'s own file: the one place a
+    /// family's sessions are opened. Coming from the unbound file
+    /// (launch, or the first family made), its contents are adopted
+    /// first, while no family's file is open in memory. A failure
+    /// leaves the unbound file in place for the next launch.
+    private func boundGroupSessions(
+        for record: FamilyRecord, manager: EnrollmentManager
+    ) -> GroupSessionManager {
+        if groupSessions.stateFileURL == groupStateBaseFile {
+            do {
+                try GroupKeyFileAdoption.adopt(
+                    unboundFile: groupStateBaseFile,
+                    owners: familyStore.families.map {
+                        GroupKeyFileOwner(
+                            memberHex: $0.meta.memberPubkey, deviceHex: $0.meta.devicePubkey,
+                            stateFileURL: groupStateFile(for: $0.id))
+                    })
+            } catch {
+                Self.groupLog.error(
+                    "Group keys from the unbound file could not be adopted; kept for the next launch: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return GroupSessionManager(
+            identityProvider: { try manager.identity() },
+            stateFileURL: groupStateFile(for: record.id))
     }
 
     /// Mirrors the current manager's identity into the family

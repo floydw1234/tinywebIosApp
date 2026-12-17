@@ -109,8 +109,8 @@ public final class GroupSessionManager {
     public static let stateFileName = "tinyweb-group-sessions-v1.json"
 
     private let identityProvider: () throws -> TinyWebIdentity
-    /// The file this manager persists to (the app derives a
-    /// per-family sibling of it when switching families).
+    /// The file this manager persists to (in the app, the one
+    /// file bound to its family by id).
     let stateFileURL: URL
     private let lock = NSLock()
     private var storeFile: GroupSessionStoreFile
