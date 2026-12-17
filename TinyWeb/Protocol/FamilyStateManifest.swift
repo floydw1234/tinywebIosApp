@@ -1,34 +1,14 @@
 import Foundation
 
-/// The one declared list of what a family owns on this phone
-/// (brief `briefs/BRIEF-shim-switchforget-ios`, shim audit
-/// CB-4/CS-7/T6/T9; mirror of Android `FamilyStateManifest`,
-/// 7728692). Switch and forget both clear exactly this manifest
-/// through this owner; no call site keeps its own clear list.
+/// The one declared list of what a family stores on this phone
+/// beyond its record: owner-keyed names for game secrets, blob
+/// caches, TURN slots and the backup temp file, plus the single
+/// eraser for a removed family's durable keys. No call site keeps
+/// its own list.
 ///
-/// This file is the manifest's durable half: owner-keyed names for
-/// game secrets, blob caches, TURN slots, and the backup temp file,
-/// plus the single eraser for a removed family's durable keys. The
-/// projection half is `AppModel.resetPerFamilyProjection` (inside
-/// AppModel.swift, where the `private(set)` setters live): every
-/// `@Published` field is classified there exactly once — reset to
-/// its declaration default, rebuilt/re-derived by
-/// `activateFamily`, or a declared keeper. One manifest, two
-/// halves split by Swift access control, cross-referenced.
-///
-/// Classification of non-published state (see also AppModel):
-/// - Owner-keyed, surviving a switch, erased on forget: poster /
-///   wall-photo blob caches and `householdDeviceCache` (keys built
-///   here as `<familyId>:<id>`), per-family TURN caches ([TurnCaches]).
-/// - Reset with the projection: `lastReactionUpdatedAt`,
-///   `refreshStepErrors`, `couchChatCursor`.
-/// - Declared keepers: `monotonicStamper` (stamp monotonicity is
-///   device-wide), `pendingPushTokenHex` (this phone's push token,
-///   re-registered per family at client build).
-/// - Engine-owned, torn down at the existing call sites (not state
-///   lists): call/group/lobby machinery, poll tasks, group-session
-///   state files (`GroupSessionManager.resetAllState` stays the
-///   file owner), location publisher (stop/start at existing sites).
+/// What a family has in memory needs no list: it lives on that
+/// family's own `AppModel`, which `PhoneModel` drops when the family
+/// is forgotten and leaves alone when another comes on screen.
 ///
 /// Durable per-family stores: the `FamilyRecord` itself belongs to
 /// `FamilyStore` (the single writer; forget drops the record

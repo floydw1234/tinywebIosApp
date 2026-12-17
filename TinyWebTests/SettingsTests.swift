@@ -248,37 +248,37 @@ final class SettingsTests: XCTestCase {
     @MainActor
     func testEnrolledSubmitScannedSetupAddsSecondFamilyAndSwitches() async throws {
         let store = InMemoryEnrollmentStore()
-        let model = await enrolledModel(store: store)
-        let firstMeta = model.meta
-        let firstFamilyId = model.activeFamilyId
-        let firstRecord = model.activeFamily
-        model.displayNameDraft = "Second Family Name"
+        let phone = PhoneModel(first: await enrolledModel(store: store))
+        let firstMeta = phone.model.meta
+        let firstFamilyId = phone.model.activeFamilyId
+        let firstRecord = phone.model.activeFamily
+        phone.model.displayNameDraft = "Second Family Name"
 
         let otherSetup = EntryCode.setupString(nodeBase: "https://other.example/api")
-        model.handleSettingsScannedCode(otherSetup)
-        XCTAssertNotNil(model.entryRoute)
-        await model.submitScannedEntry()
+        phone.model.handleSettingsScannedCode(otherSetup)
+        XCTAssertNotNil(phone.model.entryRoute)
+        await phone.model.submitScannedEntry()
 
         // The new family was added with its own fresh keys and
         // is now active.
-        XCTAssertNil(model.entryRoute)
-        XCTAssertEqual(model.families.count, 2)
-        XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.meta?.displayName, "Second Family Name")
+        XCTAssertNil(phone.model.entryRoute)
+        XCTAssertEqual(phone.model.families.count, 2)
+        XCTAssertTrue(phone.model.isEnrolled)
+        XCTAssertEqual(phone.model.meta?.displayName, "Second Family Name")
         XCTAssertEqual(
-            model.configuration.baseURL,
+            phone.model.configuration.baseURL,
             URL(string: "https://other.example/api")!)
-        XCTAssertNotEqual(model.activeFamilyId, firstFamilyId)
-        XCTAssertNotEqual(model.meta?.memberPubkey, firstMeta?.memberPubkey)
+        XCTAssertNotEqual(phone.model.activeFamilyId, firstFamilyId)
+        XCTAssertNotEqual(phone.model.meta?.memberPubkey, firstMeta?.memberPubkey)
         // The first family is still held, exactly as it was.
-        let firstAfter = model.families.first { $0.id == firstFamilyId }
+        let firstAfter = phone.model.families.first { $0.id == firstFamilyId }
         XCTAssertEqual(firstAfter, firstRecord)
         // Signed identity follows the active (second) family.
-        let signedIdentity = model.signedClient?.identity
+        let signedIdentity = phone.model.signedClient?.identity
         XCTAssertNotNil(signedIdentity)
-        XCTAssertEqual(signedIdentity?.memberPubkeyHex, model.meta?.memberPubkey)
+        XCTAssertEqual(signedIdentity?.memberPubkeyHex, phone.model.meta?.memberPubkey)
         XCTAssertEqual(
-            model.signedClient?.configuration.baseURL,
+            phone.model.signedClient?.configuration.baseURL,
             URL(string: "https://other.example/api")!)
     }
 }

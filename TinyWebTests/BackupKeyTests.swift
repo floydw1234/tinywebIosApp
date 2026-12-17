@@ -325,26 +325,26 @@ final class BackupKeyTests: XCTestCase {
             }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
-        let model = makeModel(client: client)
-        await model.recoverWithBackup(
+        let phone = PhoneModel(first: makeModel(client: client))
+        await phone.model.recoverWithBackup(
             fileData: data, passphrase: "open sesame", displayName: "William")
-        XCTAssertNotNil(model.backupRecoveryError)
-        XCTAssertFalse(model.isEnrolled)
-        XCTAssertTrue(model.families.isEmpty)
-        XCTAssertNil(model.meta)
-        XCTAssertEqual(model.shellRoute, .startGate)
+        XCTAssertNotNil(phone.model.backupRecoveryError)
+        XCTAssertFalse(phone.model.isEnrolled)
+        XCTAssertTrue(phone.model.families.isEmpty)
+        XCTAssertNil(phone.model.meta)
+        XCTAssertEqual(phone.model.shellRoute, .startGate)
     }
 
     @MainActor
     func testRecoveryWrongPassphraseKeepsNothing() async throws {
         let (data, _) = try recoveryFixture()
         let client = stubClient { _ in (404, Data(#"{"error":"unexpected"}"#.utf8)) }
-        let model = makeModel(client: client)
-        await model.recoverWithBackup(
+        let phone = PhoneModel(first: makeModel(client: client))
+        await phone.model.recoverWithBackup(
             fileData: data, passphrase: "nope", displayName: "William")
-        XCTAssertNotNil(model.backupRecoveryError)
-        XCTAssertFalse(model.isEnrolled)
-        XCTAssertTrue(model.families.isEmpty)
+        XCTAssertNotNil(phone.model.backupRecoveryError)
+        XCTAssertFalse(phone.model.isEnrolled)
+        XCTAssertTrue(phone.model.families.isEmpty)
     }
 
     @MainActor
@@ -360,13 +360,13 @@ final class BackupKeyTests: XCTestCase {
             }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
-        let model = makeModel(client: client)
-        await model.recoverWithBackup(
+        let phone = PhoneModel(first: makeModel(client: client))
+        await phone.model.recoverWithBackup(
             fileData: data, passphrase: "open sesame", displayName: "William")
-        XCTAssertNil(model.backupRecoveryError)
-        XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.myPubkeyHex, member.publicKey.twHex)
-        XCTAssertEqual(model.shellRoute, .house)
+        XCTAssertNil(phone.model.backupRecoveryError)
+        XCTAssertTrue(phone.model.isEnrolled)
+        XCTAssertEqual(phone.model.myPubkeyHex, member.publicKey.twHex)
+        XCTAssertEqual(phone.model.shellRoute, .house)
         // The blessing carried the restored member key and a fresh
         // device key, signed by the backup key.
         let body = try XCTUnwrap(approveBody)

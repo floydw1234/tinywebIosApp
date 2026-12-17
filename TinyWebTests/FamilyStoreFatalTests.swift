@@ -535,12 +535,12 @@ final class FamilyStoreFatalTests: XCTestCase {
         XCTAssertTrue(model.contains("try familyStore.eraseAll()"))
 
         let signed = slice(
-            model, "private func buildSignedClient()", "private func groupStateFile")
+            model, "private func buildSignedClient()", "func groupStateFile")
         XCTAssertTrue(
             signed.contains("guard storeFatalMessage == nil else { return }"),
             "no wire identity may be built while fatal")
 
-        let surface = slice(model, "private func surface(_ error: Error)", "private func surfaceSetOutError")
+        let surface = slice(model, "func surface(_ error: Error)", "private func surfaceSetOutError")
         XCTAssertTrue(
             surface.contains("error as? FamilyStoreOpenException"),
             "surface must route the fatal to the gate, not a banner")
@@ -602,7 +602,7 @@ final class FamilyStoreFatalTests: XCTestCase {
 
         let wake = slice(model, "public func handleVoIPWake()", "public func setAppActive")
         let wakeGuard = wake.range(of: "guard storeFatalMessage == nil else")
-        let identityRead = wake.range(of: "try enrollmentManager.identity()")
+        let identityRead = wake.range(of: "try activeIdentity()")
         XCTAssertNotNil(wakeGuard, "wake must refuse on the fatal")
         XCTAssertNotNil(identityRead)
         if let wakeGuard, let identityRead {

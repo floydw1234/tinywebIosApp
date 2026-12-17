@@ -5,11 +5,7 @@ import XCTest
 /// `briefs/BRIEF-shim-switchforget-ios`; mirror of Android
 /// `FamilyStateManifestTest`). Pure-manifest tests run against a
 /// throwaway `UserDefaults` suite; the switch test drives a real
-/// `AppModel` over the MultiFamilyTests stub pattern. Fields the
-/// projection resets but tests cannot seed directly (`private(set)`
-/// with no loader) are covered by the static classification probe
-/// run alongside this suite (every `@Published` name assigned in
-/// `resetPerFamilyProjection` or declared keeper/rebuilt).
+/// `PhoneModel` over the MultiFamilyTests stub pattern.
 final class FamilyStateManifestTests: XCTestCase {
 
     private var suites: [String] = []
@@ -295,11 +291,10 @@ final class FamilyStateManifestTests: XCTestCase {
             memberSeed: member.seed, deviceSeed: device.seed)
     }
 
-    /// Switch resets the whole per-family projection (including
-    /// fields the old clear list omitted) while declared keepers
-    /// survive and record fields re-derive from the target family.
+    /// Nothing one family was showing appears on another, and the
+    /// family left keeps what it had loaded.
     @MainActor
-    func testSwitchResetsProjectionAndKeepsDeclaredGlobals() async throws {
+    func testSwitchShowsTheOtherFamilysOwnModel() async throws {
         let families = FamilyStore.inMemory(legacyStore: InMemoryEnrollmentStore())
         let recordA = try enrolledRecord(
             nodeURL: "https://node-a.test/api", displayName: "Ay Name")
@@ -312,40 +307,43 @@ final class FamilyStateManifestTests: XCTestCase {
         let managerA = EnrollmentManager(
             store: families.store(for: recordA.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: managerA, client: client)
-        await model.bootstrap()
-        XCTAssertEqual(model.users.map(\.username), ["Ay Person"])
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(phone.model.users.map(\.username), ["Ay Person"])
 
-        // Seed old-family junk, including formerly omitted fields.
-        model.errorMessage = "junk-A"
-        model.warningMessage = "junk-A"
-        model.tvNotice = "junk-A"
-        model.intercomNotice = "junk-A"
-        model.choreNotice = "junk-A"
-        model.voiceNoteOffer = VoiceNoteOffer(callIdHex: "aa", partnerHex: "bb")
-        model.remoteInviteWords = ["w1"]
-        model.displayNameDraft = "Draft Name"
+        let modelA = phone.model
+        phone.model.errorMessage = "junk-A"
+        phone.model.warningMessage = "junk-A"
+        phone.model.tvNotice = "junk-A"
+        phone.model.intercomNotice = "junk-A"
+        phone.model.choreNotice = "junk-A"
+        phone.model.voiceNoteOffer = VoiceNoteOffer(callIdHex: "aa", partnerHex: "bb")
+        phone.model.remoteInviteWords = ["w1"]
+        phone.model.displayNameDraft = "Draft Name"
 
-        await model.switchFamily(id: recordB.id)
+        await phone.model.switchFamily(id: recordB.id)
 
         // Re-derived from B's record; B's data loaded.
-        XCTAssertEqual(model.meta?.displayName, "Bee Name")
-        XCTAssertEqual(model.users.map(\.username), ["Bee Person"])
-        // Former omissions now reset.
-        XCTAssertNil(model.tvNotice)
-        XCTAssertNil(model.intercomNotice)
-        XCTAssertNil(model.choreNotice)
-        XCTAssertNil(model.voiceNoteOffer)
-        XCTAssertNil(model.remoteInviteWords)
-        XCTAssertFalse(model.callPhase.isActive)
-        XCTAssertTrue(model.monitoringFlagCounts.isEmpty)
-        XCTAssertFalse(model.isChangingFamilyMonitoring)
-        XCTAssertFalse(model.isLoading)
+        XCTAssertEqual(phone.model.meta?.displayName, "Bee Name")
+        XCTAssertEqual(phone.model.users.map(\.username), ["Bee Person"])
+        XCTAssertNil(phone.model.tvNotice)
+        XCTAssertNil(phone.model.intercomNotice)
+        XCTAssertNil(phone.model.choreNotice)
+        XCTAssertNil(phone.model.voiceNoteOffer)
+        XCTAssertNil(phone.model.remoteInviteWords)
+        XCTAssertFalse(phone.model.callPhase.isActive)
+        XCTAssertTrue(phone.model.monitoringFlagCounts.isEmpty)
+        XCTAssertFalse(phone.model.isChangingFamilyMonitoring)
+        XCTAssertFalse(phone.model.isLoading)
         // Banner junk never carries across (sentinel: cleared or
         // replaced by B-side loader output, never "junk-A").
-        XCTAssertNotEqual(model.errorMessage, "junk-A")
-        XCTAssertNotEqual(model.warningMessage, "junk-A")
-        // Declared keeper survives the switch.
-        XCTAssertEqual(model.displayNameDraft, "Draft Name")
+        XCTAssertNotEqual(phone.model.errorMessage, "junk-A")
+        XCTAssertNotEqual(phone.model.warningMessage, "junk-A")
+        XCTAssertEqual(phone.model.displayNameDraft, "")
+        // A still has its own people and its own drafts.
+        XCTAssertEqual(modelA.users.map(\.username), ["Ay Person"])
+        XCTAssertEqual(modelA.displayNameDraft, "Draft Name")
+        // ... except the words that may never outlive their screen.
+        XCTAssertNil(modelA.remoteInviteWords)
     }
 }

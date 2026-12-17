@@ -1,0 +1,235 @@
+import Combine
+import Foundation
+
+/// The phone: the top of the model tree, and the only thing that
+/// knows there is more than one family.
+///
+///     PhoneModel   families on this phone, push, CallKit, GPS
+///       AppModel     one family: identity, keys, its box, its house
+///         AppModel     one neighborhood of that family
+///
+/// Each family has its own `AppModel`, made once and kept while the
+/// family is on this phone. Switching changes which one is on screen;
+/// it never empties or refills one, so a late answer can only land in
+/// the family that asked for it.
+@MainActor
+public final class PhoneModel: ObservableObject {
+    /// The family on screen. With no family on this phone yet, the
+    /// model the start gate joins or founds one with.
+    @Published public private(set) var model: AppModel
+    /// A family that is NOT on screen but has a live call. The call
+    /// screen shows this one's call; nil when the call, if any, is
+    /// the on-screen family's.
+    @Published public private(set) var callModel: AppModel?
+
+    /// Every family on this phone and which one is on screen.
+    public let familyStore: FamilyStore
+    /// The one PushKit registry and CallKit provider.
+    public let voIPPushManager: VoIPPushManager
+    /// Family models by family id, made on first use.
+    private var models: [String: AppModel] = [:]
+
+    public convenience init() { self.init(first: AppModel()) }
+
+    /// `first` is the model for the family the store says is on
+    /// screen. Its push manager and location publisher are the
+    /// phone's: every other family model is made sharing them.
+    public init(first: AppModel) {
+        model = first
+        familyStore = first.familyStore
+        voIPPushManager = first.voIPPushManager
+        first.phone = self
+        adopt(first)
+        voIPPushManager.onToken = { [weak self] hex in
+            Task { @MainActor in self?.pushTokenUpdated(hex) }
+        }
+        voIPPushManager.onTokenInvalidated = { [weak self] in
+            Task { @MainActor in
+                self?.models.values.forEach { $0.pushTokenInvalidated() }
+            }
+        }
+        voIPPushManager.wakeHandler = { [weak self] in
+            await self?.handleVoIPWake() ?? .reportPlaceholder
+        }
+        voIPPushManager.onAnswer = { [weak self] callId in
+            Task { @MainActor in self?.modelWithCall.answerFromCallKit(callId: callId) }
+        }
+        voIPPushManager.onEnd = { [weak self] callId in
+            Task { @MainActor in self?.modelWithCall.endFromCallKit(callId: callId) }
+        }
+        voIPPushManager.onProviderReset = { [weak self] in
+            Task { @MainActor in self?.modelWithCall.callKitWasReset() }
+        }
+    }
+
+    // MARK: Family models
+
+    /// Files a model under the family it belongs to: at launch, and
+    /// when the start gate's model founds or joins the first family.
+    func adopt(_ model: AppModel) {
+        models = models.filter { $0.value !== model }
+        if let familyId = model.familyId { models[familyId] = model }
+    }
+
+    private func familyModel(for record: FamilyRecord) -> AppModel {
+        if let existing = models[record.id] { return existing }
+        let created = AppModel(family: record, alongside: model)
+        models[record.id] = created
+        return created
+    }
+
+    private var enrolledFamilies: [FamilyRecord] {
+        familyStore.families.filter { $0.isEnrolled && !$0.isClan }
+    }
+
+    // MARK: Which family is on screen
+
+    /// Puts another family on screen. The one leaving ends its live
+    /// call and lobby and keeps its data; a pending family resumes
+    /// waiting, an enrolled one refreshes.
+    public func switchFamily(id: String) async {
+        guard id != model.familyId else { return }
+        guard let record = familyStore.record(id: id) else {
+            model.showError("That family is no longer on this phone.")
+            return
+        }
+        guard !record.isClan else {
+            model.showError("That neighborhood entry is no longer used. Open it from the home screen.")
+            return
+        }
+        let leaving = model
+        await leaving.leaveLiveEngines()
+        do {
+            try familyStore.setActive(id: id)
+        } catch { leaving.surface(error); return }
+        leaving.leaveScreen()
+        showActiveFamily()
+        await model.reload()
+    }
+
+    /// Forgets one family on this phone: its record (keys and TLS
+    /// pin included), its model, its key file and everything else it
+    /// stored. The box's side of the enrollment is untouched.
+    /// Forgetting one that is not on screen changes nothing on it.
+    public func forgetFamily(id: String) async {
+        guard familyStore.record(id: id) != nil else { return }
+        let wasOnScreen = model.familyId == id
+        do {
+            try familyStore.removeFamily(id: id)
+        } catch { model.surface(error); return }
+        if wasOnScreen { model.leaveScreen() }
+        models.removeValue(forKey: id)?.retire()
+        try? FileManager.default.removeItem(at: model.groupStateFile(for: id))
+        FamilyStateManifest.eraseFamilyDurableState(defaults: .standard, familyId: id)
+        guard wasOnScreen else {
+            model.objectWillChange.send()
+            return
+        }
+        showActiveFamily()
+        await model.reload()
+    }
+
+    /// The on-screen family left (its own "Leave this family", an
+    /// abandoned join, or the unreadable-store erase) and has already
+    /// removed its record.
+    func familyLeft(_ left: AppModel) {
+        models = models.filter { $0.value !== left }
+        showActiveFamily()
+        Task { await model.reload() }
+    }
+
+    private func showActiveFamily() {
+        if let record = familyStore.activeRecord {
+            model = familyModel(for: record)
+        } else {
+            model = AppModel(gateAfter: model)
+        }
+        model.enterScreen()
+    }
+
+    /// The family store could not be read: nothing on this phone may
+    /// act on it, so the on-screen model blocks and every other goes.
+    func storeBecameFatal(_ failure: FamilyStoreOpenException) {
+        for other in models.values where other !== model { other.retire() }
+        models = models.filter { $0.value === model }
+        callModel = nil
+        model.blockOnUnreadableStore(failure)
+    }
+
+    // MARK: Push and calls
+
+    /// Every family's box gets this phone's token, so a call from a
+    /// family that is not on screen can wake the phone too.
+    private func pushTokenUpdated(_ hex: String) {
+        guard model.storeFatalMessage == nil else { return }
+        model.pushTokenUpdated(hex)
+        for record in enrolledFamilies where record.id != model.familyId {
+            if let existing = models[record.id] {
+                existing.pushTokenUpdated(hex)
+            } else {
+                // Registers the phone's current token as it connects.
+                _ = familyModel(for: record)
+            }
+        }
+    }
+
+    public func setAppActive(_ active: Bool) {
+        model.setAppActive(active)
+        for other in models.values where other !== model { other.setAppActive(active) }
+    }
+
+    private var modelWithCall: AppModel { callModel ?? model }
+
+    func hasCall(outside asking: AppModel) -> Bool {
+        models.values.contains { $0 !== asking && $0.isInAnyCall }
+    }
+
+    /// A family's call began, moved on, or ended. One that is not on
+    /// screen listens to its box only while its call lasts.
+    func callPhaseChanged(in family: AppModel) {
+        if family.callPhase.isActive, family !== model {
+            guard callModel !== family else { return }
+            callModel = family
+            family.startCallPolling()
+        } else if !family.callPhase.isActive, callModel === family {
+            callModel = nil
+            if family !== model { family.stopCallPolling() }
+        }
+    }
+
+    /// One VoIP wake. The push does not say which family is calling,
+    /// so every family's box is asked, all at once so that one that
+    /// cannot be reached delays nobody. The family whose box holds
+    /// the live invite rings, with its own people and its own keys.
+    public func handleVoIPWake() async -> WakeDecision {
+        guard model.storeFatalMessage == nil else { return await model.handleVoIPWake() }
+        // A family already in a call answers first (a repeat of its
+        // own invite), then the one on screen, then the others.
+        var asked = [model]
+        for record in enrolledFamilies where record.id != model.familyId {
+            asked.append(familyModel(for: record))
+        }
+        if let inCall = asked.firstIndex(where: { $0.isInAnyCall }) {
+            let first = asked.remove(at: inCall)
+            asked.insert(first, at: 0)
+        }
+        let order = asked
+        let signals = await withTaskGroup(
+            of: (Int, [NodeCallSignal]?).self
+        ) { group -> [Int: [NodeCallSignal]] in
+            for (index, family) in order.enumerated() {
+                group.addTask { (index, await family.fetchWakeSignals()) }
+            }
+            var fetched: [Int: [NodeCallSignal]] = [:]
+            for await (index, found) in group { fetched[index] = found }
+            return fetched
+        }
+        for (index, family) in order.enumerated() {
+            guard let found = signals[index] else { continue }
+            let decision = await family.ringFromWake(found)
+            if case .reportPlaceholder = decision { continue }
+            return decision
+        }
+        return .reportPlaceholder
+    }
+}

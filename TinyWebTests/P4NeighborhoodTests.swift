@@ -220,28 +220,28 @@ final class P4NeighborhoodTests: XCTestCase {
         let client = boxClient()
         let manager = EnrollmentManager(
             store: InMemoryEnrollmentStore(), client: client, now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: manager, client: client)
-        await model.bootstrap()
-        XCTAssertEqual(model.shellRoute, .startGate)
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: manager, client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(phone.model.shellRoute, .startGate)
 
-        model.displayNameDraft = "Founder"
-        model.handleScannedEntryCode(
+        phone.model.displayNameDraft = "Founder"
+        phone.model.handleScannedEntryCode(
             EntryCode.setupString(nodeBase: "https://box.test/d/smiths"))
-        await model.submitScannedEntry()
+        await phone.model.submitScannedEntry()
 
-        XCTAssertEqual(model.families.count, 1)
-        let record = try XCTUnwrap(model.families.first)
+        XCTAssertEqual(phone.model.families.count, 1)
+        let record = try XCTUnwrap(phone.model.families.first)
         XCTAssertEqual(record.nodeURLString, "https://box.test/d/smiths")
         XCTAssertEqual(record.kind, .hosted)
         XCTAssertEqual(record.hostedDatasetName, "smiths")
-        XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.shellRoute, .house)
+        XCTAssertTrue(phone.model.isEnrolled)
+        XCTAssertEqual(phone.model.shellRoute, .house)
         XCTAssertEqual(
-            model.signedClient?.configuration.baseURL?.absoluteString,
+            phone.model.signedClient?.configuration.baseURL?.absoluteString,
             "https://box.test/d/smiths")
-        XCTAssertEqual(model.familyConfig.trimmedHouseholdName, "The Smiths")
+        XCTAssertEqual(phone.model.familyConfig.trimmedHouseholdName, "The Smiths")
         XCTAssertEqual(families.record(id: record.id)?.householdName, "The Smiths")
-        XCTAssertEqual(model.householdDisplayName(for: record), "The Smiths")
+        XCTAssertEqual(phone.model.householdDisplayName(for: record), "The Smiths")
     }
 
     @MainActor
