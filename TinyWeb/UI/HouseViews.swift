@@ -893,7 +893,13 @@ struct FrontDoorView: View {
             FoundNeighborhoodCard(model: model)
         }
         if model.showsNeighborhoodInviteTools {
-            NeighborhoodInviteCard(model: model)
+            // One card per neighborhood, each sending as that one.
+            ForEach(model.activeFamilyNeighborhoodMemberships) { membership in
+                if let hood = model.neighborhoodModel(
+                    hoodBaseURLString: membership.hoodBaseURLString) {
+                    NeighborhoodInviteCard(model: hood)
+                }
+            }
         }
         if model.frontDoorInboxViewModel.showsInbox {
             FrontDoorInboxCard(

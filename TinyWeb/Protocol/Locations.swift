@@ -1,7 +1,7 @@
 import Foundation
 
-/// How this phone shares its location, chosen on this device
-/// only. Default is off: nothing is published until the person
+/// How this phone shares its location with one family, chosen on
+/// this device only. Default is off: nothing is published until the person
 /// turns sharing on here.
 public enum LocationSharingMode: String, CaseIterable, Equatable {
     case off
@@ -19,7 +19,7 @@ public enum LocationSharingMode: String, CaseIterable, Equatable {
     public var isOn: Bool { self != .off }
 }
 
-/// This device's location-sharing choice: mode plus precise or
+/// This device's location-sharing choice for one family: mode plus precise or
 /// approximate. Approximate rounds on this phone before signing,
 /// so the family box never sees the precise fix.
 public struct LocationSharingPreferences: Equatable {
@@ -34,8 +34,9 @@ public struct LocationSharingPreferences: Equatable {
     public static let defaults = LocationSharingPreferences()
 }
 
-/// Persists `LocationSharingPreferences` on this phone only
-/// (UserDefaults; injectable for tests).
+/// Persists each family's `LocationSharingPreferences`, on this
+/// phone only (UserDefaults; injectable for tests). Sharing with one
+/// family says nothing about another: each starts off.
 public final class LocationSharingStore {
     public let defaults: UserDefaults
 
@@ -43,19 +44,43 @@ public final class LocationSharingStore {
         self.defaults = defaults
     }
 
-    private static let modeKey = "location.sharing.v1.mode"
-    private static let preciseKey = "location.sharing.v1.precise"
+    private static let prefix = "location.sharing.v1."
+    private static let phoneWideModeKey = prefix + "mode"
+    private static let phoneWidePreciseKey = prefix + "precise"
 
-    public func load() -> LocationSharingPreferences {
-        let mode = defaults.string(forKey: Self.modeKey)
+    /// Every key of one family's choice starts with this.
+    public func keyPrefix(familyId: String) -> String { "\(Self.prefix)\(familyId)." }
+    private func modeKey(_ familyId: String) -> String { keyPrefix(familyId: familyId) + "mode" }
+    private func preciseKey(_ familyId: String) -> String { keyPrefix(familyId: familyId) + "precise" }
+
+    /// Off when there is no family, or none was chosen for it.
+    public func load(familyId: String?) -> LocationSharingPreferences {
+        guard let familyId else { return .defaults }
+        let mode = defaults.string(forKey: modeKey(familyId))
             .flatMap(LocationSharingMode.init(rawValue:)) ?? .off
-        let precise = defaults.object(forKey: Self.preciseKey) as? Bool ?? true
+        let precise = defaults.object(forKey: preciseKey(familyId)) as? Bool ?? true
         return LocationSharingPreferences(mode: mode, precise: precise)
     }
 
-    public func save(_ preferences: LocationSharingPreferences) {
-        defaults.set(preferences.mode.rawValue, forKey: Self.modeKey)
-        defaults.set(preferences.precise, forKey: Self.preciseKey)
+    public func save(_ preferences: LocationSharingPreferences, familyId: String) {
+        defaults.set(preferences.mode.rawValue, forKey: modeKey(familyId))
+        defaults.set(preferences.precise, forKey: preciseKey(familyId))
+    }
+
+    /// Earlier builds kept one choice for the whole phone. It goes to
+    /// the family on screen, the one it was last in force for, and to
+    /// no other: nobody's location is shared with a family they did
+    /// not choose. Runs once; the phone-wide keys are gone after it.
+    public func adoptPhoneWideChoice(familyId: String?) {
+        if let mode = defaults.string(forKey: Self.phoneWideModeKey),
+           let familyId, defaults.object(forKey: modeKey(familyId)) == nil {
+            defaults.set(mode, forKey: modeKey(familyId))
+            defaults.set(
+                defaults.object(forKey: Self.phoneWidePreciseKey) as? Bool ?? true,
+                forKey: preciseKey(familyId))
+        }
+        defaults.removeObject(forKey: Self.phoneWideModeKey)
+        defaults.removeObject(forKey: Self.phoneWidePreciseKey)
     }
 }
 

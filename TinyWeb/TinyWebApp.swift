@@ -4,12 +4,12 @@ import SwiftUI
 /// the screen; an enrolled phone sees the House.
 @main
 struct TinyWebApp: App {
-    @StateObject private var model = AppModel()
+    @StateObject private var phone = PhoneModel()
 
     var body: some Scene {
         WindowGroup {
-            AppShell(model: model)
-                .task { await model.bootstrap() }
+            AppShell(phone: phone)
+                .task { await phone.model.bootstrap() }
         }
     }
 }
@@ -18,8 +18,27 @@ struct TinyWebApp: App {
 /// while waiting to be let in) the gate fills the screen; only
 /// an enrolled phone sees the House.
 struct AppShell: View {
-    @ObservedObject var model: AppModel
+    @ObservedObject var phone: PhoneModel
     @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        // A family's screens are its own: switching builds fresh
+        // ones, so nothing half-typed for one family is left on
+        // another's.
+        FamilyShell(phone: phone, model: phone.model)
+            .id(ObjectIdentifier(phone.model))
+            .onAppear { phone.setAppActive(scenePhase == .active) }
+            .onChange(of: scenePhase) { _, phase in
+                phone.setAppActive(phase == .active)
+            }
+    }
+}
+
+/// The family on screen, and the phone's one call over it: that
+/// family's, or another family's while its call is live.
+struct FamilyShell: View {
+    @ObservedObject var phone: PhoneModel
+    @ObservedObject var model: AppModel
 
     var body: some View {
         Group {
@@ -38,7 +57,7 @@ struct AppShell: View {
                 case .house:
                     ZStack {
                         HouseView(model: model)
-                        CallOverlayView(model: model)
+                        CallOverlayView(model: phone.callModel ?? model)
                         GroupCallOverlayView(model: model)
                     }
                 }
@@ -48,10 +67,6 @@ struct AppShell: View {
             VoiceNoteOfferSheet(model: model, offer: offer)
         }
         .onOpenURL { url in model.handleRemoteInviteURL(url) }
-        .onAppear { model.setAppActive(scenePhase == .active) }
-        .onChange(of: scenePhase) { _, phase in
-            model.setAppActive(phase == .active)
-        }
     }
 }
 

@@ -937,6 +937,9 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(model.voIPPushManager.markAnswered(callId: callId, via: .callKit),
                        "answering via CallKit after the app must be a sync, not a second answer")
         let sentBefore = capture.submitBodies.count
+        // The phone routes CallKit to the family with the call.
+        let phone = PhoneModel(first: model)
+        defer { withExtendedLifetime(phone) {} }
         model.voIPPushManager.onAnswer?(callId)
         try? await Task.sleep(nanoseconds: 100_000_000)
         guard case .connecting = model.callPhase else {
@@ -958,6 +961,9 @@ final class CallTests: XCTestCase {
             return XCTFail("expected incoming, got \(model.callPhase)")
         }
         XCTAssertEqual(model.voIPPushManager.reportedCallIdHex, callId)
+        // The phone routes CallKit to the family with the call.
+        let phone = PhoneModel(first: model)
+        defer { withExtendedLifetime(phone) {} }
         model.voIPPushManager.onEnd?(callId)
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(model.callPhase, .idle)

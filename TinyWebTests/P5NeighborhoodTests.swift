@@ -382,27 +382,27 @@ final class P5NeighborhoodTests: XCTestCase {
         }
         let manager = EnrollmentManager(
             store: InMemoryEnrollmentStore(), client: client, now: { 1_700_000_000 })
-        let model = AppModel(
+        let phone = PhoneModel(first: AppModel(
             enrollmentManager: manager,
             groupSessions: GroupSessionManager(
                 identityProvider: { try manager.identity() },
                 stateFileURL: FileManager.default.temporaryDirectory
                     .appendingPathComponent("tw-p5s-\(UUID().uuidString).json")),
             configuration: client.configuration,
-            familyStore: families)
-        await model.bootstrap()
-        model.displayNameDraft = "Founder"
-        model.handleScannedEntryCode(
+            familyStore: families))
+        await phone.model.bootstrap()
+        phone.model.displayNameDraft = "Founder"
+        phone.model.handleScannedEntryCode(
             EntryCode.clanSetupString(nodeBase: "https://box.test/d/hood"))
-        await model.submitScannedEntry()
-        XCTAssertEqual(model.families.count, 1)
-        let record = try XCTUnwrap(model.families.first)
+        await phone.model.submitScannedEntry()
+        XCTAssertEqual(phone.model.families.count, 1)
+        let record = try XCTUnwrap(phone.model.families.first)
         XCTAssertEqual(record.kind, .home)
         XCTAssertFalse(record.isClan)
-        XCTAssertTrue(model.hasNeighborhoodMembership)
+        XCTAssertTrue(phone.model.hasNeighborhoodMembership)
         XCTAssertEqual(
             record.neighborhoodMemberships.first?.hoodBaseURLString,
             "https://box.test/d/hood")
-        XCTAssertEqual(model.shellRoute, .house)
+        XCTAssertEqual(phone.model.shellRoute, .house)
     }
 }

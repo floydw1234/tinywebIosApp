@@ -207,19 +207,19 @@ final class MultiFamilyTests: XCTestCase {
         let manager = EnrollmentManager(
             store: families.store(for: firstRecord.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: manager, client: client)
-        await model.bootstrap()
-        XCTAssertEqual(model.shellRoute, .house)
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: manager, client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(phone.model.shellRoute, .house)
 
         let joinText = "tinyweb://v1/join?node=https%3A%2F%2Fnode-b.test%2Fapi&code=abc123"
-        model.handleSettingsScannedCode(joinText)
+        phone.model.handleSettingsScannedCode(joinText)
 
-        XCTAssertNil(model.entryRoute)
-        XCTAssertNotNil(model.settingsScanMessage)
-        await model.submitScannedEntry()
-        XCTAssertEqual(model.families.count, 1)
-        XCTAssertEqual(model.activeFamilyId, firstRecord.id)
-        XCTAssertTrue(model.isEnrolled)
+        XCTAssertNil(phone.model.entryRoute)
+        XCTAssertNotNil(phone.model.settingsScanMessage)
+        await phone.model.submitScannedEntry()
+        XCTAssertEqual(phone.model.families.count, 1)
+        XCTAssertEqual(phone.model.activeFamilyId, firstRecord.id)
+        XCTAssertTrue(phone.model.isEnrolled)
     }
 
     // MARK: Switch A -> B -> A
@@ -253,43 +253,43 @@ final class MultiFamilyTests: XCTestCase {
         let managerA = EnrollmentManager(
             store: families.store(for: recordA.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: managerA, client: client)
-        await model.bootstrap()
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
+        await phone.model.bootstrap()
 
-        XCTAssertEqual(model.activeFamilyId, recordA.id)
+        XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
         XCTAssertEqual(
-            model.signedClient?.configuration.baseURL,
+            phone.model.signedClient?.configuration.baseURL,
             URL(string: "https://node-a.test/api")!)
-        XCTAssertEqual(model.signedClient?.identity?.memberPubkeyHex, metaA.memberPubkey)
-        let usersOnA = model.users.map(\.username)
+        XCTAssertEqual(phone.model.signedClient?.identity?.memberPubkeyHex, metaA.memberPubkey)
+        let usersOnA = phone.model.users.map(\.username)
         XCTAssertEqual(usersOnA, ["Ay Person"])
 
-        await model.switchFamily(id: recordB.id)
+        await phone.model.switchFamily(id: recordB.id)
 
-        XCTAssertEqual(model.activeFamilyId, recordB.id)
+        XCTAssertEqual(phone.model.activeFamilyId, recordB.id)
         XCTAssertEqual(
-            model.configuration.baseURL, URL(string: "https://node-b.test/api")!)
+            phone.model.configuration.baseURL, URL(string: "https://node-b.test/api")!)
         XCTAssertEqual(
-            model.signedClient?.configuration.baseURL,
+            phone.model.signedClient?.configuration.baseURL,
             URL(string: "https://node-b.test/api")!)
-        XCTAssertEqual(model.signedClient?.identity?.memberPubkeyHex, metaB.memberPubkey)
+        XCTAssertEqual(phone.model.signedClient?.identity?.memberPubkeyHex, metaB.memberPubkey)
         // The guarded accessor agrees: post-switch signed calls
         // carry family B's keys, never family A's.
-        XCTAssertEqual(try model.activeIdentity().memberPubkeyHex, metaB.memberPubkey)
-        XCTAssertEqual(try model.activeIdentity().devicePubkeyHex, metaB.devicePubkey)
-        XCTAssertEqual(model.meta?.displayName, "Bee Name")
-        let usersOnB = model.users.map(\.username)
+        XCTAssertEqual(try phone.model.activeIdentity().memberPubkeyHex, metaB.memberPubkey)
+        XCTAssertEqual(try phone.model.activeIdentity().devicePubkeyHex, metaB.devicePubkey)
+        XCTAssertEqual(phone.model.meta?.displayName, "Bee Name")
+        let usersOnB = phone.model.users.map(\.username)
         XCTAssertEqual(usersOnB, ["Bee Person"])
 
-        await model.switchFamily(id: recordA.id)
+        await phone.model.switchFamily(id: recordA.id)
 
-        XCTAssertEqual(model.activeFamilyId, recordA.id)
+        XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
         XCTAssertEqual(
-            model.signedClient?.configuration.baseURL,
+            phone.model.signedClient?.configuration.baseURL,
             URL(string: "https://node-a.test/api")!)
-        XCTAssertEqual(model.signedClient?.identity?.memberPubkeyHex, metaA.memberPubkey)
-        XCTAssertEqual(try model.activeIdentity().memberPubkeyHex, metaA.memberPubkey)
-        let usersBackOnA = model.users.map(\.username)
+        XCTAssertEqual(phone.model.signedClient?.identity?.memberPubkeyHex, metaA.memberPubkey)
+        XCTAssertEqual(try phone.model.activeIdentity().memberPubkeyHex, metaA.memberPubkey)
+        let usersBackOnA = phone.model.users.map(\.username)
         XCTAssertEqual(usersBackOnA, ["Ay Person"])
     }
 
@@ -372,48 +372,36 @@ final class MultiFamilyTests: XCTestCase {
         let sessions = GroupSessionManager(
             identityProvider: { try managerA.identity() },
             stateFileURL: stateURL)
-        let model = AppModel(
+        let phone = PhoneModel(first: AppModel(
             enrollmentManager: managerA, groupSessions: sessions,
-            configuration: client.configuration, familyStore: families)
-        await model.bootstrap()
-        var identity = try model.enrollmentManager.identity()
+            configuration: client.configuration, familyStore: families))
+        await phone.model.bootstrap()
+        var identity = try phone.model.enrollmentManager.identity()
         XCTAssertEqual(identity.member.publicKey, memberA.publicKey)
 
-        // Eager rebind on switch: manager, identity and group
-        // sessions all move to family B in the same session.
-        await model.switchFamily(id: recordB.id)
-        XCTAssertEqual(
-            (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
-            recordB.id)
-        identity = try model.enrollmentManager.identity()
+        // Each family has its own model, with its own manager, keys
+        // and key file; switching only changes which is on screen.
+        let modelA = phone.model
+        await phone.switchFamily(id: recordB.id)
+        let modelB = phone.model
+        XCTAssertFalse(modelB === modelA)
+        identity = try modelB.enrollmentManager.identity()
         XCTAssertEqual(identity.member.publicKey, memberB.publicKey)
         XCTAssertEqual(identity.device.publicKey, deviceB.publicKey)
-        XCTAssertFalse(model.groupSessions === sessions)
-        let expectedBFile = stateURL.deletingLastPathComponent()
-            .appendingPathComponent(
-                "\(stateURL.deletingPathExtension().lastPathComponent)-\(recordB.id).json")
-        XCTAssertEqual(model.groupSessions.stateFileURL, expectedBFile)
+        func keyFile(_ record: FamilyRecord) -> URL {
+            stateURL.deletingLastPathComponent().appendingPathComponent(
+                "\(stateURL.deletingPathExtension().lastPathComponent)-\(record.id).json")
+        }
+        XCTAssertEqual(modelA.groupSessions.stateFileURL, keyFile(recordA))
+        XCTAssertEqual(modelB.groupSessions.stateFileURL, keyFile(recordB))
+        XCTAssertEqual(try modelA.activeIdentity().memberPubkeyHex, metaA.memberPubkey)
 
-        // The stale-manager class itself: the active family
-        // changes underneath the model (founding completion did
-        // this), and the next identity access through the guard
-        // must be the newly active family's key, never A's
-        // predecessor's. The rebind sticks on the model.
-        try families.setActive(id: recordA.id)
-        identity = try model.currentEnrollmentManager().identity()
-        XCTAssertEqual(identity.member.publicKey, memberA.publicKey)
-        XCTAssertNotEqual(identity.member.publicKey, memberB.publicKey)
-        XCTAssertEqual(
-            (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
-            recordA.id)
-        let expectedAFile = stateURL.deletingLastPathComponent()
-            .appendingPathComponent(
-                "\(stateURL.deletingPathExtension().lastPathComponent)-\(recordA.id).json")
-        XCTAssertEqual(model.groupSessions.stateFileURL, expectedAFile)
+        // Back again: the same model, not a rebuilt one.
+        await phone.switchFamily(id: recordA.id)
+        XCTAssertTrue(phone.model === modelA)
 
-        // Relaunch with B active: B still opens B's file, and
-        // forgetting B leaves A's where it is.
-        _ = model.groupSessions.noteGroupMembers(groupIdHex: "aa", membersHex: ["x"])
+        // Relaunch with B on screen: B still opens B's file.
+        _ = modelA.groupSessions.noteGroupMembers(groupIdHex: "aa", membersHex: ["x"])
         try families.setActive(id: recordB.id)
         let relaunchedManager = EnrollmentManager(
             store: families.store(for: recordB.id), client: client,
@@ -424,20 +412,19 @@ final class MultiFamilyTests: XCTestCase {
                 identityProvider: { try relaunchedManager.identity() },
                 stateFileURL: stateURL),
             configuration: client.configuration, familyStore: families)
-        XCTAssertEqual(relaunched.groupSessions.stateFileURL, expectedBFile)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedAFile.path))
+        XCTAssertEqual(relaunched.groupSessions.stateFileURL, keyFile(recordB))
         try families.setActive(id: recordA.id)
 
-        // Forget completion: the non-active family goes without
-        // touching A's identity; forgetting the last family
-        // leaves no stale keys to sign with.
-        await model.forgetFamily(id: recordB.id)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedAFile.path))
-        identity = try model.currentEnrollmentManager().identity()
-        XCTAssertEqual(identity.member.publicKey, memberA.publicKey)
-        await model.forgetFamily(id: recordA.id)
-        XCTAssertNil(model.signedClient)
-        XCTAssertThrowsError(try model.currentEnrollmentManager().identity())
+        // Forgetting B leaves A's key file; forgetting the last
+        // family leaves no keys to sign with.
+        await phone.forgetFamily(id: recordB.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keyFile(recordA).path))
+        XCTAssertTrue(phone.model === modelA)
+        XCTAssertNil(modelB.signedClient)
+        await phone.forgetFamily(id: recordA.id)
+        XCTAssertNil(phone.model.signedClient)
+        XCTAssertNil(phone.model.familyId)
+        XCTAssertThrowsError(try phone.model.currentEnrollmentManager().identity())
     }
 
     // MARK: Stale-manager rebind (guarded accessor)
@@ -560,24 +547,24 @@ final class MultiFamilyTests: XCTestCase {
         let managerA = EnrollmentManager(
             store: families.store(for: recordA.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: managerA, client: client)
-        await model.bootstrap()
-        XCTAssertEqual(try model.activeIdentity().memberPubkeyHex, metaA.memberPubkey)
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(try phone.model.activeIdentity().memberPubkeyHex, metaA.memberPubkey)
 
-        model.resetEnrollment()
+        phone.model.resetEnrollment()
 
-        XCTAssertEqual(model.activeFamilyId, recordB.id)
-        XCTAssertEqual(try model.activeIdentity().memberPubkeyHex, metaB.memberPubkey)
-        XCTAssertEqual(try model.activeIdentity().devicePubkeyHex, metaB.devicePubkey)
+        XCTAssertEqual(phone.model.activeFamilyId, recordB.id)
+        XCTAssertEqual(try phone.model.activeIdentity().memberPubkeyHex, metaB.memberPubkey)
+        XCTAssertEqual(try phone.model.activeIdentity().devicePubkeyHex, metaB.devicePubkey)
         XCTAssertEqual(
-            (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
+            (phone.model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
             recordB.id)
 
-        model.resetEnrollment()
+        phone.model.resetEnrollment()
 
-        XCTAssertTrue(model.families.isEmpty)
-        XCTAssertNil(model.activeFamilyId)
-        XCTAssertThrowsError(try model.activeIdentity()) { error in
+        XCTAssertTrue(phone.model.families.isEmpty)
+        XCTAssertNil(phone.model.activeFamilyId)
+        XCTAssertThrowsError(try phone.model.activeIdentity()) { error in
             XCTAssertEqual(error as? EnrollmentError, .keysNotLoaded)
         }
     }
@@ -630,18 +617,18 @@ final class MultiFamilyTests: XCTestCase {
         let managerA = EnrollmentManager(
             store: families.store(for: recordA.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: managerA, client: client)
-        await model.bootstrap()
-        XCTAssertEqual(model.activeFamilyId, recordA.id)
-        XCTAssertNil(model.signedClient?.configuration.tlsCertSha256)
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
+        XCTAssertNil(phone.model.signedClient?.configuration.tlsCertSha256)
 
-        await model.switchFamily(id: recordB.id)
-        XCTAssertEqual(model.activeFamilyId, recordB.id)
-        XCTAssertEqual(model.signedClient?.configuration.tlsCertSha256, presentedPin)
+        await phone.model.switchFamily(id: recordB.id)
+        XCTAssertEqual(phone.model.activeFamilyId, recordB.id)
+        XCTAssertEqual(phone.model.signedClient?.configuration.tlsCertSha256, presentedPin)
 
-        await model.switchFamily(id: recordA.id)
-        XCTAssertEqual(model.activeFamilyId, recordA.id)
-        XCTAssertNil(model.signedClient?.configuration.tlsCertSha256)
+        await phone.model.switchFamily(id: recordA.id)
+        XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
+        XCTAssertNil(phone.model.signedClient?.configuration.tlsCertSha256)
 
         // Records unchanged, pins never crossed.
         XCTAssertNil(families.record(id: recordA.id)?.meta.tlsCertSha256)
@@ -814,23 +801,23 @@ final class MultiFamilyTests: XCTestCase {
         let manager = EnrollmentManager(
             store: families.store(for: recordA.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: manager, client: client)
-        await model.bootstrap()
-        XCTAssertEqual(model.families.count, 2)
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: manager, client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(phone.model.families.count, 2)
 
         // Forgetting the non-active family leaves the active one untouched.
-        await model.forgetFamily(id: recordB.id)
-        XCTAssertNil(model.familyStore.record(id: recordB.id))
-        XCTAssertEqual(model.activeFamilyId, recordA.id)
-        XCTAssertEqual(model.familyStore.record(id: recordA.id)?.meta.tlsCertSha256, pinA)
+        await phone.model.forgetFamily(id: recordB.id)
+        XCTAssertNil(phone.model.familyStore.record(id: recordB.id))
+        XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
+        XCTAssertEqual(phone.model.familyStore.record(id: recordA.id)?.meta.tlsCertSha256, pinA)
 
         // Forgetting the active (last) family clears it and returns to the gate.
-        await model.forgetFamily(id: recordA.id)
-        XCTAssertNil(model.familyStore.record(id: recordA.id))
-        XCTAssertTrue(model.families.isEmpty)
-        XCTAssertNil(model.activeFamilyId)
-        XCTAssertNil(model.signedClient)
-        XCTAssertEqual(model.shellRoute, .startGate)
+        await phone.model.forgetFamily(id: recordA.id)
+        XCTAssertNil(phone.model.familyStore.record(id: recordA.id))
+        XCTAssertTrue(phone.model.families.isEmpty)
+        XCTAssertNil(phone.model.activeFamilyId)
+        XCTAssertNil(phone.model.signedClient)
+        XCTAssertEqual(phone.model.shellRoute, .startGate)
     }
 
     // MARK: Gate only at zero families
@@ -843,22 +830,22 @@ final class MultiFamilyTests: XCTestCase {
         let manager = EnrollmentManager(
             store: InMemoryEnrollmentStore(), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: manager, client: client)
-        await model.bootstrap()
-        XCTAssertTrue(model.families.isEmpty)
-        XCTAssertEqual(model.shellRoute, .startGate)
-        XCTAssertTrue(model.showsEnrollmentGate)
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: manager, client: client))
+        await phone.model.bootstrap()
+        XCTAssertTrue(phone.model.families.isEmpty)
+        XCTAssertEqual(phone.model.shellRoute, .startGate)
+        XCTAssertTrue(phone.model.showsEnrollmentGate)
 
         // First family by the gate's own scan flow: setup.
-        model.displayNameDraft = "Founder"
+        phone.model.displayNameDraft = "Founder"
         let setupText = EntryCode.setupString(nodeBase: "https://node-a.test/api")
-        model.handleScannedEntryCode(setupText)
-        await model.submitScannedEntry()
+        phone.model.handleScannedEntryCode(setupText)
+        await phone.model.submitScannedEntry()
 
-        XCTAssertEqual(model.families.count, 1)
-        XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.shellRoute, .house)
-        XCTAssertFalse(model.showsEnrollmentGate)
+        XCTAssertEqual(phone.model.families.count, 1)
+        XCTAssertTrue(phone.model.isEnrolled)
+        XCTAssertEqual(phone.model.shellRoute, .house)
+        XCTAssertFalse(phone.model.showsEnrollmentGate)
     }
 
     @MainActor
@@ -869,19 +856,19 @@ final class MultiFamilyTests: XCTestCase {
         let manager = EnrollmentManager(
             store: InMemoryEnrollmentStore(), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: manager, client: client)
-        await model.bootstrap()
-        XCTAssertEqual(model.shellRoute, .startGate)
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: manager, client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(phone.model.shellRoute, .startGate)
 
         let joinText = "tinyweb://v1/join?node=https%3A%2F%2Fnode-b.test%2Fapi&code=abc123"
-        model.handleScannedEntryCode(joinText)
-        await model.submitScannedEntry()
+        phone.model.handleScannedEntryCode(joinText)
+        await phone.model.submitScannedEntry()
 
-        XCTAssertNil(model.entryRoute)
-        XCTAssertNotNil(model.scanMessage)
-        XCTAssertTrue(model.families.isEmpty)
-        XCTAssertEqual(model.shellRoute, .startGate)
-        model.cancelPolling()
+        XCTAssertNil(phone.model.entryRoute)
+        XCTAssertNotNil(phone.model.scanMessage)
+        XCTAssertTrue(phone.model.families.isEmpty)
+        XCTAssertEqual(phone.model.shellRoute, .startGate)
+        phone.model.cancelPolling()
     }
 
     // MARK: FamilyRecord kind
@@ -1000,21 +987,21 @@ final class MultiFamilyTests: XCTestCase {
         let managerA = EnrollmentManager(
             store: families.store(for: recordA.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: managerA, client: client)
-        await model.bootstrap()
-        XCTAssertEqual(model.activeFamilyId, recordA.id)
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
 
-        model.displayNameDraft = "Bee Founder"
-        model.handleScannedEntryCode(
+        phone.model.displayNameDraft = "Bee Founder"
+        phone.model.handleScannedEntryCode(
             EntryCode.setupString(nodeBase: "https://node-b.test/api"))
-        await model.submitScannedEntry()
+        await phone.model.submitScannedEntry()
 
         let captured = try XCTUnwrap(posted, "setup POST must reach box B")
-        XCTAssertEqual(model.families.count, 2)
-        let recordB = try XCTUnwrap(model.activeFamily)
-        XCTAssertEqual(model.activeFamilyId, recordB.id)
+        XCTAssertEqual(phone.model.families.count, 2)
+        let recordB = try XCTUnwrap(phone.model.activeFamily)
+        XCTAssertEqual(phone.model.activeFamilyId, recordB.id)
         XCTAssertNotEqual(recordB.id, recordA.id)
-        XCTAssertTrue(model.isEnrolled)
+        XCTAssertTrue(phone.model.isEnrolled)
         // The registered keys ARE the record's keys (no copy skew):
         // meta agrees with the POST, and the stored seeds derive it.
         XCTAssertEqual(recordB.meta.memberPubkey, captured.member)
@@ -1026,25 +1013,25 @@ final class MultiFamilyTests: XCTestCase {
             seed: try XCTUnwrap(recordB.deviceSeed)).publicKey.twHex
         XCTAssertEqual(derivedDevice, captured.device)
         // ... and the keys every client presents for the new family.
-        XCTAssertEqual(try model.activeIdentity().memberPubkeyHex, captured.member)
-        XCTAssertEqual(try model.activeIdentity().devicePubkeyHex, captured.device)
-        let signed = try model.activeSignedClient()
+        XCTAssertEqual(try phone.model.activeIdentity().memberPubkeyHex, captured.member)
+        XCTAssertEqual(try phone.model.activeIdentity().devicePubkeyHex, captured.device)
+        let signed = try phone.model.activeSignedClient()
         XCTAssertEqual(signed.identity?.memberPubkeyHex, captured.member)
         XCTAssertEqual(signed.identity?.devicePubkeyHex, captured.device)
-        XCTAssertEqual(model.signedClient?.identity?.memberPubkeyHex, captured.member)
-        XCTAssertEqual(model.signedClient?.identity?.devicePubkeyHex, captured.device)
+        XCTAssertEqual(phone.model.signedClient?.identity?.memberPubkeyHex, captured.member)
+        XCTAssertEqual(phone.model.signedClient?.identity?.devicePubkeyHex, captured.device)
         XCTAssertEqual(
-            model.signedClient?.configuration.baseURL,
+            phone.model.signedClient?.configuration.baseURL,
             URL(string: "https://node-b.test/api")!)
         XCTAssertEqual(
-            (model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
+            (phone.model.enrollmentManager.store as? FamilyRecordStore)?.familyId,
             recordB.id)
         // Box B's people loaded on the new family through that client.
-        XCTAssertEqual(model.users.map(\.username), ["Bee Person"])
+        XCTAssertEqual(phone.model.users.map(\.username), ["Bee Person"])
         // The first family is still held, exactly as it was.
         XCTAssertEqual(try encoder.encode(families.record(id: recordA.id)), snapshotA)
         // The switch landed, so the scan route cleared.
-        XCTAssertNil(model.entryRoute)
+        XCTAssertNil(phone.model.entryRoute)
     }
 
     /// A refused setup (409: the box already has a household)
@@ -1069,20 +1056,20 @@ final class MultiFamilyTests: XCTestCase {
         let managerA = EnrollmentManager(
             store: families.store(for: recordA.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: managerA, client: client)
-        await model.bootstrap()
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
+        await phone.model.bootstrap()
 
-        model.displayNameDraft = "Bee Founder"
-        model.handleScannedEntryCode(
+        phone.model.displayNameDraft = "Bee Founder"
+        phone.model.handleScannedEntryCode(
             EntryCode.setupString(nodeBase: "https://node-b.test/api"))
-        await model.submitScannedEntry()
+        await phone.model.submitScannedEntry()
 
-        XCTAssertEqual(model.families.count, 1)
-        XCTAssertEqual(model.activeFamilyId, recordA.id)
-        XCTAssertTrue(model.isEnrolled)
-        XCTAssertEqual(model.meta?.memberPubkey, metaA.memberPubkey)
-        XCTAssertNotNil(model.entryRoute)
-        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(phone.model.families.count, 1)
+        XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
+        XCTAssertTrue(phone.model.isEnrolled)
+        XCTAssertEqual(phone.model.meta?.memberPubkey, metaA.memberPubkey)
+        XCTAssertNotNil(phone.model.entryRoute)
+        XCTAssertNotNil(phone.model.errorMessage)
     }
 
     /// The clan-setup twin of the setup seam: founding through a
@@ -1110,28 +1097,28 @@ final class MultiFamilyTests: XCTestCase {
         let managerA = EnrollmentManager(
             store: families.store(for: recordA.id), client: client,
             now: { 1_700_000_000 })
-        let model = makeModel(familyStore: families, manager: managerA, client: client)
-        await model.bootstrap()
+        let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
+        await phone.model.bootstrap()
 
-        model.displayNameDraft = "Hood Founder"
-        model.handleScannedEntryCode(
+        phone.model.displayNameDraft = "Hood Founder"
+        phone.model.handleScannedEntryCode(
             EntryCode.clanSetupString(nodeBase: "https://node-b.test/api/d/hood"))
-        await model.submitScannedEntry()
+        await phone.model.submitScannedEntry()
 
         let captured = try XCTUnwrap(posted, "setup POST must reach the primary box")
-        let record = try XCTUnwrap(model.activeFamily)
+        let record = try XCTUnwrap(phone.model.activeFamily)
         XCTAssertEqual(record.meta.memberPubkey, captured.member)
         XCTAssertEqual(record.meta.devicePubkey, captured.device)
-        XCTAssertEqual(try model.activeIdentity().memberPubkeyHex, captured.member)
+        XCTAssertEqual(try phone.model.activeIdentity().memberPubkeyHex, captured.member)
         XCTAssertEqual(
-            model.signedClient?.identity?.memberPubkeyHex, captured.member)
+            phone.model.signedClient?.identity?.memberPubkeyHex, captured.member)
         XCTAssertEqual(record.nodeURLString, "https://node-b.test/api")
         XCTAssertEqual(record.kind, .home)
         XCTAssertEqual(
             record.neighborhoodMemberships.first?.hoodBaseURLString,
             "https://node-b.test/api/d/hood")
-        XCTAssertTrue(model.hasNeighborhoodMembership)
-        XCTAssertNil(model.entryRoute)
+        XCTAssertTrue(phone.model.hasNeighborhoodMembership)
+        XCTAssertNil(phone.model.entryRoute)
     }
 
     /// The record-mirror gate: only the manager scoped to the

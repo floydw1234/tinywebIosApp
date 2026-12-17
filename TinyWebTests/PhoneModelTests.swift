@@ -1,0 +1,261 @@
+import XCTest
+@testable import TinyWeb
+
+/// One model per family under one phone: a late answer lands only in
+/// the family that asked, and a wake rings the family that called.
+final class PhoneModelTests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        _ = SodiumKit.initialize()
+    }
+
+    /// Answers for both boxes; each test fills in what it needs.
+    private final class Boxes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var signals: [String: String] = [:]
+        private var asked: [String] = []
+        private var held: [CheckedContinuation<Void, Never>] = []
+        private var holding = false
+
+        func setSignals(_ json: String, host: String) {
+            lock.lock(); defer { lock.unlock() }
+            signals[host] = json
+        }
+        func signalsJSON(host: String) -> String {
+            lock.lock(); defer { lock.unlock() }
+            return signals[host] ?? #"{"signals":[],"count":0}"#
+        }
+        func note(_ request: String) {
+            lock.lock(); defer { lock.unlock() }
+            asked.append(request)
+        }
+        func requests() -> [String] {
+            lock.lock(); defer { lock.unlock() }
+            return asked
+        }
+        /// Holds box A's `/locations` answer until `release()`.
+        func holdLocations() {
+            lock.lock(); defer { lock.unlock() }
+            holding = true
+        }
+        private func isHolding() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return holding
+        }
+        func waitIfHeld() async {
+            guard isHolding() else { return }
+            await withCheckedContinuation { continuation in
+                lock.lock(); defer { lock.unlock() }
+                held.append(continuation)
+            }
+        }
+        func heldCount() -> Int {
+            lock.lock(); defer { lock.unlock() }
+            return held.count
+        }
+        func release() {
+            lock.lock(); let waiting = held; held = []; holding = false; lock.unlock()
+            waiting.forEach { $0.resume() }
+        }
+    }
+
+    private func client(_ boxes: Boxes) -> TinyWebClient {
+        TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node-a.test/api")!, apiKey: "unit-test-key"),
+            transport: { request in
+                let host = request.url?.host ?? ""
+                let path = request.url?.path ?? ""
+                boxes.note("\(host)\(path)")
+                var status = 200
+                var body = Data(#"{"error":"unexpected"}"#.utf8)
+                if path.hasSuffix("/calls/signals") {
+                    body = Data(boxes.signalsJSON(host: host).utf8)
+                } else if path.hasSuffix("/users") {
+                    body = Data(#"{"users":[]}"#.utf8)
+                } else if path.hasSuffix("/locations") {
+                    if host == "node-a.test" { await boxes.waitIfHeld() }
+                    body = Data("""
+                        {"locations":[{"member_pubkey":"\(host)","latitude":1,"longitude":2,\
+                        "accuracy":3,"updated_at":4}],"count":1}
+                        """.utf8)
+                } else {
+                    status = 404
+                }
+                return (body, HTTPURLResponse(
+                    url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+    }
+
+    private func record(_ host: String, name: String) throws -> FamilyRecord {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        return FamilyRecord(
+            nodeURLString: "https://\(host)/api",
+            meta: EnrollmentMeta(
+                displayName: name, deviceLabel: "iPhone",
+                memberPubkey: member.publicKey.twHex,
+                devicePubkey: device.publicKey.twHex, phase: .enrolled),
+            memberSeed: member.seed, deviceSeed: device.seed)
+    }
+
+    /// A phone holding families A (on screen) and B.
+    @MainActor
+    private func twoFamilyPhone(
+        _ boxes: Boxes
+    ) throws -> (phone: PhoneModel, a: FamilyRecord, b: FamilyRecord) {
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let recordA = try record("node-a.test", name: "Ay")
+        let recordB = try record("node-b.test", name: "Bee")
+        _ = try families.addFamily(recordA)
+        _ = try families.addFamily(recordB, makeActive: false)
+        let client = client(boxes)
+        let manager = EnrollmentManager(
+            store: families.store(for: recordA.id), client: client,
+            now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-phone-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        model.refreshStepSleep = { _ in }
+        return (PhoneModel(first: model), recordA, recordB)
+    }
+
+    private func inviteJSON(callByte: UInt8) -> String {
+        let now = UInt64(Date().timeIntervalSince1970)
+        return "{\"signals\":[{\"call_id\":\"\(twFill(callByte, 16).twHex)\",\"kind\":\"invite\","
+            + "\"from_member_pubkey\":\"\(twFill(0x61, 32).twHex)\","
+            + "\"from_device_pubkey\":\"\(twFill(0x62, 32).twHex)\","
+            + "\"media_fingerprint\":\"\",\"payload\":\"\",\"created_at\":\(now)}],\"count\":1}"
+    }
+
+    /// The loader had no family check: its answer, arriving after a
+    /// switch, used to be shown as the new family's.
+    @MainActor
+    func testLateLocationsLandInTheFamilyThatAsked() async throws {
+        let boxes = Boxes()
+        let (phone, _, b) = try twoFamilyPhone(boxes)
+        await phone.model.bootstrap()
+        let modelA = phone.model
+        boxes.holdLocations()
+        let late = Task { await modelA.loadLocations() }
+        while boxes.heldCount() == 0 { await Task.yield() }
+
+        await phone.switchFamily(id: b.id)
+        await phone.model.loadLocations()
+        boxes.release()
+        await late.value
+
+        XCTAssertEqual(phone.model.locations.map(\.member_pubkey), ["node-b.test"])
+        XCTAssertEqual(modelA.locations.map(\.member_pubkey), ["node-a.test"])
+    }
+
+    /// The push names no family: B's call must ring as B's although
+    /// A is on screen, and leave A where it is.
+    @MainActor
+    func testWakeRingsTheFamilyThatCalled() async throws {
+        let boxes = Boxes()
+        let (phone, a, b) = try twoFamilyPhone(boxes)
+        await phone.model.bootstrap()
+        boxes.setSignals(inviteJSON(callByte: 0x51), host: "node-b.test")
+
+        let decision = await phone.handleVoIPWake()
+
+        guard case .reportInvite(let callId, _, _) = decision else {
+            return XCTFail("expected reportInvite, got \(decision)")
+        }
+        XCTAssertEqual(callId, twFill(0x51, 16).twHex)
+        XCTAssertEqual(phone.callModel?.familyId, b.id)
+        XCTAssertEqual(phone.model.familyId, a.id)
+        XCTAssertFalse(phone.model.callPhase.isActive)
+        let again = await phone.handleVoIPWake()
+        XCTAssertEqual(again, .suppressDuplicate(callId: callId))
+
+        // CallKit's end reaches B's call, and the call screen clears.
+        phone.voIPPushManager.onEnd?(callId)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(phone.callModel)
+    }
+
+    /// One call at a time on the phone, whichever family it is in.
+    @MainActor
+    func testSecondFamilysCallDoesNotRingOverALiveOne() async throws {
+        let boxes = Boxes()
+        let (phone, _, _) = try twoFamilyPhone(boxes)
+        await phone.model.bootstrap()
+        phone.model.callPhase = .inCall(
+            callId: twFill(0x41, 16).twHex, partnerHex: twFill(0x42, 32).twHex, media: .voice)
+        boxes.setSignals(inviteJSON(callByte: 0x51), host: "node-b.test")
+
+        let decision = await phone.handleVoIPWake()
+
+        XCTAssertEqual(decision, .reportPlaceholder)
+        XCTAssertNil(phone.callModel)
+        XCTAssertTrue(phone.model.callPhase.isActive)
+    }
+
+    /// Late work for a forgotten family cannot put its record back.
+    @MainActor
+    func testForgottenFamilyStaysForgotten() async throws {
+        let boxes = Boxes()
+        let (phone, a, b) = try twoFamilyPhone(boxes)
+        await phone.model.bootstrap()
+        let modelA = phone.model
+        await phone.forgetFamily(id: a.id)
+
+        modelA.syncActiveRecordFromManager()
+
+        XCTAssertEqual(phone.model.familyId, b.id)
+        XCTAssertEqual(phone.familyStore.families.map(\.id), [b.id])
+        XCTAssertNil(modelA.signedClient)
+    }
+
+    /// Each family's sharing choice is its own: a fix goes to the
+    /// families that chose it, on screen or not, and to no other.
+    @MainActor
+    func testLocationGoesOnlyToFamiliesThatAreSharedWith() async throws {
+        let boxes = Boxes()
+        let (phone, a, b) = try twoFamilyPhone(boxes)
+        try XCTSkipIf(
+            phone.model.locationPublisher.isDenied, "this phone denies TinyWeb location")
+        await phone.model.bootstrap()
+        let store = phone.model.locationSharingStore
+        defer {
+            for id in [a.id, b.id] {
+                FamilyStateManifest.eraseFamilyDurableState(defaults: .standard, familyId: id)
+            }
+        }
+        func hostsSentTo() async -> Set<String> {
+            let before = boxes.requests().count
+            await phone.shareLocation(latitude: 1, longitude: 2, accuracy: 3)
+            return Set(boxes.requests().dropFirst(before)
+                .filter { $0.hasSuffix("/content/submit") }
+                .map { String($0.prefix(while: { $0 != "/" })) })
+        }
+        phone.isInBackground = { false }
+        var sent = await hostsSentTo()
+        XCTAssertEqual(sent, [], "off until chosen")
+
+        // B is not on screen, and A never chose to share.
+        store.save(LocationSharingPreferences(mode: .always, precise: true), familyId: b.id)
+        sent = await hostsSentTo()
+        XCTAssertEqual(sent, ["node-b.test"])
+
+        // "While using the app" stays quiet in the background even
+        // though B's "Always" wakes the phone.
+        await phone.model.setLocationSharing(mode: .whenInUse, precise: true)
+        XCTAssertEqual(store.load(familyId: b.id).mode, .always)
+        sent = await hostsSentTo()
+        XCTAssertEqual(sent, ["node-a.test", "node-b.test"])
+        phone.isInBackground = { true }
+        sent = await hostsSentTo()
+        XCTAssertEqual(sent, ["node-b.test"])
+    }
+}

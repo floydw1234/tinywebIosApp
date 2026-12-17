@@ -420,7 +420,14 @@ final class FoundingRecordTests: XCTestCase {
             phase: .enrolled)
         let record = FamilyRecord(
             nodeURLString: "https://home.test/api", meta: meta,
-            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [
+                NeighborhoodMembership(
+                    hoodBaseURLString: "https://home.test/api/d/other",
+                    neighborhoodName: "Other", datasetName: "other"),
+                NeighborhoodMembership(
+                    hoodBaseURLString: "https://home.test/api/d/hood",
+                    neighborhoodName: "Hood", datasetName: "hood")])
         _ = try families.addFamily(record)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
@@ -434,9 +441,15 @@ final class FoundingRecordTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
-        await model.inviteFamilyToNeighborhood(
+        let hood = try XCTUnwrap(
+            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))
+        calls = []
+        await hood.inviteFamilyToNeighborhood(
             targetBoxURL: "https://target.test/api")
-        XCTAssertNil(model.foundingError)
+        XCTAssertNil(hood.foundingError)
+        // Sent as the chosen neighborhood, not the family's first.
+        XCTAssertTrue(calls.contains("/api/d/hood/neighborhood/clan"))
+        XCTAssertFalse(calls.contains(where: { $0.contains("/d/other/") }))
         // URL path: the invite is issued to the primary box with
         // the target box URL in the body.
         let inviteIndex = try XCTUnwrap(
@@ -1162,7 +1175,10 @@ final class NeighborhoodInviteGateTests: XCTestCase {
             phase: .enrolled)
         let record = FamilyRecord(
             nodeURLString: "https://home.test/api", meta: meta,
-            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [NeighborhoodMembership(
+                hoodBaseURLString: "https://home.test/api/d/hood",
+                neighborhoodName: "Hood", datasetName: "hood")])
         _ = try families.addFamily(record)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
@@ -1177,9 +1193,11 @@ final class NeighborhoodInviteGateTests: XCTestCase {
         await model.bootstrap()
         await model.loadFamilyPermissions()
         XCTAssertFalse(model.isFamilyFounder, "scenario requires NOT a family founder")
-        await model.inviteFamilyToNeighborhood(
+        let hood = try XCTUnwrap(
+            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))
+        await hood.inviteFamilyToNeighborhood(
             targetBoxURL: "https://target.test/api")
-        XCTAssertNil(model.foundingError)
+        XCTAssertNil(hood.foundingError)
         XCTAssertTrue(calls.contains(where: { $0.hasSuffix("/neighborhood/invite") }),
                       "neighborhood founder who is not a family founder can invite")
     }
@@ -1230,7 +1248,10 @@ final class NeighborhoodInviteGateTests: XCTestCase {
             phase: .enrolled)
         let record = FamilyRecord(
             nodeURLString: "https://home.test/api", meta: meta,
-            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [NeighborhoodMembership(
+                hoodBaseURLString: "https://home.test/api/d/hood",
+                neighborhoodName: "Hood", datasetName: "hood")])
         _ = try families.addFamily(record)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
@@ -1245,9 +1266,11 @@ final class NeighborhoodInviteGateTests: XCTestCase {
         await model.bootstrap()
         await model.loadFamilyPermissions()
         XCTAssertTrue(model.isFamilyFounder, "scenario: family founder but NOT neighborhood founder")
-        await model.inviteFamilyToNeighborhood(
+        let hood = try XCTUnwrap(
+            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))
+        await hood.inviteFamilyToNeighborhood(
             targetBoxURL: "https://target.test/api")
-        XCTAssertEqual(model.foundingError, "Only the neighborhood founder can send invites.")
+        XCTAssertEqual(hood.foundingError, "Only the neighborhood founder can send invites.")
         XCTAssertFalse(calls.contains(where: { $0.hasSuffix("/neighborhood/invite") }))
         XCTAssertFalse(calls.contains(where: { $0.hasSuffix("/neighborhood/admit") }))
     }

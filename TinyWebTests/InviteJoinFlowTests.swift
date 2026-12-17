@@ -268,32 +268,32 @@ final class InviteJoinFlowTests: XCTestCase {
             }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
-        let model = makeModel(store: InMemoryEnrollmentStore(), client: client)
-        await model.bootstrap()
-        XCTAssertEqual(model.shellRoute, .startGate)
+        let phone = PhoneModel(first: makeModel(store: InMemoryEnrollmentStore(), client: client))
+        await phone.model.bootstrap()
+        XCTAssertEqual(phone.model.shellRoute, .startGate)
 
         let inviteText = EntryCode.inviteString(
             nodeBase: "https://node-b.test/api", inviteId: inviteId)
-        model.handleScannedEntryCode(inviteText)
+        phone.model.handleScannedEntryCode(inviteText)
         XCTAssertEqual(
-            model.entryRoute,
+            phone.model.entryRoute,
             .invite(nodeURL: URL(string: "https://node-b.test/api")!, inviteId: inviteId))
-        XCTAssertNil(model.scanMessage)
+        XCTAssertNil(phone.model.scanMessage)
 
-        model.displayNameDraft = "Alex"
-        await model.submitScannedEntry()
+        phone.model.displayNameDraft = "Alex"
+        await phone.model.submitScannedEntry()
 
-        XCTAssertNil(model.errorMessage)
-        XCTAssertTrue(model.isPending)
-        XCTAssertEqual(model.shellRoute, .pendingGate)
-        XCTAssertEqual(model.configuration.baseURL, URL(string: "https://node-b.test/api")!)
-        XCTAssertEqual(model.meta?.inviteId, inviteId)
-        XCTAssertEqual(model.pairingCode, "pair42")
+        XCTAssertNil(phone.model.errorMessage)
+        XCTAssertTrue(phone.model.isPending)
+        XCTAssertEqual(phone.model.shellRoute, .pendingGate)
+        XCTAssertEqual(phone.model.configuration.baseURL, URL(string: "https://node-b.test/api")!)
+        XCTAssertEqual(phone.model.meta?.inviteId, inviteId)
+        XCTAssertEqual(phone.model.pairingCode, "pair42")
         let fields = try jsonBody(of: XCTUnwrap(beginRequest))
         XCTAssertEqual(fields["invite_id"] as? String, inviteId)
         XCTAssertEqual(beginRequest?.url?.host, "node-b.test")
-        model.cancelPolling()
-        model.abandonPendingJoin()
+        phone.model.cancelPolling()
+        phone.model.abandonPendingJoin()
     }
 
     // MARK: Parent card invite

@@ -1,34 +1,14 @@
 import Foundation
 
-/// The one declared list of what a family owns on this phone
-/// (brief `briefs/BRIEF-shim-switchforget-ios`, shim audit
-/// CB-4/CS-7/T6/T9; mirror of Android `FamilyStateManifest`,
-/// 7728692). Switch and forget both clear exactly this manifest
-/// through this owner; no call site keeps its own clear list.
+/// The one declared list of what a family stores on this phone
+/// beyond its record: owner-keyed names for game secrets, blob
+/// caches, TURN slots and the backup temp file, plus the single
+/// eraser for a removed family's durable keys. No call site keeps
+/// its own list.
 ///
-/// This file is the manifest's durable half: owner-keyed names for
-/// game secrets, blob caches, TURN slots, and the backup temp file,
-/// plus the single eraser for a removed family's durable keys. The
-/// projection half is `AppModel.resetPerFamilyProjection` (inside
-/// AppModel.swift, where the `private(set)` setters live): every
-/// `@Published` field is classified there exactly once — reset to
-/// its declaration default, rebuilt/re-derived by
-/// `activateFamily`, or a declared keeper. One manifest, two
-/// halves split by Swift access control, cross-referenced.
-///
-/// Classification of non-published state (see also AppModel):
-/// - Owner-keyed, surviving a switch, erased on forget: poster /
-///   wall-photo blob caches and `householdDeviceCache` (keys built
-///   here as `<familyId>:<id>`), per-family TURN caches ([TurnCaches]).
-/// - Reset with the projection: `lastReactionUpdatedAt`,
-///   `refreshStepErrors`, `couchChatCursor`.
-/// - Declared keepers: `monotonicStamper` (stamp monotonicity is
-///   device-wide), `pendingPushTokenHex` (this phone's push token,
-///   re-registered per family at client build).
-/// - Engine-owned, torn down at the existing call sites (not state
-///   lists): call/group/lobby machinery, poll tasks, group-session
-///   state files (`GroupSessionManager.resetAllState` stays the
-///   file owner), location publisher (stop/start at existing sites).
+/// What a family has in memory needs no list: it lives on that
+/// family's own `AppModel`, which `PhoneModel` drops when the family
+/// is forgotten and leaves alone when another comes on screen.
 ///
 /// Durable per-family stores: the `FamilyRecord` itself belongs to
 /// `FamilyStore` (the single writer; forget drops the record
@@ -45,8 +25,7 @@ import Foundation
 /// the owner-keyed value already exists) so committed in-flight
 /// games keep their secret; writes only ever use the owner-keyed
 /// format. Unadopted legacy keys have no owner and are not erased
-/// on forget. Location-sharing preference keys are device-global
-/// (this phone's standing opt-in) and never erased per family.
+/// on forget.
 public enum FamilyStateManifest {
 
     // MARK: Game secrets (Crazy Eights salt; battleship salt+fleet)
@@ -200,16 +179,22 @@ public enum FamilyStateManifest {
         neighborhoodScopePrefix(familyId: familyId) + hoodBaseURLString
     }
 
+    /// Whether this family's voice-lobby tip has done its job.
+    public static func joinedLobbyKey(familyId: String) -> String {
+        "hasJoinedLobbyOnce.\(familyId)"
+    }
+
     // MARK: Erasing one family's durable state (forget)
 
     /// Erases exactly [familyId]'s durable manifest state from
     /// [defaults]: v1 game secrets, photo-seen marker, house
     /// last-entered badges, missed-call marks, announcement dismiss,
-    /// and persisted parent invite. The `FamilyRecord` itself is
+    /// location-sharing choice, voice-lobby tip, and persisted parent
+    /// invite. The `FamilyRecord` itself is
     /// erased by `FamilyStore.removeFamily` (its single writer);
     /// in-memory TURN/blob entries are erased by the caller through
-    /// [TurnCaches] / [eraseBlobCacheEntries]. Device-global keys
-    /// (location sharing) and unadopted legacy secrets are kept.
+    /// [TurnCaches] / [eraseBlobCacheEntries]. Unadopted legacy
+    /// secrets are kept.
     public static func eraseFamilyDurableState(defaults: UserDefaults, familyId: String) {
         // Snapshot the key list first: `dictionaryRepresentation`
         // is a copy, so removing while iterating it is safe.
@@ -221,6 +206,7 @@ public enum FamilyStateManifest {
             forKey: PhotoWallSeenStore(defaults: defaults).key(familyId: familyId))
         defaults.removeObject(
             forKey: AnnouncementDismissStore(defaults: defaults).key(familyId: familyId))
+        defaults.removeObject(forKey: joinedLobbyKey(familyId: familyId))
         let badgePrefix = HouseBadgeStore(defaults: defaults).keyPrefix(familyId: familyId)
         let missedPrefix = MissedCallStore(defaults: defaults).keyPrefix(familyId: familyId)
         // Badge keys of its neighborhoods already share the family's
@@ -228,7 +214,9 @@ public enum FamilyStateManifest {
         let hoodScope = neighborhoodScopePrefix(familyId: familyId)
         let hoodPhotoPrefix = PhotoWallSeenStore(defaults: defaults).key(familyId: hoodScope)
         let hoodAnnouncementPrefix = AnnouncementDismissStore(defaults: defaults).key(familyId: hoodScope)
+        let locationPrefix = LocationSharingStore(defaults: defaults).keyPrefix(familyId: familyId)
         for key in allKeys where key.hasPrefix(badgePrefix) || key.hasPrefix(missedPrefix)
+            || key.hasPrefix(locationPrefix)
             || key.hasPrefix(hoodPhotoPrefix) || key.hasPrefix(hoodAnnouncementPrefix) {
             defaults.removeObject(forKey: key)
         }
