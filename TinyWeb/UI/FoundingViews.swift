@@ -51,14 +51,22 @@ struct FoundNeighborhoodCard: View {
     }
 }
 
+/// Invites a family into one neighborhood: `model` is that
+/// neighborhood's, at its own door and at the family's.
 struct NeighborhoodInviteCard: View {
     @ObservedObject var model: AppModel
     @State private var targetURL = ""
 
+    private var title: String {
+        guard let name = model.neighborhoodName ?? model.neighborhood?.neighborhoodName
+        else { return "Invite a family" }
+        return "Invite a family to \(name)"
+    }
+
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Invite a family").font(.title3).bold()
+                Text(title).font(.title3).bold()
                 Text("Enter their box address. That is the only thing we ask for: the invite goes to their Front Door, and their family answers from their own box.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 TextField("Their box URL", text: $targetURL)

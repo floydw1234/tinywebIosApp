@@ -3886,18 +3886,14 @@ public final class AppModel: ObservableObject {
         // neighborhood invites ask for the family's box URL and
         // nothing else. There is no name or founder-key entry:
         // the target box says who the family is when it answers.
-        // Derive the hood base the same way founding does, for both
-        // entry points (home Front Door and clan roster). Using the
-        // active family's URL verbatim posts hood calls to the
-        // primary dataset when starting from home.
-        let dataset = (neighborhood ?? activeFamily?.neighborhoodMemberships.first)?.datasetName
-            ?? activeFamily?.hostedDatasetName
-            ?? NeighborhoodFoundingURLs.defaultDatasetName
-        let hoodBase = activeFamily.map {
-            NeighborhoodFoundingURLs.hoodBase(from: $0.nodeURLString, dataset: dataset)
-        } ?? NeighborhoodFoundingURLs.hoodBase(
-            from: families.first(where: { $0.kind == .home })?.nodeURLString ?? "",
-            dataset: dataset)
+        // The invite is to THIS model's neighborhood, from either
+        // door; a family may be in more than one.
+        guard let neighborhood else {
+            foundingError = "Choose which neighborhood to invite them to."
+            return
+        }
+        let dataset = neighborhood.datasetName ?? NeighborhoodFoundingURLs.defaultDatasetName
+        let hoodBase = neighborhood.hoodBaseURLString
         let primaryBase = NeighborhoodFoundingURLs.primaryBase(from: hoodBase)
         let foundingBox = primaryBase
         guard let hoodClient = try? signedClient(baseURLString: hoodBase),
