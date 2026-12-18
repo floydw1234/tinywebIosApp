@@ -315,12 +315,14 @@ public enum NeighborhoodPolicy {
     public static func showsEvents(isClan: Bool) -> Bool { true }
     public static func showsAnnouncements(isClan: Bool) -> Bool { true }
 
-    /// Announcements: household parents at home; clan admins in
-    /// the neighborhood. Both read the caller's role from the
-    /// ACTIVE family's roster — for a clan record that roster is
-    /// the clan roster, never a home roster.
+    /// Announcements: household parents (founder or super user) at
+    /// home. In a neighborhood, only a member family's founder: the box
+    /// gives family founders the neighborhood founder role and every
+    /// other family member the plain member role, and lets only admins
+    /// post (`is_parent_class_member` on a neighborhood dataset). The
+    /// role passed in is always the person's role in their own family.
     public static func canPostAnnouncement(isClan: Bool, role: FamilyRole?) -> Bool {
-        role?.isAdmin == true
+        isClan ? role == .founder : role?.isAdmin == true
     }
 
     /// Dec 9 carry rule: a kid's home visibility level carries

@@ -1402,13 +1402,14 @@ public final class AppModel: ObservableObject {
         families.filter { !$0.isClan }
     }
 
-    /// This phone's role in the ACTIVE family's roster. For a
-    /// clan record that is the clan roster — authorization in
-    /// the neighborhood never reads a home roster.
+    /// In a neighborhood: this phone is its family's founder or a super
+    /// user, read from the family's own roles (see `myFamilyRolesList`).
+    /// Matches the box's host approvers for knocks at the family's door
+    /// (`is_host_approver`: host founder plus its super users).
     public var isClanAdmin: Bool { isClanFamily && isFamilyAdmin }
 
-    /// Who may post an announcement in the active space:
-    /// household parents at home, clan admins in the clan.
+    /// Who may post an announcement in the active space: household
+    /// parents at home, a member family's founder in a neighborhood.
     public var canPostAnnouncement: Bool {
         NeighborhoodPolicy.canPostAnnouncement(
             isClan: isClanFamily, role: myFamilyRole)
@@ -3063,43 +3064,53 @@ public final class AppModel: ObservableObject {
 
     // MARK: People & permissions
 
+    /// The roles list this phone's own role is read from: the family's.
+    /// A neighborhood dataset has no users of its own, so its
+    /// `/family/roles` is always empty; on a neighborhood model a
+    /// person's standing is their role in their own family (the box
+    /// judges neighborhood actions by family founder and family roster
+    /// too). Empty until the family's list has loaded.
+    private var myFamilyRolesList: [FamilyMemberRole] {
+        neighborhood == nil ? familyRoles : (home?.familyRoles ?? [])
+    }
+
     /// This phone's own household role, once roles are loaded.
     public var myFamilyRole: FamilyRole? {
         guard let me = myPubkeyHex else { return nil }
-        return FamilyPermissions.role(of: me, in: familyRoles)
+        return FamilyPermissions.role(of: me, in: myFamilyRolesList)
     }
 
     /// This phone's own entry in the roles list.
     public var myFamilyMemberRole: FamilyMemberRole? {
         guard let me = myPubkeyHex else { return nil }
-        return FamilyPermissions.entry(for: me, in: familyRoles)
+        return FamilyPermissions.entry(for: me, in: myFamilyRolesList)
     }
 
     public var isFamilyAdmin: Bool { myFamilyRole?.isAdmin == true }
     public var isFamilyFounder: Bool { myFamilyRole == .founder }
 
-    /// Household founder pubkey for visit knock signing (visitor side).
-    private var visitorHouseholdFounderPubkeyHex: String {
-        if let founder = familyRoles.first(where: { $0.role == .founder })?.member {
-            return founder
-        }
-        return myPubkeyHex ?? ""
-    }
-
-    /// Host family founder when listing knocks at your door.
-    private var hostHouseholdFounderPubkeyHex: String {
-        if isFamilyFounder, let me = myPubkeyHex { return me }
-        return visitorHouseholdFounderPubkeyHex
+    /// This family's founder, from the family's own member list on
+    /// its box. A neighborhood names each member family by its
+    /// founder's key, so this (not this phone's key) is what to look
+    /// for in a neighborhood's member list. A neighborhood model reads
+    /// its family model's list: its own `familyRoles` come from the
+    /// neighborhood dataset. nil until the family list has loaded.
+    var familyFounderPubkeyHex: String? {
+        let family = neighborhood == nil ? self : home
+        return family?.familyRoles.first(where: { $0.role == .founder })?.member
     }
 
     private func refreshHostPendingVisits() async {
-        guard isClanFamily, isClanAdmin, let client = signedClient else {
+        // Knocks at your door are addressed to your family, by its
+        // founder's key; with the founder unknown there is no door to ask.
+        guard isClanFamily, isClanAdmin, let client = signedClient,
+              let hostFounder = familyFounderPubkeyHex else {
             hostPendingVisits = []
             return
         }
         do {
             let reply = try await client.neighborhoodVisitsByHost(
-                hostHouseholdFounderHex: hostHouseholdFounderPubkeyHex)
+                hostHouseholdFounderHex: hostFounder)
             hostPendingVisits = reply.visits.filter { $0.status == "pending" }
         } catch {
             hostPendingVisits = []
@@ -3114,11 +3125,23 @@ public final class AppModel: ObservableObject {
         await knockOnHouse(hostHouseholdFounderHex: hostHouseholdFounderHex)
     }
 
+    /// Shown when a knock is tried before the family's member list has
+    /// loaded, so the family's founder is not yet known.
+    static let familyNotLoadedForKnock =
+        "Your family's details are still loading. Try knocking again in a moment."
+
     public func knockOnHouse(hostHouseholdFounderHex: String) async {
         guard let client = signedClient,
               let identity = try? activeIdentity(),
               let visitorMember = myPubkeyHex else { return }
-        let visitorFounder = visitorHouseholdFounderPubkeyHex
+        // The knock names your family by its founder's key, which the box
+        // checks against the neighborhood's member families. Never this
+        // phone's own key in its place: for a parent or kid that names no
+        // family, and the box refuses the knock.
+        guard let visitorFounder = familyFounderPubkeyHex else {
+            streetVisitError = Self.familyNotLoadedForKnock
+            return
+        }
         if hostHouseholdFounderHex.caseInsensitiveCompare(visitorFounder) == .orderedSame { return }
         streetVisitBusy = true
         streetVisitError = nil
@@ -3585,9 +3608,11 @@ public final class AppModel: ObservableObject {
     /// house marked). Empty outside a neighborhood.
     public var streetHouses: [StreetHouse] {
         guard isClanFamily else { return [] }
+        // "Yours" is your family's house: the box lists houses by family
+        // founder, so a parent or kid matches through the founder too.
         return StreetViewModel.houses(
             members: neighborhoodMembers, clanConfig: cachedClanConfig,
-            myPubkeyHex: myPubkeyHex)
+            myFamilyFounderHex: familyFounderPubkeyHex)
     }
 
     public func streetHouse(forFounderPubkey pubkey: String) -> StreetHouse? {
@@ -3641,10 +3666,13 @@ public final class AppModel: ObservableObject {
             // carries its own member list, and either one showing
             // this family (or both being empty while a config is
             // present, e.g. mid-founding) proves the record live.
+            // Matched by the family founder's key, never this phone's:
+            // a parent, kid or second phone is not its family's founder,
+            // and an unknown founder leaves the record alone.
             if NeighborhoodStaleCheck.shouldForgetNeighborhood(
                 clanConfig: clanReply.clan_config,
                 members: reply.members + (clanReply.members ?? []),
-                myHouseholdFounderPubkey: myPubkeyHex),
+                myHouseholdFounderPubkey: familyFounderPubkeyHex),
                let homeId = activeFamilyId {
                 await removeLocalNeighborhoodMembership(
                     membership: membership,
@@ -5924,7 +5952,7 @@ public final class AppModel: ObservableObject {
         }
         guard canPostAnnouncement else {
             intercomNotice = isClanFamily
-                ? "Only clan admins can announce here."
+                ? "Only a family's founder can post announcements in the neighborhood."
                 : "Only parents can use the intercom."
             return
         }

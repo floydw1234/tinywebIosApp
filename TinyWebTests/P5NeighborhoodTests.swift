@@ -95,10 +95,13 @@ final class P5NeighborhoodTests: XCTestCase {
     }
 
     func testAnnouncementAuthorizationReadsActiveRoster() {
-        // Clan admins (founder/super_user in the clan roster) may
-        // announce; clan members may not. Same admin set at home.
+        // In a neighborhood only a member family's founder may announce:
+        // the box gives family founders the founder role there and every
+        // other family member the plain member role. At home, parents
+        // (founder or super user) may.
         XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .founder))
-        XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .superUser))
+        XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .superUser))
+        XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: false, role: .superUser))
         XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .user))
         XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .fledgling))
         XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: nil))
@@ -189,16 +192,26 @@ final class P5NeighborhoodTests: XCTestCase {
         let seen = Seen()
         let member = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
-        // Clan roster: I am a plain member here (even if a home
-        // roster elsewhere calls me founder — only this counts).
+        // My family's roster: I am a plain member of my family, so in
+        // the neighborhood I am no admin either.
         let client = stubClient { request in
             seen.paths.append(request.url?.path ?? "")
             let path = request.url?.path ?? ""
+            if path.hasSuffix("/d/hood/family/roles") {
+                // As the box answers: a neighborhood has no users, so no roles.
+                return (200, Data(#"{"members":[],"residents":[]}"#.utf8))
+            }
             if path.hasSuffix("/family/roles") {
                 return (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"user\"},{\"member_pubkey\":\"bb22\",\"username\":\"Bee\",\"role\":\"founder\"}]}".utf8))
             }
-            if path.hasSuffix("/family/visibility") || path.hasSuffix("/family/monitoring") {
+            if path.hasSuffix("/d/hood/family/visibility") || path.hasSuffix("/d/hood/family/monitoring") {
                 return (500, Data(#"{"error":"must not be fetched in clan"}"#.utf8))
+            }
+            if path.hasSuffix("/family/visibility") {
+                return (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+            }
+            if path.hasSuffix("/family/monitoring") {
+                return (200, Data(#"{"enabled":false}"#.utf8))
             }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
@@ -231,6 +244,7 @@ final class P5NeighborhoodTests: XCTestCase {
         await hood.refreshAll()
 
         XCTAssertTrue(hood.isClanFamily)
+        XCTAssertEqual(hood.myFamilyRole, .user, "refused as a known member, not for want of a role")
         XCTAssertFalse(hood.isClanAdmin)
         XCTAssertFalse(hood.canPostAnnouncement)
         XCTAssertFalse(hood.showsBedroomRooms)
@@ -244,7 +258,7 @@ final class P5NeighborhoodTests: XCTestCase {
 
         // A clan member cannot announce (clan-admins-only).
         await hood.postAnnouncement(text: "Hello neighborhood")
-        XCTAssertEqual(hood.intercomNotice, "Only clan admins can announce here.")
+        XCTAssertEqual(hood.intercomNotice, "Only a family's founder can post announcements in the neighborhood.")
     }
 
     @MainActor
@@ -256,8 +270,18 @@ final class P5NeighborhoodTests: XCTestCase {
         let myHex = member.publicKey.twHex
         let client = stubClient { request in
             let path = request.url?.path ?? ""
+            if path.hasSuffix("/d/hood/family/roles") {
+                // As the box answers: a neighborhood has no users, so no roles.
+                return (200, Data(#"{"members":[],"residents":[]}"#.utf8))
+            }
             if path.hasSuffix("/family/roles") {
                 return (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+            }
+            if path.hasSuffix("/family/visibility") {
+                return (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+            }
+            if path.hasSuffix("/family/monitoring") {
+                return (200, Data(#"{"enabled":false}"#.utf8))
             }
             if path.hasSuffix("/announcements") {
                 return (200, Data(#"{"announcements":[]}"#.utf8))
@@ -294,6 +318,7 @@ final class P5NeighborhoodTests: XCTestCase {
         await model.loadFamilyPermissions()
         let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
         await hood.refreshAll()
+        XCTAssertEqual(hood.myFamilyRole, .founder)
         XCTAssertTrue(hood.isClanAdmin)
         XCTAssertTrue(hood.canPostAnnouncement)
         await hood.postAnnouncement(text: "Block party Saturday")
