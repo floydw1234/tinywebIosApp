@@ -658,22 +658,36 @@ struct GroupMembersView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if let myPubkeyHex = model.myPubkeyHex, memberHex != myPubkeyHex {
+                            if !currentGroup.isBulletin,
+                               let myPubkeyHex = model.myPubkeyHex, memberHex != myPubkeyHex {
                                 Button("Remove") { memberToRemove = memberHex }
                                     .foregroundStyle(.red)
                             }
                         }
                     }
                 }
-                Section {
-                    Button { showAddPicker = true } label: {
-                        Label("Add people", systemImage: "person.badge.plus")
+                if currentGroup.isBulletin {
+                    // The box keeps the bulletin's members in step
+                    // with the family (or the neighborhood roster)
+                    // and refuses hand edits; say so instead.
+                    Section {
+                        Text(model.isClanFamily
+                             ? "Everyone in the neighborhood is on this board. It follows the neighborhood's families, so nobody is added or removed by hand."
+                             : "Everyone in the family is in this chat. It follows who is in the family, so nobody is added or removed by hand.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Section {
+                        Button { showAddPicker = true } label: {
+                            Label("Add people", systemImage: "person.badge.plus")
+                        }
                     }
                 }
                 if let error = model.errorMessage {
                     Text(error).font(.footnote).foregroundStyle(.red)
                 }
-                if let myPubkeyHex = model.myPubkeyHex,
+                if !currentGroup.isBulletin,
+                   let myPubkeyHex = model.myPubkeyHex,
                    currentGroup.members.contains(myPubkeyHex) {
                     Section {
                         Button("Leave group", role: .destructive) {

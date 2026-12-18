@@ -425,8 +425,8 @@ struct LivingRoomView: View {
                     model.isClanFamily ? "No Bulletin Yet" : "No Family Chat Yet",
                     systemImage: "bubble.left.and.bubble.right.slash",
                     description: Text(model.isClanFamily
-                        ? "The neighborhood bulletin board will appear here once a group exists."
-                        : "Your family bulletin will appear here once a group exists.")
+                        ? "The neighborhood's box sets up the bulletin board. It will appear here once the box has it ready."
+                        : "Your family box sets up the family chat. It will appear here once the box has it ready.")
                 )
                 Spacer()
             }
