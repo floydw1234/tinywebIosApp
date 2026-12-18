@@ -124,9 +124,32 @@ public final class LobbyAudioEngine: NSObject {
         } catch {
             log.error("Lobby speaker override clear failed: \(error.localizedDescription, privacy: .public)")
         }
-        rtcSession.unlockForConfiguration()
+        // Undo both activations the claim made, then really turn the
+        // OS session off. The claim counted twice in RTCAudioSession:
+        // `setConfiguration(active: true)` (+1, the real activation) and
+        // `audioSessionDidActivate` (+1, isActive = true). `setActive(false)`
+        // balances the first and `audioSessionDidDeactivate` the second,
+        // but RTCAudioSession only deactivates AVAudioSession on the last
+        // balanced `setActive(false)` while it still reads isActive. With
+        // two counts outstanding that never happens, so the OS session is
+        // switched off directly once the counts are square.
+        // Before: only WebRTC was told, and the OS session stayed active
+        // after the lobby. A CallKit call that starts on an already-active
+        // session may never get didActivate, which is the one event
+        // CallAudioGate waits on to enable call audio (call-ios-no-audio).
+        do {
+            try rtcSession.setActive(false)
+        } catch {
+            log.error("Lobby audio session release (setActive false) failed: \(error.localizedDescription, privacy: .public)")
+        }
         rtcSession.audioSessionDidDeactivate(rtcSession.session)
-        log.info("Lobby audio session released; audio unit disabled")
+        do {
+            try rtcSession.session.setActive(false, options: [.notifyOthersOnDeactivation])
+        } catch {
+            log.error("Lobby AVAudioSession deactivation failed: \(error.localizedDescription, privacy: .public)")
+        }
+        rtcSession.unlockForConfiguration()
+        log.info("Lobby audio session released and deactivated; audio unit disabled; \(CallEngine.audioStateSummary(rtcSession), privacy: .public)")
     }
 
     public func setMuted(_ muted: Bool) {
