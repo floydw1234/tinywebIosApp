@@ -1,0 +1,134 @@
+import Foundation
+import XCTest
+@testable import TinyWeb
+
+/// The one request runner (Dec 18, 2026): an action that cannot
+/// reach the box says so on screen. It never returns quietly.
+final class BoxRequestTests: XCTestCase {
+
+    /// A phone with no signed connection to any box.
+    @MainActor
+    private func unconnectedModel() -> AppModel {
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://node.test/api")!,
+                apiKey: "unit-test-key"),
+            transport: { request in
+                XCTFail("nothing may be sent without a signed client: \(request)")
+                throw URLError(.badURL)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let manager = EnrollmentManager(
+            store: InMemoryEnrollmentStore(), client: client, now: { 1_700_000_000 })
+        let sessions = GroupSessionManager(
+            identityProvider: { try manager.identity() },
+            stateFileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("tw-boxrequest-\(UUID().uuidString).json"))
+        let model = AppModel(
+            enrollmentManager: manager, groupSessions: sessions,
+            configuration: client.configuration)
+        XCTAssertNil(model.signedClient)
+        model.errorMessage = nil
+        return model
+    }
+
+    @MainActor
+    func testMissingConnectionIsAFailureAndTheWorkNeverRuns() async {
+        let model = unconnectedModel()
+        var ran = false
+        let sent = await model.request { _ in ran = true }
+        XCTAssertFalse(sent)
+        XCTAssertFalse(ran)
+        XCTAssertEqual(model.errorMessage, "Not connected to the family box.")
+    }
+
+    @MainActor
+    func testFailureGoesToTheScreensOwnSpotWhenItHasOne() async {
+        let model = unconnectedModel()
+        var shown: Error?
+        let sent = await model.request(failing: { shown = $0 }) { _ in }
+        XCTAssertFalse(sent)
+        XCTAssertEqual(shown as? BoxRequestError, .notConnected)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    /// The chat screen keeps the typed text only while an error is
+    /// showing, so a silent stop here used to lose the message.
+    @MainActor
+    func testSendingAMessageWithoutAConnectionSaysSo() async {
+        let model = unconnectedModel()
+        await model.sendDirectMessage(to: String(repeating: "ab", count: 32), text: "hello")
+        XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
+    }
+
+    @MainActor
+    func testActionsWithoutAConnectionSaySo() async {
+        let member = String(repeating: "ab", count: 32)
+        let model = unconnectedModel()
+
+        await model.createGroup(name: "Cousins", memberPubkeys: [member])
+        XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
+        model.errorMessage = nil
+        await model.addGroupMember(groupId: "g", memberPubkey: member)
+        XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
+        model.errorMessage = nil
+        await model.toggleReaction(targetId: "t", context: "c", emoji: "👍")
+        XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
+
+        await model.setFamilyRole(member: member, role: .user)
+        XCTAssertEqual(model.familyPermissionsError, FriendlyError.notConnected)
+        let removed = await model.removeFamilyMember(member: member)
+        XCTAssertFalse(removed)
+        await model.setRemoteAdd(enabled: true)
+        XCTAssertEqual(model.remoteInviteError, FriendlyError.notConnected)
+        await model.sendFeedComment(blobIdHex: member, text: "nice")
+        XCTAssertEqual(model.feedCommentErrors[member], FriendlyError.notConnected)
+    }
+
+    /// Background loads still stop quietly without a client; they are
+    /// the next slice. Nothing new may join this list, and no action
+    /// a person taps may be on it.
+    func testNoNewSilentStopWithoutAClient() throws {
+        let stillQuiet: Set<String> = [
+            "capturedFamilyLeaveEnds", "fetchPromptDrawing", "fetchTelephoneDrawing",
+            "fetchWallPhotoImage", "loadAnnouncements", "loadBackupKeyStatus",
+            "loadChores", "loadConversations", "loadCouchChat",
+            "loadDirectThread", "loadEvents", "loadFamilyPermissions",
+            "loadFeedComments", "loadGroupThread", "loadGroups",
+            "loadHouseRecentMessages", "loadHouseholdMembers", "loadLocations",
+            "loadMonitoringFlagCounts", "loadMyDevices", "loadReactions",
+            "loadRemoteInviteState", "loadRsvps", "loadSyncStatus",
+            "loadTV", "loadUsers", "loadWatch",
+            "mergeFeedCommentsFromRecent", "performRefreshAll", "pollCallSignalsOnce",
+            "postCallStatsIfNeeded", "posterData", "publishCurrentLocation",
+            "pushTokenInvalidated", "refreshFamilyConfig", "refreshGameRoomLobbyPresence",
+            "refreshGroupCallNotes", "refreshMissedNotes", "refreshPhotoPosts",
+            "refreshRemoteInviteStatus", "registerPendingPushToken", "reloadGames",
+            "saveWatchProgress", "setCouchSeat",
+        ]
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("TinyWeb/UI/AppModel.swift")
+        let lines = try String(contentsOf: url, encoding: .utf8).components(separatedBy: "\n")
+        let name = try NSRegularExpression(pattern: #"\bfunc (\w+)"#)
+        var function = ""
+        var quiet: Set<String> = []
+        for (index, line) in lines.enumerated() {
+            let whole = NSRange(line.startIndex..., in: line)
+            if let match = name.firstMatch(in: line, range: whole),
+               let range = Range(match.range(at: 1), in: line) {
+                function = String(line[range])
+            }
+            guard line.contains("guard"), line.contains("signedClient"), !line.contains("===") else { continue }
+            // The guard's else may sit a few lines further down.
+            let statement = lines[index..<min(index + 5, lines.count)].joined(separator: " ")
+            guard let stop = statement.range(of: "else {") else { continue }
+            let body = statement[stop.upperBound...].trimmingCharacters(in: .whitespaces)
+            if body.hasPrefix("return }") || body.hasPrefix("return nil }") || body.hasPrefix("return false }") {
+                quiet.insert(function)
+            }
+        }
+        XCTAssertEqual(quiet.subtracting(stillQuiet), [], "use request { client in … } instead")
+        XCTAssertEqual(stillQuiet.subtracting(quiet), [], "already converted: take it off the list")
+    }
+}

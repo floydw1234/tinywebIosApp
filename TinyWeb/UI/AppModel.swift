@@ -1562,12 +1562,11 @@ public final class AppModel: ObservableObject {
             voiceNotePlayer.stop()
             return
         }
-        guard let client = signedClient else { return }
         Task {
-            do {
+            await request { client in
                 let data = try await client.fetchBlob(blobId: note.voice_blob_id)
                 voiceNotePlayer.play(data: data, callId: note.call_id)
-            } catch { surface(error) }
+            }
         }
     }
 
@@ -1576,8 +1575,7 @@ public final class AppModel: ObservableObject {
     /// either way; a failure surfaces in plain words.
     public func sendVoiceNote(offer: VoiceNoteOffer, audio: Data, durationSeconds: UInt64) async {
         defer { voiceNoteOffer = nil }
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let identity = try activeIdentity()
             let blobIdHex = try await client.uploadBlob(audio)
             let bytes = try MissedNotes.buildEnvelope(
@@ -1590,7 +1588,7 @@ public final class AppModel: ObservableObject {
             )
             try await client.submitContent(bytes)
             Self.callsLog.info("Voice note left in a room (call \(String(offer.callIdHex.prefix(8)), privacy: .public))")
-        } catch { surface(error) }
+        }
     }
 
     public func dismissVoiceNoteOffer() { voiceNoteOffer = nil }
@@ -3131,9 +3129,6 @@ public final class AppModel: ObservableObject {
         "Your family's details are still loading. Try knocking again in a moment."
 
     public func knockOnHouse(hostHouseholdFounderHex: String) async {
-        guard let client = signedClient,
-              let identity = try? activeIdentity(),
-              let visitorMember = myPubkeyHex else { return }
         // The knock names your family by its founder's key, which the box
         // checks against the neighborhood's member families. Never this
         // phone's own key in its place: for a parent or kid that names no
@@ -3146,7 +3141,9 @@ public final class AppModel: ObservableObject {
         streetVisitBusy = true
         streetVisitError = nil
         defer { streetVisitBusy = false }
-        do {
+        await request(failing: { streetVisitError = FriendlyError.message(for: $0) }) { client in
+            let identity = try activeIdentity()
+            guard let visitorMember = myPubkeyHex else { throw TinyWebClientError.missingIdentity }
             let knockedAt = UInt64(Date().timeIntervalSince1970)
             let sig = try NeighborhoodVisitWire.signKnock(
                 identity: identity,
@@ -3162,18 +3159,15 @@ public final class AppModel: ObservableObject {
                 knockSignatureHex: sig)
             streetVisit = try await client.neighborhoodVisitKnock(body: body)
             streetVisitNotice = nil
-        } catch {
-            streetVisitError = FriendlyError.message(for: error)
         }
     }
 
     public func admitHostVisit(_ visit: NeighborhoodGuestVisit) async {
-        guard let client = signedClient,
-              let identity = try? activeIdentity() else { return }
         streetVisitBusy = true
         streetVisitNotice = nil
         defer { streetVisitBusy = false }
-        do {
+        await request(failing: { streetVisitNotice = FriendlyError.message(for: $0) }) { client in
+            let identity = try activeIdentity()
             let admittedAt = UInt64(Date().timeIntervalSince1970)
             let sig = try NeighborhoodVisitWire.signAdmit(
                 identity: identity, visit: visit, admittedAt: admittedAt, expiresAt: nil)
@@ -3183,22 +3177,17 @@ public final class AppModel: ObservableObject {
             _ = try await client.neighborhoodVisitAdmit(body: body)
             streetVisitNotice = "Guest admitted for the day."
             await loadNeighborhoodMembers()
-        } catch {
-            streetVisitNotice = FriendlyError.message(for: error)
         }
     }
 
     public func denyHostVisit(_ visit: NeighborhoodGuestVisit) async {
-        guard let client = signedClient else { return }
         streetVisitBusy = true
         streetVisitNotice = nil
         defer { streetVisitBusy = false }
-        do {
+        await request(failing: { streetVisitNotice = FriendlyError.message(for: $0) }) { client in
             _ = try await client.neighborhoodVisitDeny(visitId: visit.visit_id)
             streetVisitNotice = "Knock declined."
             await loadNeighborhoodMembers()
-        } catch {
-            streetVisitNotice = FriendlyError.message(for: error)
         }
     }
 
@@ -3342,16 +3331,13 @@ public final class AppModel: ObservableObject {
         member: String, role: FamilyRole,
         fledglingSponsorMemberPubkey: String? = nil
     ) async {
-        guard let client = signedClient else { return }
         familyPermissionsError = nil
-        do {
+        let saved = await request(failing: { familyPermissionsError = FriendlyError.message(for: $0) }) { client in
             try await client.setFamilyRole(
                 member: member, role: role,
                 fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey)
-        } catch {
-            familyPermissionsError = FriendlyError.message(for: error)
-            return
         }
+        guard saved else { return }
         await loadFamilyPermissions()
         await pushFamilyRosterToNeighborhoods()
     }
@@ -3359,17 +3345,14 @@ public final class AppModel: ObservableObject {
     /// Sets a member's visibility level (omits `monitored`, so
     /// the box keeps the switch), then re-reads the stored state.
     public func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async {
-        guard let client = signedClient else { return }
         familyPermissionsError = nil
         familyVisibilityNotice = nil
-        do {
+        let saved = await request(failing: surfaceVisibilityRefusal) { client in
             let written = try await client.setFamilyVisibility(
                 member: member, level: level, monitored: nil)
             applyVisibilityWrite(written)
-        } catch {
-            surfaceVisibilityRefusal(error)
-            return
         }
+        guard saved else { return }
         await loadFamilyPermissions()
     }
 
@@ -3377,7 +3360,6 @@ public final class AppModel: ObservableObject {
     /// current stored level with the new switch value, then the
     /// confirmed stored state is re-read.
     public func setFamilyMonitored(member: String, monitored: Bool) async {
-        guard let client = signedClient else { return }
         guard let current = FamilyPermissions.storedVisibilityLevel(
             for: member, in: familyVisibility) else {
             familyPermissionsError = "That person's settings have not loaded yet."
@@ -3385,21 +3367,18 @@ public final class AppModel: ObservableObject {
         }
         familyPermissionsError = nil
         familyVisibilityNotice = nil
-        do {
+        let saved = await request(failing: surfaceVisibilityRefusal) { client in
             let written = try await client.setFamilyVisibility(
                 member: member, level: current, monitored: monitored)
             applyVisibilityWrite(written)
-        } catch {
-            surfaceVisibilityRefusal(error)
-            return
         }
+        guard saved else { return }
         await loadFamilyPermissions()
     }
 
     /// Turns household monitoring on or off (founder only on the
     /// box), then re-fetches.
     public func setFamilyMonitoring(enabled: Bool) async {
-        guard let client = signedClient else { return }
         // Serialize toggle writes: a flip while one is in flight
         // is dropped rather than racing a second concurrent PUT.
         guard !isChangingFamilyMonitoring else { return }
@@ -3407,12 +3386,10 @@ public final class AppModel: ObservableObject {
         isChangingFamilyMonitoring = true
         defer { isChangingFamilyMonitoring = false }
         familyPermissionsError = nil
-        do {
+        let saved = await request(failing: { familyPermissionsError = FriendlyError.message(for: $0) }) { client in
             try await client.setFamilyMonitoring(enabled: enabled)
-        } catch {
-            familyPermissionsError = FriendlyError.message(for: error)
-            return
         }
+        guard saved else { return }
         await loadFamilyPermissions()
     }
 
@@ -3464,26 +3441,29 @@ public final class AppModel: ObservableObject {
     }
 
     public func setRemoteAdd(enabled: Bool) async {
-        guard let client = signedClient else { return }
         isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
         remoteInviteError = nil
-        do {
+        await request(failing: { remoteInviteError = Self.remoteBoxMessage(for: $0) }) { client in
             try await client.setRemoteAdd(enabled: enabled)
             remoteAddEnabled = enabled
-        } catch { remoteInviteError = Self.remoteBoxMessage(for: error) }
+        }
     }
 
     public func createRemoteInvite(
         role: FamilyRole, kind: RemoteInviteKind, sponsorHex: String?
     ) async {
-        guard let client = signedClient, let me = myPubkeyHex else { return }
         if role == .fledgling, (sponsorHex ?? "").isEmpty {
             remoteInviteError = "Pick a sponsor for the fledgling first."
             return
         }
         isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
         remoteInviteError = nil
-        do {
+        var alreadyOpen = false
+        await request(failing: { error in
+            remoteInviteError = Self.remoteBoxMessage(for: error)
+            alreadyOpen = (error as? TinyWebClientError)?.status == 409
+        }) { client in
+            guard let me = myPubkeyHex else { throw TinyWebClientError.missingIdentity }
             let identity = try activeIdentity()
             let inviteId = try RemoteInviteCrypto.makeInviteId()
             let inviteIdHex = inviteId.twHex
@@ -3534,25 +3514,23 @@ public final class AppModel: ObservableObject {
                 household_id: householdId, expires_at: expiresAt,
                 failed_attempts: 0, failed_attempts_max: 5,
                 sealed_payload: sealed)
-        } catch let error as TinyWebClientError where error.status == 409 {
-            remoteInviteError = Self.remoteBoxMessage(for: error)
-            await refreshRemoteInviteStatus()
-        } catch {
-            remoteInviteError = Self.remoteBoxMessage(for: error)
         }
+        if alreadyOpen { await refreshRemoteInviteStatus() }
     }
 
     public func cancelRemoteInvite() async {
-        guard let client = signedClient,
-              let inviteId = remoteInviteStatus?.invite_id else { return }
+        guard let inviteId = remoteInviteStatus?.invite_id else {
+            remoteInviteError = "There is no open invite to cancel."
+            return
+        }
         isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
         remoteInviteError = nil
-        do {
+        await request(failing: { remoteInviteError = Self.remoteBoxMessage(for: $0) }) { client in
             try await client.cancelRemoteInvite(inviteId: inviteId)
             remoteInviteStatus = nil
             remoteInviteLink = nil
             remoteInviteWords = nil
-        } catch { remoteInviteError = Self.remoteBoxMessage(for: error) }
+        }
     }
 
     public func hideRemoteInviteWords() { remoteInviteWords = nil }
@@ -4472,14 +4450,11 @@ public final class AppModel: ObservableObject {
     /// Returns true when the box accepted the removal.
     @discardableResult
     public func removeFamilyMember(member: String) async -> Bool {
-        guard let client = signedClient else { return false }
         familyPermissionsError = nil
-        do {
+        let saved = await request(failing: { familyPermissionsError = FriendlyError.message(for: $0) }) { client in
             try await client.removeFamilyMember(member: member)
-        } catch {
-            familyPermissionsError = FriendlyError.message(for: error)
-            return false
         }
+        guard saved else { return false }
         await loadFamilyPermissions()
         await pushFamilyRosterToNeighborhoods()
         return true
@@ -4685,8 +4660,8 @@ public final class AppModel: ObservableObject {
 
     public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let client = signedClient else { return }
-        do {
+        guard !trimmed.isEmpty else { return }
+        await request { client in
             let identity = try activeIdentity()
             let message = try Messaging.makeDirectMessage(
                 recipientPubkey: TinyWebHex.decode(partnerHex),
@@ -4694,7 +4669,7 @@ public final class AppModel: ObservableObject {
             )
             try await client.submitMessage(message.encoded())
             await loadDirectThread(partnerHex: partnerHex)
-        } catch { surface(error) }
+        }
     }
 
     // MARK: Reactions
@@ -4724,8 +4699,7 @@ public final class AppModel: ObservableObject {
     /// Tapping your own existing reaction removes it; any other
     /// pick sets (or replaces) yours on that message.
     public func toggleReaction(targetId: String, context: String, emoji: String) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let identity = try activeIdentity()
             let removing = myReactionEmoji(for: targetId) == emoji
             let now = UInt64(Date().timeIntervalSince1970)
@@ -4738,7 +4712,7 @@ public final class AppModel: ObservableObject {
             )
             try await client.submitReaction(bytes)
             await loadReactions(context: context)
-        } catch { surface(error) }
+        }
     }
 
     // MARK: Location sharing
@@ -4785,14 +4759,13 @@ public final class AppModel: ObservableObject {
     /// never a blocker for turning sharing off on this phone.
     public func publishLocationTombstone() async {
         guard storeFatalMessage == nil else { return }
-        guard let client = signedClient else { return }
-        do {
+        await request(failing: {
+            warningMessage = "Could not tell the family box to forget your location. \(FriendlyError.message(for: $0)) It will stop being shared when it goes stale."
+        }) { client in
             let identity = try activeIdentity()
             let bytes = try Locations.buildTombstoneEnvelope(identity: identity)
             try await client.submitLocation(bytes)
             locations.removeAll { $0.member_pubkey == identity.memberPubkeyHex }
-        } catch {
-            warningMessage = "Could not tell the family box to forget your location. \(FriendlyError.message(for: error)) It will stop being shared when it goes stale."
         }
     }
 
@@ -5056,8 +5029,7 @@ public final class AppModel: ObservableObject {
         remoteMember: Data, remoteDevice: Data, sessionId: Data,
         playbackRate: Double? = nil
     ) async -> Bool {
-        guard let client = signedClient else { return false }
-        do {
+        await request(failing: surfaceTVError) { client in
             let identity = try activeIdentity()
             let now = UInt64(Date().timeIntervalSince1970)
             let rateParam: Double = {
@@ -5087,10 +5059,6 @@ public final class AppModel: ObservableObject {
             )
             if TV.isOff(tvState) { couchChatLines = []; couchChatCursor = 0 }
             reevaluateTVStandbyAutoOff()
-            return true
-        } catch {
-            surfaceTVError(error)
-            return false
         }
     }
 
@@ -5240,9 +5208,12 @@ public final class AppModel: ObservableObject {
     public func postCouchChat(kind: String, text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard kind == "remote_request" || !trimmed.isEmpty else { return }
-        guard let client = signedClient, let state = tvState, !state.session_id.isEmpty,
-              let session = try? TinyWebHex.decode(state.session_id) else { return }
-        do {
+        guard let state = tvState, !state.session_id.isEmpty else {
+            tvNotice = "Nothing is on the TV right now."
+            return
+        }
+        await request(failing: surfaceTVError) { client in
+            let session = try TinyWebHex.decode(state.session_id)
             let identity = try activeIdentity()
             let messageId = (try? SodiumKit.randomBytes(count: 16)) ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
             let bytes = try TV.buildChatEnvelope(
@@ -5252,8 +5223,6 @@ public final class AppModel: ObservableObject {
             )
             try await client.submitChatLine(bytes)
             await loadCouchChat()
-        } catch {
-            surfaceTVError(error)
         }
     }
 
@@ -6323,8 +6292,10 @@ public final class AppModel: ObservableObject {
             errorMessage = "Leave the game-room lobby before making a call."
             return
         }
-        guard let client = signedClient else { return }
-        _ = client
+        guard signedClient != nil else {
+            surface(BoxRequestError.notConnected)
+            return
+        }
         if media == .video {
             guard await requestMediaPermission(.video) else {
                 errorMessage = "Camera permission is needed for a video call."
@@ -7131,16 +7102,14 @@ public final class AppModel: ObservableObject {
     public func sendFeedComment(blobIdHex: String, text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty, !id.isEmpty, let client = signedClient else { return }
+        guard !trimmed.isEmpty, !id.isEmpty else { return }
         feedCommentErrors[id] = nil
-        do {
+        await request(failing: { feedCommentErrors[id] = FriendlyError.message(for: $0) }) { client in
             let identity = try activeIdentity()
             let bytes = try PhotoComments.buildEnvelope(
                 photoBlobIdHex: id, text: trimmed, identity: identity)
             try await client.submitPhotoComment(bytes)
             await loadFeedComments(blobIdHex: id)
-        } catch {
-            feedCommentErrors[id] = FriendlyError.message(for: error)
         }
     }
 
@@ -7659,14 +7628,13 @@ public final class AppModel: ObservableObject {
     /// Upload the drawing to the blob store, then post the
     /// entry naming it — pages are PNGs on the box.
     public func postTelephoneDrawing(game: FoldedGame, png: Data) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let blobId = try await client.uploadBlob(png)
-            guard let blobData = try? TinyWebHex.decode(blobId) else { return }
+            let blobData = try TinyWebHex.decode(blobId)
             await postGameRecord(
                 game: game, kind: "move",
                 payload: Telephone.encodeDrawing(blobId: blobData))
-        } catch { surface(error) }
+        }
     }
 
     public func fetchTelephoneDrawing(blobIdHex: String) async -> Data? {
@@ -7707,14 +7675,13 @@ public final class AppModel: ObservableObject {
     /// drawing record naming it.
     public func postPromptDrawing(game: FoldedGame, png: Data) async {
         guard let pg = game.promptGame, !pg.isOver else { return }
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let blobId = try await client.uploadBlob(png)
-            guard let blobData = try? TinyWebHex.decode(blobId) else { return }
+            let blobData = try TinyWebHex.decode(blobId)
             await postGameRecord(
                 game: game, kind: "move",
                 payload: PromptGame.encodeDrawing(turn: pg.turn, blobId: blobData))
-        } catch { surface(error) }
+        }
     }
 
     public func postPromptGuess(game: FoldedGame, text: String) async {
@@ -7849,21 +7816,20 @@ public final class AppModel: ObservableObject {
     }
 
     private func postGameRecord(game: FoldedGame, kind: String, payload: Data) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let identity = try activeIdentity()
             let record = GameRecord(
                 gameId: try TinyWebHex.decode(game.gameIdHex),
                 seq: game.lastSeq + 1, kind: kind, payload: payload)
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             await refreshGames()
-        } catch { surface(error) }
+        }
     }
 
     public func sendGameChat(text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !openGameIdHex.isEmpty, let client = signedClient else { return }
-        do {
+        guard !trimmed.isEmpty, !openGameIdHex.isEmpty else { return }
+        await request { client in
             let identity = try activeIdentity()
             let chat = GameChat(
                 gameId: try TinyWebHex.decode(openGameIdHex),
@@ -7871,7 +7837,7 @@ public final class AppModel: ObservableObject {
                 text: trimmed)
             try await client.submitContent(Games.buildChatEnvelope(chat: chat, identity: identity))
             await refreshGames()
-        } catch { surface(error) }
+        }
     }
 
     // MARK: Group calls (mesh v1)
@@ -8130,8 +8096,7 @@ public final class AppModel: ObservableObject {
         group: NodeGroup, note: GroupCallNote,
         participantCount: UInt64 = 0, durationSeconds: UInt64 = 0
     ) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let identity = try activeIdentity()
             let bytes = try GroupCallNoteRecords.buildEnvelope(
                 groupId: try TinyWebHex.decode(group.group_id),
@@ -8142,7 +8107,7 @@ public final class AppModel: ObservableObject {
                 media: note.media,
                 identity: identity)
             try await client.submitContent(bytes)
-        } catch { surface(error) }
+        }
     }
 
     /// Closes every pair engine and clears my group-call state.
@@ -8373,25 +8338,23 @@ public final class AppModel: ObservableObject {
 
     public func createGroup(name: String, memberPubkeys: [String]) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !memberPubkeys.isEmpty, let client = signedClient else { return }
-        do {
+        guard !trimmed.isEmpty, !memberPubkeys.isEmpty else { return }
+        await request { client in
             _ = try await client.createGroup(name: trimmed, members: memberPubkeys)
             await loadGroups()
-        } catch { surface(error) }
+        }
     }
 
     public func addGroupMember(groupId: String, memberPubkey: String) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let updated = try await client.addGroupMember(groupId: groupId, memberPubkey: memberPubkey)
             await loadGroups()
             await loadGroupThread(group: groups.first(where: { $0.group_id == groupId }) ?? updated)
-        } catch { surface(error) }
+        }
     }
 
     public func removeGroupMember(groupId: String, memberPubkey: String) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let updated = try await client.removeGroupMember(groupId: groupId, memberPubkey: memberPubkey)
             await loadGroups()
             if memberPubkey == myPubkeyHex {
@@ -8406,7 +8369,7 @@ public final class AppModel: ObservableObject {
             } else {
                 await loadGroupThread(group: groups.first(where: { $0.group_id == groupId }) ?? updated)
             }
-        } catch { surface(error) }
+        }
     }
 
     public func selectGroup(_ group: NodeGroup) async {
@@ -8460,8 +8423,8 @@ public final class AppModel: ObservableObject {
     /// user presses Send again — never silently resent.
     public func sendGroupMessage(group: NodeGroup, text: String, replyTo: String? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let client = signedClient else { return }
-        do {
+        guard !trimmed.isEmpty else { return }
+        await request { client in
             let sent = try await groupSessions.sendGroupText(using: client, group: group, text: trimmed, replyTo: replyTo)
             let warnings = sent.shareWarnings + sent.metadataWarnings
             if !warnings.isEmpty {
@@ -8471,23 +8434,18 @@ public final class AppModel: ObservableObject {
                 warningMessage = "Your message was sent, but it may not reach everyone yet."
             }
             await loadGroupThread(group: group)
-        } catch let error as GroupSessionError {
-            if case .sessionRetired = error {
-                errorMessage = "group keys rotated — press Send again"
-            } else { surface(error) }
-        } catch { surface(error) }
+        }
     }
 
     // MARK: Events
 
     public func createEvent(fields: Messaging.EventFields) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let identity = try activeIdentity()
             let bytes = try Messaging.buildEventEnvelope(fields: fields, identity: identity)
             try await client.submitEvent(bytes)
             await loadEvents()
-        } catch { surface(error) }
+        }
     }
 
     /// Saves a new version of an existing event: same id,
@@ -8496,8 +8454,7 @@ public final class AppModel: ObservableObject {
     /// is not the creator / a recorded parent of the creator)
     /// surfaces in plain words, never silently.
     public func updateEvent(event: NodeEvent, fields: Messaging.EventFields) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let identity = try activeIdentity()
             let bytes = try Messaging.buildEventEnvelope(
                 fields: fields, existing: try event.existingRecord,
@@ -8505,7 +8462,7 @@ public final class AppModel: ObservableObject {
             )
             try await client.updateEvent(eventIdHex: event.event_id, envelopeBytes: bytes)
             await loadEvents()
-        } catch { surface(error) }
+        }
     }
 
     /// Deletes an event by sending its signed tombstone
@@ -8514,8 +8471,7 @@ public final class AppModel: ObservableObject {
     /// records keyed by event id, so there is no RSVP cleanup
     /// here. A box refusal surfaces in plain words.
     public func deleteEvent(event: NodeEvent) async {
-        guard let client = signedClient else { return }
-        do {
+        await request { client in
             let identity = try activeIdentity()
             let bytes = try Messaging.buildEventEnvelope(
                 fields: event.eventFields, existing: try event.existingRecord,
@@ -8523,7 +8479,7 @@ public final class AppModel: ObservableObject {
             )
             try await client.deleteEvent(eventIdHex: event.event_id, envelopeBytes: bytes)
             await loadEvents()
-        } catch { surface(error) }
+        }
     }
 
     /// Posts this phone's answer for one event ("yes" or "no")
@@ -8536,21 +8492,18 @@ public final class AppModel: ObservableObject {
             rsvpErrorsByEvent[key] = "That answer could not be sent. Please try again."
             return
         }
-        guard let client = signedClient else { return }
         guard !rsvpPostingEventIds.contains(key) else { return }
         // Tapping your current answer again posts nothing new.
         guard myRsvpStatus(forEventId: key) != status else { return }
         rsvpPostingEventIds.insert(key)
         defer { rsvpPostingEventIds.remove(key) }
-        do {
+        let saved = await request(failing: { rsvpErrorsByEvent[key] = FriendlyError.message(for: $0) }) { client in
             let identity = try activeIdentity()
             let bytes = try EventRsvps.buildEnvelope(
                 eventIdHex: key, status: status, identity: identity)
             try await client.submitEventRsvp(bytes)
-        } catch {
-            rsvpErrorsByEvent[key] = FriendlyError.message(for: error)
-            return
         }
+        guard saved else { return }
         await loadRsvps(forEventId: key)
     }
 
