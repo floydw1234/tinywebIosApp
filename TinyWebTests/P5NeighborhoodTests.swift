@@ -95,10 +95,13 @@ final class P5NeighborhoodTests: XCTestCase {
     }
 
     func testAnnouncementAuthorizationReadsActiveRoster() {
-        // Clan admins (founder/super_user in the clan roster) may
-        // announce; clan members may not. Same admin set at home.
+        // In a neighborhood only a member family's founder may announce:
+        // the box gives family founders the founder role there and every
+        // other family member the plain member role. At home, parents
+        // (founder or super user) may.
         XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .founder))
-        XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .superUser))
+        XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .superUser))
+        XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: false, role: .superUser))
         XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .user))
         XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .fledgling))
         XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: nil))
@@ -189,8 +192,8 @@ final class P5NeighborhoodTests: XCTestCase {
         let seen = Seen()
         let member = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
-        // Clan roster: I am a plain member here (even if a home
-        // roster elsewhere calls me founder — only this counts).
+        // My family's roster: I am a plain member of my family, so in
+        // the neighborhood I am no admin either.
         let client = stubClient { request in
             seen.paths.append(request.url?.path ?? "")
             let path = request.url?.path ?? ""
@@ -244,7 +247,7 @@ final class P5NeighborhoodTests: XCTestCase {
 
         // A clan member cannot announce (clan-admins-only).
         await hood.postAnnouncement(text: "Hello neighborhood")
-        XCTAssertEqual(hood.intercomNotice, "Only clan admins can announce here.")
+        XCTAssertEqual(hood.intercomNotice, "Only a family's founder can post announcements in the neighborhood.")
     }
 
     @MainActor

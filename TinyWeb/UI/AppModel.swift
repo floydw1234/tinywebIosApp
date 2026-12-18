@@ -1402,13 +1402,14 @@ public final class AppModel: ObservableObject {
         families.filter { !$0.isClan }
     }
 
-    /// This phone's role in the ACTIVE family's roster. For a
-    /// clan record that is the clan roster — authorization in
-    /// the neighborhood never reads a home roster.
+    /// In a neighborhood: this phone is its family's founder or a super
+    /// user, read from the family's own roles (see `myFamilyRolesList`).
+    /// Matches the box's host approvers for knocks at the family's door
+    /// (`is_host_approver`: host founder plus its super users).
     public var isClanAdmin: Bool { isClanFamily && isFamilyAdmin }
 
-    /// Who may post an announcement in the active space:
-    /// household parents at home, clan admins in the clan.
+    /// Who may post an announcement in the active space: household
+    /// parents at home, a member family's founder in a neighborhood.
     public var canPostAnnouncement: Bool {
         NeighborhoodPolicy.canPostAnnouncement(
             isClan: isClanFamily, role: myFamilyRole)
@@ -3053,16 +3054,26 @@ public final class AppModel: ObservableObject {
 
     // MARK: People & permissions
 
+    /// The roles list this phone's own role is read from: the family's.
+    /// A neighborhood dataset has no users of its own, so its
+    /// `/family/roles` is always empty; on a neighborhood model a
+    /// person's standing is their role in their own family (the box
+    /// judges neighborhood actions by family founder and family roster
+    /// too). Empty until the family's list has loaded.
+    private var myFamilyRolesList: [FamilyMemberRole] {
+        neighborhood == nil ? familyRoles : (home?.familyRoles ?? [])
+    }
+
     /// This phone's own household role, once roles are loaded.
     public var myFamilyRole: FamilyRole? {
         guard let me = myPubkeyHex else { return nil }
-        return FamilyPermissions.role(of: me, in: familyRoles)
+        return FamilyPermissions.role(of: me, in: myFamilyRolesList)
     }
 
     /// This phone's own entry in the roles list.
     public var myFamilyMemberRole: FamilyMemberRole? {
         guard let me = myPubkeyHex else { return nil }
-        return FamilyPermissions.entry(for: me, in: familyRoles)
+        return FamilyPermissions.entry(for: me, in: myFamilyRolesList)
     }
 
     public var isFamilyAdmin: Bool { myFamilyRole?.isAdmin == true }
@@ -5931,7 +5942,7 @@ public final class AppModel: ObservableObject {
         }
         guard canPostAnnouncement else {
             intercomNotice = isClanFamily
-                ? "Only clan admins can announce here."
+                ? "Only a family's founder can post announcements in the neighborhood."
                 : "Only parents can use the intercom."
             return
         }
