@@ -14,6 +14,8 @@ final class HoodRemovalPurgeTests: XCTestCase {
         /// The family's `/family/roles` reply, given this phone's key;
         /// nil = this phone is the founder.
         var rolesJSON: ((String) -> String)?
+        /// The last knock body the phone sent, if any.
+        var knockBody: [String: Any]?
     }
 
     private func rowJSON(_ founder: String, name: String, nf: String, status: String) -> String {
@@ -37,6 +39,14 @@ final class HoodRemovalPurgeTests: XCTestCase {
                     reply = (200, Data(capture.membersJSON.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
                     reply = (200, Data(capture.clanJSON.utf8))
+                } else if path.hasSuffix("/neighborhood/visit/knock") {
+                    capture.knockBody = request.httpBody
+                        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    reply = (200, Data(#"{"visit_id":"v1","visitor_member_pubkey":"aa","visitor_household_founder_pubkey":"bb","host_household_founder_pubkey":"cc","status":"pending","knocked_at":1,"knock_signature":"ss"}"#.utf8))
+                } else if path.hasSuffix("/d/hood/family/roles") {
+                    // As the box answers: a neighborhood dataset has no users
+                    // of its own, so its roles list is empty.
+                    reply = (200, Data(#"{"members":[],"residents":[]}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     reply = (200, Data((capture.rolesJSON?(myHex) ?? "{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\",\"membership_kind\":\"resident\"}]}").utf8))
                 } else if path.hasSuffix("/family/visibility") {
@@ -331,6 +341,79 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertTrue(model.hasNeighborhoodMembership,
                       "an unknown founder is not proof the neighborhood is gone")
         XCTAssertNil(model.foundingNotice)
+    }
+
+    // MARK: - Knocks name the family by its founder
+
+    /// A parent (not the founder) knocks on another family's door: the
+    /// knock names the parent's own family by its founder's key, and the
+    /// street marks the parent's family house as theirs.
+    @MainActor
+    func testNonFounderKnockNamesTheFamilyFounder() async throws {
+        let capture = Capture()
+        let founderHex = String(repeating: "d", count: 64)
+        let hostHex = String(repeating: "e", count: 64)
+        capture.rolesJSON = rolesWithFounder(founderHex)
+        let (model, myHex, _, _) = try await makeModel(capture: capture)
+        capture.membersJSON = "{\"members\":[\(rowJSON(founderHex, name: "Mine", nf: founderHex, status: "active")),\(rowJSON(hostHex, name: "Hosts", nf: founderHex, status: "active"))]}"
+        capture.clanJSON = clanJSON(founder: founderHex)
+        let hood = try XCTUnwrap(hoodModel(model))
+        await hood.loadFamilyPermissions()
+        XCTAssertTrue(hood.familyRoles.isEmpty, "the neighborhood dataset has no roles of its own")
+        await hood.loadNeighborhoodMembers()
+
+        XCTAssertEqual(hood.streetHouse(forFounderPubkey: founderHex)?.isYours, true,
+                       "a parent's family house is theirs")
+        XCTAssertEqual(hood.streetHouse(forFounderPubkey: hostHex)?.isVisitable, true)
+        XCTAssertEqual(hood.streetHouse(forFounderPubkey: founderHex)?.isVisitable, false,
+                       "nobody knocks on their own family's door")
+
+        await hood.beginStreetHouseVisit(hostHouseholdFounderHex: hostHex)
+
+        let body = try XCTUnwrap(capture.knockBody, "the knock was sent")
+        XCTAssertEqual(body["visitor_household_founder_pubkey"] as? String, founderHex,
+                       "the knock names the family by its founder, never this phone")
+        XCTAssertEqual(body["visitor_member_pubkey"] as? String, myHex)
+        XCTAssertEqual(body["host_household_founder_pubkey"] as? String, hostHex)
+        XCTAssertNil(hood.streetVisitError)
+    }
+
+    /// The founder's own knock still names the founder.
+    @MainActor
+    func testFounderKnockNamesTheFounder() async throws {
+        let capture = Capture()
+        let hostHex = String(repeating: "e", count: 64)
+        let (model, myHex, _, _) = try await makeModel(capture: capture)
+        capture.membersJSON = "{\"members\":[\(rowJSON(myHex, name: "Mine", nf: myHex, status: "active")),\(rowJSON(hostHex, name: "Hosts", nf: myHex, status: "active"))]}"
+        capture.clanJSON = clanJSON(founder: myHex)
+        let hood = try XCTUnwrap(hoodModel(model))
+        await hood.loadNeighborhoodMembers()
+        XCTAssertEqual(hood.streetHouse(forFounderPubkey: myHex)?.isYours, true)
+
+        await hood.beginStreetHouseVisit(hostHouseholdFounderHex: hostHex)
+
+        let body = try XCTUnwrap(capture.knockBody)
+        XCTAssertEqual(body["visitor_household_founder_pubkey"] as? String, myHex)
+        XCTAssertEqual(body["visitor_member_pubkey"] as? String, myHex)
+    }
+
+    /// With the family founder unknown, no knock goes out and the
+    /// person is told why: never this phone's key in the founder's place.
+    @MainActor
+    func testKnockWithFamilyFounderUnknownSendsNothing() async throws {
+        let capture = Capture()
+        let hostHex = String(repeating: "e", count: 64)
+        capture.rolesJSON = { me in
+            "{\"members\":[{\"member_pubkey\":\"\(me)\",\"username\":\"Me\",\"role\":\"user\",\"membership_kind\":\"resident\"}]}"
+        }
+        let (model, _, _, _) = try await makeModel(capture: capture)
+        XCTAssertNil(model.familyFounderPubkeyHex)
+        let hood = try XCTUnwrap(hoodModel(model))
+
+        await hood.knockOnHouse(hostHouseholdFounderHex: hostHex)
+
+        XCTAssertNil(capture.knockBody, "no knock may be sent without the family's founder")
+        XCTAssertEqual(hood.streetVisitError, AppModel.familyNotLoadedForKnock)
     }
 
     func testStaleCheckIgnoresUnknownIdentityAndRemovedRows() {

@@ -38,7 +38,7 @@ final class StreetViewModelTests: XCTestCase {
                 try row(founder: mine, name: "Mine"),
                 try row(founder: nf, name: "Founders"),
             ],
-            clanConfig: config(), myPubkeyHex: mine)
+            clanConfig: config(), myFamilyFounderHex: mine)
         XCTAssertEqual(houses.map(\.householdName), ["Founders", "Mine", "Zephyrs"])
         XCTAssertTrue(houses[0].isFounding)
         XCTAssertFalse(houses[0].isYours)
@@ -53,18 +53,18 @@ final class StreetViewModelTests: XCTestCase {
                 try row(founder: other, name: "Zephyrs"),
                 try row(founder: nf, name: "Founders"),
             ],
-            clanConfig: nil, myPubkeyHex: nil)
+            clanConfig: nil, myFamilyFounderHex: nil)
         XCTAssertEqual(houses.first?.householdName, "Founders")
         XCTAssertTrue(houses.first?.isFounding == true)
     }
 
     func testEmptyNeighborhoodHasNoHouses() throws {
         XCTAssertTrue(StreetViewModel.houses(
-            members: [], clanConfig: config(), myPubkeyHex: mine).isEmpty)
+            members: [], clanConfig: config(), myFamilyFounderHex: mine).isEmpty)
         // A street with only a pending invitation is still empty.
         XCTAssertTrue(StreetViewModel.houses(
             members: [try row(founder: other, name: "Pending", status: "pending")],
-            clanConfig: config(), myPubkeyHex: mine).isEmpty)
+            clanConfig: config(), myFamilyFounderHex: mine).isEmpty)
     }
 
     func testRemovedWithdrawnAndPendingFamiliesDoNotShow() throws {
@@ -75,14 +75,14 @@ final class StreetViewModelTests: XCTestCase {
                 try row(founder: String(repeating: "d", count: 64), name: "Left", status: "withdrawn"),
                 try row(founder: String(repeating: "e", count: 64), name: "Waiting", status: "pending"),
             ],
-            clanConfig: config(), myPubkeyHex: mine)
+            clanConfig: config(), myFamilyFounderHex: mine)
         XCTAssertEqual(houses.map(\.householdName), ["Founders"])
     }
 
     func testRemovedOwnFamilyIsNotMarkedYours() throws {
         let houses = StreetViewModel.houses(
             members: [try row(founder: mine, name: "Mine", status: "removed")],
-            clanConfig: config(), myPubkeyHex: mine)
+            clanConfig: config(), myFamilyFounderHex: mine)
         XCTAssertTrue(houses.isEmpty)
     }
 
@@ -92,10 +92,10 @@ final class StreetViewModelTests: XCTestCase {
             try row(founder: other, name: "Zephyrs"),
         ]
         XCTAssertFalse(StreetViewModel.houses(
-            members: rows, clanConfig: config(), myPubkeyHex: nil).contains(where: \.isYours))
+            members: rows, clanConfig: config(), myFamilyFounderHex: nil).contains(where: \.isYours))
         XCTAssertFalse(StreetViewModel.houses(
             members: rows, clanConfig: config(),
-            myPubkeyHex: String(repeating: "f", count: 64)).contains(where: \.isYours))
+            myFamilyFounderHex: String(repeating: "f", count: 64)).contains(where: \.isYours))
     }
 
     func testDuplicateFounderKeepsFirstRowAndNameOrderIsStable() throws {
@@ -105,14 +105,14 @@ final class StreetViewModelTests: XCTestCase {
                 try row(founder: other, name: "Duplicate"),
                 try row(founder: String(repeating: "d", count: 64), name: "Alpha"),
             ],
-            clanConfig: nil, myPubkeyHex: nil)
+            clanConfig: nil, myFamilyFounderHex: nil)
         XCTAssertEqual(houses.map(\.householdName), ["Alpha", "beta"])
     }
 
     func testHouseLookupByFounderPubkey() throws {
         let houses = StreetViewModel.houses(
             members: [try row(founder: other, name: "Zephyrs")],
-            clanConfig: config(), myPubkeyHex: nil)
+            clanConfig: config(), myFamilyFounderHex: nil)
         XCTAssertEqual(
             StreetViewModel.house(forFounderPubkey: other, in: houses)?.householdName, "Zephyrs")
         XCTAssertNil(StreetViewModel.house(forFounderPubkey: mine, in: houses))
@@ -130,7 +130,7 @@ final class StreetViewModelTests: XCTestCase {
                 try row(founder: mine, name: "Mine"),
                 try row(founder: other, name: "Zephyrs"),
             ],
-            clanConfig: config(), myPubkeyHex: mine)
+            clanConfig: config(), myFamilyFounderHex: mine)
         let yours = try XCTUnwrap(houses.first(where: \.isYours))
         XCTAssertFalse(yours.isVisitable, "own house is not presented as a visitable porch entry")
         for house in houses where !house.isYours {
@@ -143,7 +143,7 @@ final class StreetViewModelTests: XCTestCase {
         // house — no porch, photo, or chat space hangs off a house.
         let house = try XCTUnwrap(StreetViewModel.houses(
             members: [try row(founder: other, name: "Zephyrs")],
-            clanConfig: config(), myPubkeyHex: mine).first)
+            clanConfig: config(), myFamilyFounderHex: mine).first)
         XCTAssertEqual(house.householdName, "Zephyrs")
         XCTAssertTrue(house.isVisitable)
         XCTAssertFalse(house.isYours)
@@ -182,7 +182,7 @@ final class StreetNavigationTests: XCTestCase {
                 try row(mineHex, "Mine"),
                 try row(otherHex, "Zephyrs"),
             ],
-            clanConfig: config, myPubkeyHex: mineHex)
+            clanConfig: config, myFamilyFounderHex: mineHex)
         // The visitable entries are exactly the other families'
         // houses, in Street order, each reachable by founder pubkey.
         XCTAssertEqual(houses.map(\.householdName),

@@ -3079,28 +3079,17 @@ public final class AppModel: ObservableObject {
         return family?.familyRoles.first(where: { $0.role == .founder })?.member
     }
 
-    /// Household founder pubkey for visit knock signing (visitor side).
-    private var visitorHouseholdFounderPubkeyHex: String {
-        if let founder = familyRoles.first(where: { $0.role == .founder })?.member {
-            return founder
-        }
-        return myPubkeyHex ?? ""
-    }
-
-    /// Host family founder when listing knocks at your door.
-    private var hostHouseholdFounderPubkeyHex: String {
-        if isFamilyFounder, let me = myPubkeyHex { return me }
-        return visitorHouseholdFounderPubkeyHex
-    }
-
     private func refreshHostPendingVisits() async {
-        guard isClanFamily, isClanAdmin, let client = signedClient else {
+        // Knocks at your door are addressed to your family, by its
+        // founder's key; with the founder unknown there is no door to ask.
+        guard isClanFamily, isClanAdmin, let client = signedClient,
+              let hostFounder = familyFounderPubkeyHex else {
             hostPendingVisits = []
             return
         }
         do {
             let reply = try await client.neighborhoodVisitsByHost(
-                hostHouseholdFounderHex: hostHouseholdFounderPubkeyHex)
+                hostHouseholdFounderHex: hostFounder)
             hostPendingVisits = reply.visits.filter { $0.status == "pending" }
         } catch {
             hostPendingVisits = []
@@ -3115,11 +3104,23 @@ public final class AppModel: ObservableObject {
         await knockOnHouse(hostHouseholdFounderHex: hostHouseholdFounderHex)
     }
 
+    /// Shown when a knock is tried before the family's member list has
+    /// loaded, so the family's founder is not yet known.
+    static let familyNotLoadedForKnock =
+        "Your family's details are still loading. Try knocking again in a moment."
+
     public func knockOnHouse(hostHouseholdFounderHex: String) async {
         guard let client = signedClient,
               let identity = try? activeIdentity(),
               let visitorMember = myPubkeyHex else { return }
-        let visitorFounder = visitorHouseholdFounderPubkeyHex
+        // The knock names your family by its founder's key, which the box
+        // checks against the neighborhood's member families. Never this
+        // phone's own key in its place: for a parent or kid that names no
+        // family, and the box refuses the knock.
+        guard let visitorFounder = familyFounderPubkeyHex else {
+            streetVisitError = Self.familyNotLoadedForKnock
+            return
+        }
         if hostHouseholdFounderHex.caseInsensitiveCompare(visitorFounder) == .orderedSame { return }
         streetVisitBusy = true
         streetVisitError = nil
@@ -3586,9 +3587,11 @@ public final class AppModel: ObservableObject {
     /// house marked). Empty outside a neighborhood.
     public var streetHouses: [StreetHouse] {
         guard isClanFamily else { return [] }
+        // "Yours" is your family's house: the box lists houses by family
+        // founder, so a parent or kid matches through the founder too.
         return StreetViewModel.houses(
             members: neighborhoodMembers, clanConfig: cachedClanConfig,
-            myPubkeyHex: myPubkeyHex)
+            myFamilyFounderHex: familyFounderPubkeyHex)
     }
 
     public func streetHouse(forFounderPubkey pubkey: String) -> StreetHouse? {

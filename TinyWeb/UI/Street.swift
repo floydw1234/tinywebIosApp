@@ -62,7 +62,7 @@ public enum StreetViewModel {
     public static func houses(
         members: [NeighborhoodMemberRow],
         clanConfig: ClanConfig?,
-        myPubkeyHex: String?
+        myFamilyFounderHex: String?
     ) -> [StreetHouse] {
         let founding = foundingFounderPubkey(members: members, clanConfig: clanConfig)
         var seen: Set<String> = []
@@ -76,7 +76,7 @@ public enum StreetViewModel {
                 householdFounderPubkey: row.household_founder_pubkey,
                 householdName: row.household_name,
                 isFounding: founding != nil && row.household_founder_pubkey == founding,
-                isYours: myPubkeyHex != nil && row.household_founder_pubkey == myPubkeyHex)
+                isYours: myFamilyFounderHex != nil && row.household_founder_pubkey == myFamilyFounderHex)
         }
         return houses.sorted { a, b in
             if a.isFounding != b.isFounding { return a.isFounding }
