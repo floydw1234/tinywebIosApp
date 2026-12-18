@@ -41,8 +41,8 @@ final class GameRoomPickerTests: XCTestCase {
 
   func testNoSetOutReturnsQuietlyWithoutAClient() throws {
     let text = try appSource("TinyWeb/UI/AppModel.swift")
-    for fn in ["setOutTournament", "setOutTrivia", "setOutYahtzee", "setOutPromptGame",
-               "setOutTelephone", "private func setOut(gameKind"] {
+    for fn in ["func setOutTournament(", "func setOutTrivia(", "func setOutYahtzee(",
+               "func setOutPromptGame(", "func setOutTelephone(", "private func setOut(gameKind"] {
       let start = try XCTUnwrap(text.range(of: fn), fn)
       let window = text[start.lowerBound...].prefix(1500)
       XCTAssertTrue(window.contains("setOutClient(gameName:"), "\(fn) must use setOutClient")
