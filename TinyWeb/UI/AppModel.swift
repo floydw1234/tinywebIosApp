@@ -1663,6 +1663,16 @@ public final class AppModel: ObservableObject {
     /// plain words (Game Room redesign, Nov 27, 2026), e.g.
     /// "Chess didn't set out — the box didn't answer." All other
     /// failures keep the existing `surface(_:)` wording.
+    /// The signed client a set-out posts with. Without one the
+    /// game cannot reach the box: say so on screen rather than
+    /// return quietly (a silent stop read as "tapping a game does
+    /// nothing", Dec 17).
+    private func setOutClient(gameName: String) -> TinyWebClient? {
+        if let client = signedClient { return client }
+        errorMessage = "\(gameName) didn't set out — this phone isn't connected to the family box yet."
+        return nil
+    }
+
     private func surfaceSetOutError(_ error: Error, gameName: String) {
         let friendly = FriendlyError.message(for: error)
         let reason: String
@@ -7362,7 +7372,7 @@ public final class AppModel: ObservableObject {
             startGamePolling()
             return
         }
-        guard let client = signedClient else { return }
+        guard let client = setOutClient(gameName: gameKindTitle(gameKind)) else { return }
         do {
             let identity = try activeIdentity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
@@ -7594,7 +7604,7 @@ public final class AppModel: ObservableObject {
     public func setOutTelephone(opponents: [NodeUser]) async {
         guard opponents.count + 1 >= Telephone.minPlayers,
               opponents.count + 1 <= Telephone.maxPlayers else { return }
-        guard let client = signedClient else { return }
+        guard let client = setOutClient(gameName: "Drawing Telephone") else { return }
         do {
             let identity = try activeIdentity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
@@ -7646,7 +7656,7 @@ public final class AppModel: ObservableObject {
     public func setOutPromptGame(kind: String, opponents: [NodeUser]) async {
         guard opponents.count + 1 >= PromptGame.minPlayers,
               opponents.count + 1 <= PromptGame.maxPlayers else { return }
-        guard let client = signedClient else { return }
+        guard let client = setOutClient(gameName: gameKindTitle(kind)) else { return }
         do {
             let identity = try activeIdentity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
@@ -7705,7 +7715,7 @@ public final class AppModel: ObservableObject {
     public func setOutTrivia(opponents: [NodeUser]) async {
         guard opponents.count + 1 >= 2,
               opponents.count + 1 <= 6 else { return }
-        guard let client = signedClient else { return }
+        guard let client = setOutClient(gameName: "Trivia night") else { return }
         do {
             let identity = try activeIdentity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
@@ -7746,7 +7756,7 @@ public final class AppModel: ObservableObject {
     public func setOutYahtzee(opponents: [NodeUser]) async {
         guard opponents.count + 1 >= 2,
               opponents.count + 1 <= 6 else { return }
-        guard let client = signedClient else { return }
+        guard let client = setOutClient(gameName: gameKindTitle(Yahtzee.gameKind)) else { return }
         do {
             let identity = try activeIdentity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
@@ -7787,7 +7797,7 @@ public final class AppModel: ObservableObject {
     public func setOutTournament(bracketKind: String, opponents: [NodeUser]) async {
         guard opponents.count + 1 >= 2,
               opponents.count + 1 <= 6 else { return }
-        guard let client = signedClient else { return }
+        guard let client = setOutClient(gameName: "Tournament") else { return }
         do {
             let identity = try activeIdentity()
             let gameId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })

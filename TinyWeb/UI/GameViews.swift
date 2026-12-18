@@ -20,18 +20,38 @@ struct GameRoomView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                ErrorBanner(model: model)
                 tableSection
                 shelfSection
                 groupEventsSection
-                pickerSection
                 trophySection
                 lobbySection
             }
             .padding()
         }
+        // Pinned above the scroll, so a set-out error is seen from
+        // wherever the shelf was tapped.
+        .safeAreaInset(edge: .top) { ErrorBanner(model: model) }
         .background(AppBackground())
         .navigationTitle("Game Room")
+        // The picker opens over the room. Inline below the shelf it
+        // rendered off-screen and a tile tap looked dead (Dec 17).
+        .sheet(isPresented: pickerShown) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if opponents.isEmpty {
+                            noOpponentsNote
+                        }
+                        pickerSection
+                    }
+                    .padding()
+                }
+                .background(AppBackground())
+                .navigationTitle(pickerTitle)
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .presentationDetents([.medium, .large])
+        }
         .task {
             model.startGamePolling()
             await model.refreshGames()
@@ -196,6 +216,46 @@ struct GameRoomView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    /// Everyone this phone can play: the family minus me.
+    private var opponents: [NodeUser] {
+        model.users.filter { $0.pubkey != model.myPubkeyHex }
+    }
+
+    /// Shown or hidden with the picker state; dismissing clears
+    /// every pick so the next tile starts fresh.
+    private var pickerShown: Binding<Bool> {
+        Binding(
+            get: { pickingFor != nil || pickingTournamentKind },
+            set: { shown in
+                guard !shown else { return }
+                pickingFor = nil
+                pickingTournamentKind = false
+                telephonePicks = []
+                tournamentPicks = []
+                triviaPicks = []
+                promptPicks = []
+                yahtzeePicks = []
+            })
+    }
+
+    private var pickerTitle: String {
+        if pickingTournamentKind { return "Tournament" }
+        switch pickingFor {
+        case "tournament"?: return "Tournament"
+        case "trivia"?: return "Trivia night"
+        case let kind?: return gameKindTitle(kind)
+        case nil: return ""
+        }
+    }
+
+    /// With nobody else in the family there is no one to pick;
+    /// say so instead of showing an empty list.
+    private var noOpponentsNote: some View {
+        Text("Nobody else is in the family yet. Invite someone from the Front Door, then set a game out together.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
     }
 
     private var pickerSection: some View {
