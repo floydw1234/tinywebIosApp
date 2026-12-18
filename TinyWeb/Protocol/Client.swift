@@ -653,14 +653,26 @@ public struct NodeGroup: Codable, Equatable {
     public var creator: String // hex member pubkey
     public var created_at: UInt64
     public var members: [String] // hex member pubkeys
+    /// True for the dataset's bulletin: the one group the box
+    /// itself owns (the family's Living Room chat, the
+    /// neighborhood's Bulletin Board). Its members follow the
+    /// family or the neighborhood roster; the box is their only
+    /// writer. Absent from boxes that predate it.
+    public var bulletin: Bool?
 
-    public init(group_id: String, name: String, creator: String, created_at: UInt64, members: [String]) {
+    public init(
+        group_id: String, name: String, creator: String, created_at: UInt64,
+        members: [String], bulletin: Bool? = nil
+    ) {
         self.group_id = group_id
         self.name = name
         self.creator = creator
         self.created_at = created_at
         self.members = members
+        self.bulletin = bulletin
     }
+
+    public var isBulletin: Bool { bulletin == true }
 }
 
 public struct ShareRecipientDevice: Codable, Equatable {
