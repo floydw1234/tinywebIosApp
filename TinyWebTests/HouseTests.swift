@@ -24,6 +24,12 @@ final class HouseTests: XCTestCase {
         NodeGroup(group_id: id, name: name, creator: members.first ?? "", created_at: 0, members: members)
     }
 
+    private func boxBulletin(_ id: String, _ members: [String]) -> NodeGroup {
+        NodeGroup(
+            group_id: id, name: "Living Room", creator: members.first ?? "", created_at: 0,
+            members: members, bulletin: true)
+    }
+
     private func event(created: UInt64, updated: UInt64) -> NodeEvent {
         NodeEvent(
             event_id: "e1", title: "Dinner", notes: "", location: "",
@@ -236,38 +242,44 @@ final class HouseTests: XCTestCase {
         XCTAssertEqual(zoe?.lastMessageTimestamp, 1_000)
     }
 
-    func testBulletinIsGroupContainingAllMembers() {
-        let users = [user("aa", "Amy"), user("bb", "Ben"), user("cc", "Zoe")]
+    func testBulletinIsTheGroupTheBoxMarks() {
         let partial = group("01", "Partial", ["aa", "bb"])
-        let everyone = group("02", "Everyone", ["aa", "bb", "cc"])
+        let board = boxBulletin("02", ["aa", "bb", "cc"])
+        XCTAssertEqual(HouseViewModel.bulletinGroup(groups: [partial, board])?.group_id, "02")
         XCTAssertEqual(
-            HouseViewModel.bulletinGroup(groups: [partial, everyone], users: users)?.group_id, "02")
-        XCTAssertEqual(
-            HouseViewModel.otherGroups(groups: [partial, everyone], bulletin: everyone).map(\.group_id),
+            HouseViewModel.otherGroups(groups: [partial, board], bulletin: board).map(\.group_id),
             ["01"])
     }
 
-    func testBulletinFallsBackToFirstGroup() {
-        let users = [user("aa", "Amy"), user("bb", "Ben")]
-        let first = group("01", "First", ["aa"])
-        let second = group("02", "Second", ["bb"])
+    /// A hand-made group that happens to hold everyone is never
+    /// promoted: only the box names the bulletin.
+    func testHandMadeGroupIsNeverTheBulletin() {
+        let everyone = group("01", "Everyone", ["aa", "bb", "cc"])
+        let first = group("02", "First", ["aa"])
+        XCTAssertNil(HouseViewModel.bulletinGroup(groups: [everyone, first]))
         XCTAssertEqual(
-            HouseViewModel.bulletinGroup(groups: [first, second], users: users)?.group_id, "01")
-        XCTAssertEqual(
-            HouseViewModel.otherGroups(groups: [first, second], bulletin: first).map(\.group_id),
-            ["02"])
+            HouseViewModel.otherGroups(groups: [everyone, first], bulletin: nil).map(\.group_id),
+            ["01", "02"])
     }
 
-    func testBulletinWithNoGroupsOrNoMembers() {
-        XCTAssertNil(HouseViewModel.bulletinGroup(groups: [], users: [user("aa", "Amy")]))
-        let only = group("01", "Only", ["aa"])
-        XCTAssertEqual(HouseViewModel.bulletinGroup(groups: [only], users: [])?.group_id, "01")
-        XCTAssertEqual(HouseViewModel.otherGroups(groups: [only], bulletin: nil).map(\.group_id), ["01"])
+    func testBulletinWithNoGroups() {
+        XCTAssertNil(HouseViewModel.bulletinGroup(groups: []))
+    }
+
+    func testBulletinFlagDecodesAndDefaultsOff() throws {
+        let marked = try JSONDecoder().decode(NodeGroup.self, from: Data("""
+            {"group_id":"02","name":"Living Room","creator":"aa","created_at":1,"members":["aa"],"bulletin":true}
+            """.utf8))
+        XCTAssertTrue(marked.isBulletin)
+        let older = try JSONDecoder().decode(NodeGroup.self, from: Data("""
+            {"group_id":"01","name":"Chat","creator":"aa","created_at":1,"members":["aa"]}
+            """.utf8))
+        XCTAssertFalse(older.isBulletin)
     }
 
     func testLayoutCombinesBedroomsBulletinAndOtherGroups() {
         let users = [user("aa", "Amy"), user("bb", "Ben")]
-        let bulletin = group("02", "Everyone", ["aa", "bb"])
+        let bulletin = boxBulletin("02", ["aa", "bb"])
         let other = group("01", "Other", ["aa"])
         let layout = HouseViewModel.layout(
             users: users, groups: [other, bulletin], conversations: [],

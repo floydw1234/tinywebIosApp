@@ -375,18 +375,15 @@ public enum HouseViewModel {
             }
     }
 
-    /// The family bulletin: the group containing all members.
-    /// When no group contains everyone, the first group; when
-    /// there are no groups, nil. With no known members, the
-    /// first group is the bulletin.
-    public static func bulletinGroup(groups: [NodeGroup], users: [NodeUser]) -> NodeGroup? {
-        guard !groups.isEmpty else { return nil }
-        let memberKeys = Set(users.map(\.pubkey))
-        if !memberKeys.isEmpty,
-           let allFamily = groups.first(where: { memberKeys.isSubset(of: Set($0.members)) }) {
-            return allFamily
-        }
-        return groups.first
+    /// The bulletin: the group the box marks as this dataset's
+    /// own (`bulletin: true`) — the family's Living Room chat or
+    /// the neighborhood's Bulletin Board. The box creates it and
+    /// keeps its members in step with the family or roster, so
+    /// the phone never guesses from member sets: a hand-made
+    /// group is never promoted to bulletin. Nil until the box
+    /// has one.
+    public static func bulletinGroup(groups: [NodeGroup]) -> NodeGroup? {
+        groups.first(where: \.isBulletin)
     }
 
     /// Every group that is not the bulletin, in loaded order.
@@ -403,7 +400,7 @@ public enum HouseViewModel {
         now: Date = Date(),
         includeBedrooms: Bool = true
     ) -> HouseLayout {
-        let bulletin = bulletinGroup(groups: groups, users: users)
+        let bulletin = bulletinGroup(groups: groups)
         return HouseLayout(
             bedrooms: includeBedrooms
                 ? bedrooms(
