@@ -44,9 +44,11 @@ final class GameRoomPickerTests: XCTestCase {
     for fn in ["func setOutTournament(", "func setOutTrivia(", "func setOutYahtzee(",
                "func setOutPromptGame(", "func setOutTelephone(", "private func setOut(gameKind"] {
       let start = try XCTUnwrap(text.range(of: fn), fn)
-      let window = text[start.lowerBound...].prefix(1500)
-      XCTAssertTrue(window.contains("setOutClient(gameName:"), "\(fn) must use setOutClient")
-      XCTAssertFalse(window.contains("guard let client = signedClient else { return }"), "\(fn) returns quietly")
+      // This function only: up to its closing brace at member indent.
+      let end = try XCTUnwrap(text.range(of: "\n    }\n", range: start.upperBound..<text.endIndex), fn)
+      let body = text[start.lowerBound..<end.lowerBound]
+      XCTAssertTrue(body.contains("setOutClient(gameName:"), "\(fn) must use setOutClient")
+      XCTAssertFalse(body.contains("guard let client = signedClient else { return }"), "\(fn) returns quietly")
     }
   }
 }
