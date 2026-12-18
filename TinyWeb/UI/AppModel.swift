@@ -3068,6 +3068,17 @@ public final class AppModel: ObservableObject {
     public var isFamilyAdmin: Bool { myFamilyRole?.isAdmin == true }
     public var isFamilyFounder: Bool { myFamilyRole == .founder }
 
+    /// This family's founder, from the family's own member list on
+    /// its box. A neighborhood names each member family by its
+    /// founder's key, so this (not this phone's key) is what to look
+    /// for in a neighborhood's member list. A neighborhood model reads
+    /// its family model's list: its own `familyRoles` come from the
+    /// neighborhood dataset. nil until the family list has loaded.
+    var familyFounderPubkeyHex: String? {
+        let family = neighborhood == nil ? self : home
+        return family?.familyRoles.first(where: { $0.role == .founder })?.member
+    }
+
     /// Household founder pubkey for visit knock signing (visitor side).
     private var visitorHouseholdFounderPubkeyHex: String {
         if let founder = familyRoles.first(where: { $0.role == .founder })?.member {
@@ -3631,10 +3642,13 @@ public final class AppModel: ObservableObject {
             // carries its own member list, and either one showing
             // this family (or both being empty while a config is
             // present, e.g. mid-founding) proves the record live.
+            // Matched by the family founder's key, never this phone's:
+            // a parent, kid or second phone is not its family's founder,
+            // and an unknown founder leaves the record alone.
             if NeighborhoodStaleCheck.shouldForgetNeighborhood(
                 clanConfig: clanReply.clan_config,
                 members: reply.members + (clanReply.members ?? []),
-                myHouseholdFounderPubkey: myPubkeyHex),
+                myHouseholdFounderPubkey: familyFounderPubkeyHex),
                let homeId = activeFamilyId {
                 await removeLocalNeighborhoodMembership(
                     membership: membership,

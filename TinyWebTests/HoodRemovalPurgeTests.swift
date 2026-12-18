@@ -11,6 +11,9 @@ final class HoodRemovalPurgeTests: XCTestCase {
     private final class Capture {
         var membersJSON = #"{"members":[]}"#
         var clanJSON = #"{"clan_config":null,"members":[]}"#
+        /// The family's `/family/roles` reply, given this phone's key;
+        /// nil = this phone is the founder.
+        var rolesJSON: ((String) -> String)?
     }
 
     private func rowJSON(_ founder: String, name: String, nf: String, status: String) -> String {
@@ -35,7 +38,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
                 } else if path.hasSuffix("/neighborhood/clan") {
                     reply = (200, Data(capture.clanJSON.utf8))
                 } else if path.hasSuffix("/family/roles") {
-                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\",\"membership_kind\":\"resident\"}]}".utf8))
+                    reply = (200, Data((capture.rolesJSON?(myHex) ?? "{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\",\"membership_kind\":\"resident\"}]}").utf8))
                 } else if path.hasSuffix("/family/visibility") {
                     reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
                 } else if path.hasSuffix("/family/monitoring") {
@@ -250,6 +253,84 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertFalse(model.families.contains(where: \.isClan))
         XCTAssertEqual(hoodModel(model)?.neighborhoodName, "Maple Street")
         XCTAssertEqual(hoodModel(model)?.neighborhoodMembers.count, 1)
+    }
+
+    private func clanJSON(founder: String) -> String {
+        "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(founder)\",\"household_id\":\"\(founder)\",\"founding_household_name\":\"Founders\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
+    }
+
+    /// `/family/roles` with `founder` as founder and this phone as a
+    /// plain member: a non-founder phone in a member family.
+    private func rolesWithFounder(_ founder: String) -> (String) -> String {
+        { me in
+            "{\"members\":[{\"member_pubkey\":\"\(founder)\",\"username\":\"Dad\",\"role\":\"founder\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(me)\",\"username\":\"Me\",\"role\":\"user\",\"membership_kind\":\"resident\"}]}"
+        }
+    }
+
+    /// A parent (not the founder) of a member family keeps the
+    /// neighborhood: the box lists families by founder key, so the
+    /// reconcile must look for the family founder, not this phone.
+    @MainActor
+    func testReconcileKeepsNeighborhoodForNonFounderPhoneOfAMemberFamily() async throws {
+        let capture = Capture()
+        let founderHex = String(repeating: "d", count: 64)
+        capture.rolesJSON = rolesWithFounder(founderHex)
+        let (model, myHex, _, _) = try await makeModel(capture: capture)
+        XCTAssertNotEqual(myHex, founderHex)
+        XCTAssertFalse(model.isFamilyFounder)
+        XCTAssertEqual(model.familyFounderPubkeyHex, founderHex)
+        capture.membersJSON = "{\"members\":[\(rowJSON(founderHex, name: "Mine", nf: founderHex, status: "active"))]}"
+        capture.clanJSON = clanJSON(founder: founderHex)
+
+        let hood = try XCTUnwrap(hoodModel(model))
+        XCTAssertEqual(hood.familyFounderPubkeyHex, founderHex,
+                       "a neighborhood model reads the family's founder, not its own dataset's roles")
+        await hood.loadNeighborhoodMembers()
+
+        XCTAssertTrue(model.hasNeighborhoodMembership,
+                      "a member family's non-founder phone must keep its neighborhood")
+        XCTAssertNil(model.foundingNotice)
+        XCTAssertEqual(hoodModel(model)?.neighborhoodMembers.count, 1)
+    }
+
+    /// A non-founder phone still drops a neighborhood its family was
+    /// really removed from.
+    @MainActor
+    func testReconcileClearsNeighborhoodForNonFounderPhoneWhenFamilyRemoved() async throws {
+        let capture = Capture()
+        let founderHex = String(repeating: "d", count: 64)
+        let otherHex = String(repeating: "b", count: 64)
+        capture.rolesJSON = rolesWithFounder(founderHex)
+        let (model, _, homeId, _) = try await makeModel(capture: capture)
+        capture.membersJSON = "{\"members\":[\(rowJSON(otherHex, name: "Others", nf: otherHex, status: "active")),\(rowJSON(founderHex, name: "Mine", nf: otherHex, status: "removed"))]}"
+        capture.clanJSON = clanJSON(founder: otherHex)
+
+        await hoodModel(model)?.loadNeighborhoodMembers()
+
+        XCTAssertFalse(model.hasNeighborhoodMembership)
+        XCTAssertNil(hoodModel(model))
+        XCTAssertNotNil(model.familyStore.record(id: homeId), "the family itself stays")
+        XCTAssertNotNil(model.foundingNotice)
+    }
+
+    /// With the family's founder unknown (no founder in the family
+    /// list), the reconcile never guesses and never drops anything.
+    @MainActor
+    func testReconcileLeavesNeighborhoodAloneWhenFamilyFounderUnknown() async throws {
+        let capture = Capture()
+        capture.rolesJSON = { me in
+            "{\"members\":[{\"member_pubkey\":\"\(me)\",\"username\":\"Me\",\"role\":\"user\",\"membership_kind\":\"resident\"}]}"
+        }
+        let (model, _, _, _) = try await makeModel(capture: capture)
+        XCTAssertNil(model.familyFounderPubkeyHex)
+        capture.membersJSON = #"{"members":[]}"#
+        capture.clanJSON = #"{"clan_config":null,"members":[]}"#
+
+        await hoodModel(model)?.loadNeighborhoodMembers()
+
+        XCTAssertTrue(model.hasNeighborhoodMembership,
+                      "an unknown founder is not proof the neighborhood is gone")
+        XCTAssertNil(model.foundingNotice)
     }
 
     func testStaleCheckIgnoresUnknownIdentityAndRemovedRows() {
