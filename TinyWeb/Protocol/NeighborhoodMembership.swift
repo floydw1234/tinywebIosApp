@@ -37,29 +37,33 @@ public enum NeighborhoodMembershipStore {
         guard !clans.isEmpty else { return }
         for clan in clans {
             let primary = NeighborhoodFoundingURLs.primaryBase(from: clan.nodeURLString)
-            var home = store.families.first {
+            let membership = NeighborhoodMembership(
+                hoodBaseURLString: clan.nodeURLString,
+                neighborhoodName: clan.householdName,
+                datasetName: clan.hostedDatasetName
+                    ?? FamilyRecord.hostedDatasetName(forNodeURLString: clan.nodeURLString))
+            let home = store.families.first {
                 $0.kind == .home
                     && NeighborhoodFoundingURLs.primaryBase(from: $0.nodeURLString) == primary
             }
             if home == nil, store.families.count == 1, clan.id == store.activeFamilyId {
+                // The phone's only record holds its only keys: it
+                // becomes the family itself, so it is never removed.
                 var solo = clan
                 solo.kind = .home
                 solo.nodeURLString = primary
+                solo.neighborhoodMemberships = [membership]
+                // It held the neighborhood's name; the family's own
+                // comes from its box.
+                solo.householdName = nil
                 try store.updateFamily(solo)
-                home = solo
+                continue
             }
-            if var home {
-                let membership = NeighborhoodMembership(
-                    hoodBaseURLString: clan.nodeURLString,
-                    neighborhoodName: clan.householdName,
-                    datasetName: clan.hostedDatasetName
-                        ?? FamilyRecord.hostedDatasetName(forNodeURLString: clan.nodeURLString))
-                if !home.neighborhoodMemberships.contains(where: {
-                    $0.hoodBaseURLString == membership.hoodBaseURLString
-                }) {
-                    home.neighborhoodMemberships.append(membership)
-                    try store.updateFamily(home)
-                }
+            if var home, !home.neighborhoodMemberships.contains(where: {
+                $0.hoodBaseURLString == membership.hoodBaseURLString
+            }) {
+                home.neighborhoodMemberships.append(membership)
+                try store.updateFamily(home)
             }
             if store.activeFamilyId == clan.id, let replacement = store.families.first(where: {
                 $0.kind == .home

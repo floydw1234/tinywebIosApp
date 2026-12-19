@@ -965,7 +965,10 @@ final class CallTests: XCTestCase {
         let phone = PhoneModel(first: model)
         defer { withExtendedLifetime(phone) {} }
         model.voIPPushManager.onEnd?(callId)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        // The decline is sent first, however long that takes here.
+        for _ in 0..<500 where model.callPhase != .idle {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
         XCTAssertEqual(model.callPhase, .idle)
         XCTAssertNil(model.voIPPushManager.reportedCallIdHex)
         let records = try capture.submitBodies.map { try Calls.signal(inEnvelopeBytes: $0) }

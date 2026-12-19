@@ -1977,7 +1977,11 @@ public final class AppModel: ObservableObject {
                 deviceSeed: deviceSeed
             )
             do {
-                try familyStore.addFamily(record)
+                // Its keys also sit in the legacy accounts, so
+                // forgetting the record must clear those too.
+                try familyStore.addFamily(
+                    record,
+                    fromLegacyAccounts: !(enrollmentManager.store is FamilyRecordStore))
                 familyId = record.id
                 phone?.adopt(self)
             } catch { surface(error) }
@@ -2113,7 +2117,7 @@ public final class AppModel: ObservableObject {
         guard let name, var record = activeFamily,
               record.householdName != name else { return }
         record.householdName = name
-        try? familyStore.updateFamily(record)
+        do { try familyStore.updateFamily(record) } catch { surface(error) }
     }
 
     /// Caches this phone's membership kind on the active record
@@ -2122,7 +2126,7 @@ public final class AppModel: ObservableObject {
         guard var record = activeFamily,
               record.myMembershipKind != kind else { return }
         record.myMembershipKind = kind
-        try? familyStore.updateFamily(record)
+        do { try familyStore.updateFamily(record) } catch { surface(error) }
     }
 
     /// The one action on the name step: sets up a new family

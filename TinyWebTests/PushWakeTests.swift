@@ -450,6 +450,8 @@ final class PushWakeTests: XCTestCase {
         let now = UInt64(Date().timeIntervalSince1970)
         let model = await enrolledWakeModel(
             capture: capture, signalsJSON: inviteJSON(createdAt: now))
+        // The wake gets there before the app's own call check.
+        model.stopCallPolling()
         let decision = await model.handleVoIPWake()
         guard case .reportInvite(let callId, _, let hasVideo) = decision else {
             return XCTFail("expected reportInvite, got \(decision)")
@@ -477,6 +479,8 @@ final class PushWakeTests: XCTestCase {
         let bad = "SHA-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
         let model = await enrolledWakeModel(
             capture: capture, signalsJSON: inviteJSON(createdAt: now, fingerprint: bad))
+        // The wake gets there before the app's own call check.
+        model.stopCallPolling()
         let decision = await model.handleVoIPWake()
         guard case .reportInvite(let callId, _, _) = decision else {
             return XCTFail("expected reportInvite, got \(decision)")
