@@ -175,8 +175,9 @@ struct StreetHouseView: View {
     }
 
     private func visitBodyText(for house: StreetHouse) -> String {
+        // Not everyone on a visit may post on the board, so this only says what it is.
         let bulletin =
-            "Say hello on the Bulletin Board — the whole street shares one board, and this house has no separate chat or photos."
+            "The whole street shares one Bulletin Board, and this house has no separate chat or photos."
         switch model.streetVisit?.status {
         case "pending":
             return "Knock sent — waiting for the host family to let you in. \(bulletin)"
