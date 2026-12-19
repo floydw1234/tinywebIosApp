@@ -362,8 +362,9 @@ final class InviteJoinFlowTests: XCTestCase {
 
         let found = try await manager.lookupPendingJoins(inviteId: inviteId)
 
-        XCTAssertEqual(found.count, 1)
-        let pending = try XCTUnwrap(found.first)
+        XCTAssertEqual(found.joiners.count, 1)
+        XCTAssertEqual(found.can, .nothing, "the box said nothing, so nothing is allowed")
+        let pending = try XCTUnwrap(found.joiners.first)
         XCTAssertEqual(pending.code, "")
         XCTAssertEqual(pending.codeHash, codeHash)
         XCTAssertTrue(pending.isHashIdentified)
@@ -384,15 +385,16 @@ final class InviteJoinFlowTests: XCTestCase {
         var capturedQuery: String?
         let client = stubClient { request in
             capturedQuery = request.url?.query
-            return (200, Data("{\"pending\":[\(matching),\(other)]}".utf8))
+            return (200, Data("{\"capabilities\":{\"can_approve\":true,\"assignable_roles\":[\"user\",\"fledgling\"]},\"pending\":[\(matching),\(other)]}".utf8))
         }
         let manager = EnrollmentManager(store: store, client: client, now: { self.fixedNow })
 
         let found = try await manager.lookupPendingJoins(inviteId: inviteId)
 
-        XCTAssertEqual(found.map(\.code), ["pair-match"])
-        XCTAssertEqual(found.first?.displayName, "Alex")
-        XCTAssertEqual(found.first?.inviteId, inviteId)
+        XCTAssertEqual(found.joiners.map(\.code), ["pair-match"])
+        XCTAssertEqual(found.joiners.first?.displayName, "Alex")
+        XCTAssertEqual(found.joiners.first?.inviteId, inviteId)
+        XCTAssertEqual(found.can, Capabilities([.approve], assignableRoles: [.user, .fledgling]))
         XCTAssertEqual(capturedQuery, "invite_id=\(inviteId)")
     }
 

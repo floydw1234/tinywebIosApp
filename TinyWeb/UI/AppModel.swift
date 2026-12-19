@@ -240,6 +240,16 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var familyRoles: [FamilyMemberRole] = []
     @Published public private(set) var familyVisibility: [FamilyVisibilitySetting] = []
     @Published public private(set) var familyMonitoring: FamilyMonitoring?
+    // What this phone's person may do, as the box last said (people,
+    // chores, knocks, member families and monitoring carry their
+    // own). Nothing until it has; never saved on the phone.
+    @Published public private(set) var announcementsCan = Capabilities.nothing
+    @Published public private(set) var choresCan = Capabilities.nothing
+    @Published public private(set) var houseCan = Capabilities.nothing
+    @Published public private(set) var remoteAddCan = Capabilities.nothing
+    @Published public private(set) var approvalsCan = Capabilities.nothing
+    @Published public private(set) var neighborhoodCan = Capabilities.nothing
+    private var permissionsTask: Task<Void, Never>?
     /// `monitoring_enabled` as the visibility responses report
     /// it — the dormancy truth for the Monitored controls.
     @Published public private(set) var familyVisibilityMonitoringEnabled: Bool?
@@ -572,6 +582,8 @@ public final class AppModel: ObservableObject {
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "WatchProgress")
     private static let presenceLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Presence")
+    private static let permissionsLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Permissions")
     private static let groupLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Groups")
     private static let storeLog = Logger(
@@ -1402,19 +1414,6 @@ public final class AppModel: ObservableObject {
         families.filter { !$0.isClan }
     }
 
-    /// In a neighborhood: this phone is its family's founder or a super
-    /// user, read from the family's own roles (see `myFamilyRolesList`).
-    /// Matches the box's host approvers for knocks at the family's door
-    /// (`is_host_approver`: host founder plus its super users).
-    public var isClanAdmin: Bool { isClanFamily && isFamilyAdmin }
-
-    /// Who may post an announcement in the active space: household
-    /// parents at home, a member family's founder in a neighborhood.
-    public var canPostAnnouncement: Bool {
-        NeighborhoodPolicy.canPostAnnouncement(
-            isClan: isClanFamily, role: myFamilyRole)
-    }
-
     /// Household title for one family: the live config name for
     /// the active family, else the name cached on its record,
     /// else your display name in that family.
@@ -1432,15 +1431,6 @@ public final class AppModel: ObservableObject {
             users: users, groups: groups, conversations: conversations,
             myPubkeyHex: myPubkeyHex,
             includeBedrooms: !isHelperMembership && !isClanFamily)
-    }
-
-    /// True when this member is a household parent: a founder or
-    /// super user under the box's flat roles. Used for intercom
-    /// publish and matches the node's parent-only rules. Parent
-    /// links are ignored by the box and never used here.
-    public var iAmHouseholdParent: Bool {
-        guard let me = myPubkeyHex else { return false }
-        return HouseholdMembers.isParent(memberHex: me, in: familyRoles)
     }
 
     /// Newest announcement to show on the house home screen, or nil
@@ -2493,7 +2483,8 @@ public final class AppModel: ObservableObject {
         guard let inviteId = parentInviteId else { return }
         isCheckingJoin = true; defer { isCheckingJoin = false }
         do {
-            let found = try await currentEnrollmentManager().lookupPendingJoins(inviteId: inviteId)
+            let (found, can) = try await currentEnrollmentManager().lookupPendingJoins(inviteId: inviteId)
+            approvalsCan = can
             Self.presenceLog.info(
                 "Presence pending lookup for invite id=\(inviteId, privacy: .public) found=\(found.count)")
             // Each refresh is authoritative for this invite:
@@ -2682,11 +2673,6 @@ public final class AppModel: ObservableObject {
                 "A fledgling needs a sponsor: pick a sponsor first."
             return
         }
-        if role == .superUser, !isFamilyFounder {
-            joinApprovalErrors[nearby.pending.approvalKey] =
-                "Only the founder can add a super user."
-            return
-        }
         Self.presenceLog.info(
             "Presence approve started name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
         isPresenceApproving = true
@@ -2704,6 +2690,7 @@ public final class AppModel: ObservableObject {
                 Self.presenceLog.error(
                     "Presence approve failed name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 joinApprovalErrors[nearby.pending.approvalKey] = plainPresenceFailure(error)
+                askAgainIfRefused(error)
                 return
             }
             Self.presenceLog.info("Presence approve retrying with a fresh challenge")
@@ -2714,6 +2701,7 @@ public final class AppModel: ObservableObject {
                 Self.presenceLog.error(
                     "Presence approve failed after retry name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 joinApprovalErrors[nearby.pending.approvalKey] = plainPresenceFailure(error)
+                askAgainIfRefused(error)
                 return
             }
         }
@@ -2986,6 +2974,7 @@ public final class AppModel: ObservableObject {
             let fetched = try await client.fetchFamilyConfig()
             guard client === signedClient else { return }
             familyConfig = fetched
+            houseCan = fetched.can
             persistHouseholdName(fetched.trimmedHouseholdName)
             configWarning = nil
         } catch {
@@ -3003,6 +2992,7 @@ public final class AppModel: ObservableObject {
                     do {
                         let retried = try await retryClient.fetchFamilyConfig()
                         familyConfig = retried
+                        houseCan = retried.can
                         persistHouseholdName(retried.trimmedHouseholdName)
                         configWarning = nil
                         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
@@ -3084,8 +3074,9 @@ public final class AppModel: ObservableObject {
         return FamilyPermissions.entry(for: me, in: myFamilyRolesList)
     }
 
-    public var isFamilyAdmin: Bool { myFamilyRole?.isAdmin == true }
-    public var isFamilyFounder: Bool { myFamilyRole == .founder }
+    /// Whose key signs for the family in its neighborhoods. Who may
+    /// do what is the box's to say, not this.
+    var isFamilyFounder: Bool { myFamilyRole == .founder }
 
     /// This family's founder, from the family's own member list on
     /// its box. A neighborhood names each member family by its
@@ -3098,10 +3089,11 @@ public final class AppModel: ObservableObject {
         return family?.familyRoles.first(where: { $0.role == .founder })?.member
     }
 
+    /// Knocks waiting at this family's door that this person may answer.
     private func refreshHostPendingVisits() async {
         // Knocks at your door are addressed to your family, by its
         // founder's key; with the founder unknown there is no door to ask.
-        guard isClanFamily, isClanAdmin, let client = signedClient,
+        guard isClanFamily, let client = signedClient,
               let hostFounder = familyFounderPubkeyHex else {
             hostPendingVisits = []
             return
@@ -3109,7 +3101,7 @@ public final class AppModel: ObservableObject {
         do {
             let reply = try await client.neighborhoodVisitsByHost(
                 hostHouseholdFounderHex: hostFounder)
-            hostPendingVisits = reply.visits.filter { $0.status == "pending" }
+            hostPendingVisits = reply.visits.filter { $0.status == "pending" && $0.may(.decide) }
         } catch {
             hostPendingVisits = []
         }
@@ -3266,24 +3258,15 @@ public final class AppModel: ObservableObject {
             familyPermissionsError = nil
             return
         }
+        // Monitoring first: that answer says whose settings may be read.
         do {
-            // Admins list every setting; anyone else may only
-            // read their own via the box's `?member=` form (a bare
-            // list from a non-admin is 403).
-            if isFamilyAdmin {
-                let reply = try await client.getFamilyVisibilityResponse()
-                fetchedVisibility = reply.settings
-                fetchedVisibilityMonitoringEnabled = reply.monitoringEnabled
-            } else if let me = myPubkeyHex {
-                let reply = try await client.getMyFamilyVisibility(member: me)
+            let monitoring = try await client.getFamilyMonitoring()
+            fetchedMonitoring = monitoring
+            if let reply = try await visibilityReply(client, monitoring: monitoring) {
                 fetchedVisibility = reply.settings
                 fetchedVisibilityMonitoringEnabled = reply.monitoringEnabled
             }
         } catch {
-            if firstError == nil { firstError = FriendlyError.message(for: error) }
-            if firstErrorObject == nil { firstErrorObject = error }
-        }
-        do { fetchedMonitoring = try await client.getFamilyMonitoring() } catch {
             if firstError == nil { firstError = FriendlyError.message(for: error) }
             if firstErrorObject == nil { firstErrorObject = error }
         }
@@ -3296,13 +3279,97 @@ public final class AppModel: ObservableObject {
             return
         }
         if let fetchedRoles, let fetchedVisibility, let fetchedMonitoring {
+            let before = myFamilyMemberRole
             familyRoles = fetchedRoles
             familyVisibility = fetchedVisibility
             familyMonitoring = fetchedMonitoring
             familyVisibilityMonitoringEnabled = fetchedVisibilityMonitoringEnabled
-            persistMyMembershipKind(myFamilyMemberRole?.membershipKind)
+            let now = myFamilyMemberRole
+            persistMyMembershipKind(now?.membershipKind)
+            // A new role changes what they may do everywhere.
+            if let before, before.role != now?.role || before.membershipKind != now?.membershipKind {
+                refreshPermissions()
+            }
         }
         familyPermissionsError = nil
+    }
+
+    /// The whole family's settings for whoever may use monitoring;
+    /// anyone else reads their own through the `?member=` form.
+    private func visibilityReply(
+        _ client: TinyWebClient, monitoring: FamilyMonitoring
+    ) async throws -> FamilyVisibilityResponse? {
+        if monitoring.may(.use) { return try await client.getFamilyVisibilityResponse() }
+        guard let me = myPubkeyHex else { return nil }
+        return try await client.getMyFamilyVisibility(member: me)
+    }
+
+    /// Asks the box again what this person may do, in the house and
+    /// in its neighborhoods: on coming back to the app, after a
+    /// refusal, and when their role changes. It touches no error
+    /// spot, so a refusal on screen stays there to be read; a failed
+    /// read leaves the last answer.
+    public func refreshPermissions() {
+        let house = home ?? self
+        house.rereadPermissions()
+        house.neighborhoodModels.values.forEach { $0.rereadPermissions() }
+    }
+
+    private func rereadPermissions() {
+        guard let client = signedClient else { return }
+        permissionsTask?.cancel()
+        permissionsTask = Task { [weak self] in await self?.rereadPermissions(with: client) }
+    }
+
+    private func rereadPermissions(with client: TinyWebClient) async {
+        if let read = await reread("announcements", client, { try await $0.getAnnouncements() }) {
+            announcementsCan = read.can
+        }
+        if isClanFamily {
+            if let read = await reread("member families", client, { try await $0.getNeighborhoodMembers() }) {
+                neighborhoodCan = read.can
+                if !read.members.isEmpty { neighborhoodMembers = read.members }
+            }
+            if !Task.isCancelled { await refreshHostPendingVisits() }
+            return
+        }
+        if let read = await reread("roles", client, { try await $0.getFamilyRoles() }) {
+            familyRoles = read
+        }
+        if let read = await reread("chores", client, { try await $0.getChores() }) {
+            chores = read.rows
+            choresCan = read.can
+        }
+        if let read = await reread("house settings", client, { try await $0.fetchFamilyConfig() }) {
+            houseCan = read.can
+        }
+        if let read = await reread("remote invites", client, { try await $0.getRemoteAdd() }) {
+            remoteAddEnabled = read.enabled
+            remoteAddCan = read.can
+        }
+        if let monitoring = await reread("monitoring", client, { try await $0.getFamilyMonitoring() }) {
+            familyMonitoring = monitoring
+            if let read = await reread("visibility", client, { try await self.visibilityReply($0, monitoring: monitoring) }),
+               let reply = read {
+                familyVisibility = reply.settings
+                familyVisibilityMonitoringEnabled = reply.monitoringEnabled
+            }
+        }
+    }
+
+    /// One answer, or nil when it did not come or is no longer wanted.
+    private func reread<Answer>(
+        _ what: String, _ client: TinyWebClient,
+        _ read: @MainActor (TinyWebClient) async throws -> Answer
+    ) async -> Answer? {
+        do {
+            let answer = try await read(client)
+            return client === signedClient && !Task.isCancelled ? answer : nil
+        } catch {
+            Self.permissionsLog.error(
+                "\(what, privacy: .public) not read again: \(FriendlyError.detail(for: error), privacy: .public)")
+            return nil
+        }
     }
 
     /// A box refusal of a visibility write: the master-off 403
@@ -3410,12 +3477,15 @@ public final class AppModel: ObservableObject {
     }
 
     public func loadRemoteInviteState() async {
-        guard isFamilyFounder, let client = signedClient else { return }
+        guard let client = signedClient else { return }
         isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
         remoteInviteError = nil
-        do { remoteAddEnabled = try await client.getRemoteAdd().enabled }
-        catch { remoteInviteError = Self.remoteBoxMessage(for: error); return }
-        await refreshRemoteInviteStatus()
+        do {
+            let remoteAdd = try await client.getRemoteAdd()
+            remoteAddEnabled = remoteAdd.enabled
+            remoteAddCan = remoteAdd.can
+        } catch { remoteInviteError = Self.remoteBoxMessage(for: error); return }
+        if remoteAddCan.may(.invite) { await refreshRemoteInviteStatus() }
     }
 
     public func refreshRemoteInviteStatus() async {
@@ -3539,37 +3609,12 @@ public final class AppModel: ObservableObject {
 
     public var frontDoorInboxViewModel: FrontDoorInboxViewModel {
         FrontDoorInboxViewModel.make(
-            isFamilyFounder: isFamilyFounder && !isClanFamily,
+            representsFamily: houseCan.may(.representFamily),
             inbox: frontDoorInbox)
     }
 
-    /// Invite tools at the Front Door. Neighborhood invites check
-    /// neighborhood founder status only (Williams ruling, Dec 15):
-    /// family founder status must not matter, so the home side only
-    /// requires a neighborhood record; the send itself enforces the
-    /// neighborhood founder key on the clan config.
-    public var showsNeighborhoodInviteTools: Bool {
-        if isClanFamily { return isNeighborhoodFounder }
-        return hasNeighborhoodMembership
-    }
-
-    /// True when this phone is the neighborhood founder for the
-    /// neighborhood on screen (or the first membership at home).
-    public var isNeighborhoodFounder: Bool {
-        guard let me = myPubkeyHex else { return false }
-        guard isClanFamily || hasNeighborhoodMembership else { return false }
-        if let config = cachedClanConfig, config.neighborhood_founder_pubkey == me { return true }
-        return neighborhoodMembers.contains {
-            $0.household_founder_pubkey == me && $0.neighborhood_founder_pubkey == me
-                && ($0.status == "active" || $0.status == "pending")
-        }
-    }
-
     public var canWithdrawFromNeighborhood: Bool {
-        guard isClanFamily, isFamilyFounder, let me = myPubkeyHex else { return false }
-        return neighborhoodMembers.contains {
-            $0.household_founder_pubkey == me && $0.status == "active"
-        }
+        neighborhoodMembers.contains { $0.status == "active" && $0.may(.withdraw) }
     }
 
     /// Published so the Street redraws when the clan config lands
@@ -3597,8 +3642,20 @@ public final class AppModel: ObservableObject {
         StreetViewModel.house(forFounderPubkey: pubkey, in: streetHouses)
     }
 
+    /// Everything the family's Front Door shows or offers.
+    public func loadFrontDoor() async {
+        guard !isClanFamily else { return }
+        await loadRemoteInviteState()
+        await loadFrontDoorInbox()
+        // Each neighborhood says whether this person may invite families to it.
+        for membership in activeFamilyNeighborhoodMemberships {
+            await neighborhoodModel(hoodBaseURLString: membership.hoodBaseURLString)?
+                .loadNeighborhoodMembers()
+        }
+    }
+
     public func loadFrontDoorInbox() async {
-        guard isFamilyFounder, !isClanFamily else {
+        guard houseCan.may(.representFamily) else {
             frontDoorInbox = nil
             frontDoorInboxError = nil
             return
@@ -3660,6 +3717,7 @@ public final class AppModel: ObservableObject {
             }
             neighborhoodMembers = reply.members.isEmpty
                 ? (clanReply.members ?? reply.members) : reply.members
+            neighborhoodCan = reply.can
             if let clan = clanReply.clan_config {
                 cachedClanConfig = clan
             }
@@ -3678,7 +3736,7 @@ public final class AppModel: ObservableObject {
     /// Local-forget button wording: the neighborhood founder sees
     /// the dissolve wording; the local behavior is identical.
     public var forgetNeighborhoodButtonTitle: String {
-        isNeighborhoodFounder
+        neighborhoodCan.may(.approveFamilies)
             ? "Dissolve neighborhood"
             : "Delete this neighborhood from this phone"
     }
@@ -3795,10 +3853,6 @@ public final class AppModel: ObservableObject {
             foundingError = "Enter a neighborhood name."
             return
         }
-        guard isFamilyFounder, !isClanFamily else {
-            foundingError = "Only a family founder can start a neighborhood from the front door."
-            return
-        }
         guard let home = activeFamily else {
             foundingError = "Your family is unavailable, so the neighborhood cannot be started."
             return
@@ -3873,6 +3927,7 @@ public final class AppModel: ObservableObject {
             await loadNeighborhoodMembers()
         } catch {
             foundingError = Self.foundingBoxMessage(for: error)
+            askAgainIfRefused(error)
         }
     }
 
@@ -3884,13 +3939,10 @@ public final class AppModel: ObservableObject {
             foundingError = "Enter the other family’s box address."
             return
         }
-        // Neighborhood founder status only (Williams ruling,
-        // Dec 15): family founder status must not gate an invite.
-        // The one gate is the neighborhood founder key check on
-        // the clan config below ("Only the neighborhood founder
-        // can send invites.").
-        guard let identity = try? currentEnrollmentManager().identity(),
-              let me = myPubkeyHex else {
+        // The neighborhood is asked first who may invite: the
+        // family's own box, which sends it, does not know. Family
+        // founder status must not gate it (Williams ruling, Dec 15).
+        guard let identity = try? currentEnrollmentManager().identity() else {
             foundingError = "Your founder identity is unavailable, so the invite cannot be sent."
             return
         }
@@ -3926,8 +3978,9 @@ public final class AppModel: ObservableObject {
                 foundingError = "Found a neighborhood on your box first."
                 return
             }
-            guard config.neighborhood_founder_pubkey == me else {
+            guard clan.may(.approveFamilies) else {
                 foundingError = "Only the neighborhood founder can send invites."
+                refreshPermissions()
                 return
             }
             cachedClanConfig = config
@@ -3974,20 +4027,17 @@ public final class AppModel: ObservableObject {
             await loadNeighborhoodMembers()
         } catch {
             foundingError = Self.foundingBoxMessage(for: error)
+            askAgainIfRefused(error)
         }
     }
 
     public func acceptFrontDoorInvite(_ invite: FrontDoorInvite) async {
-        guard isFamilyFounder, let me = myPubkeyHex else {
-            foundingError = "Only the invited family founder can accept."
-            return
-        }
         guard let invitedName = invite.invited_household_name,
               !invitedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             foundingError = "This invitation does not name your household, so it cannot be accepted."
             return
         }
-        guard let client = try? primarySignedClient(),
+        guard let me = myPubkeyHex, let client = try? primarySignedClient(),
               let identity = try? currentEnrollmentManager().identity() else {
             foundingError = "Your founder identity or box connection is unavailable, so the invite cannot be accepted."
             return
@@ -4033,15 +4083,12 @@ public final class AppModel: ObservableObject {
             await loadNeighborhoodMembers()
         } catch {
             foundingError = Self.foundingBoxMessage(for: error)
+            askAgainIfRefused(error)
         }
     }
 
     public func declineFrontDoorInvite(_ invite: FrontDoorInvite) async {
-        guard isFamilyFounder, let me = myPubkeyHex else {
-            foundingError = "Only the invited family founder can decline."
-            return
-        }
-        guard let client = try? primarySignedClient(),
+        guard let me = myPubkeyHex, let client = try? primarySignedClient(),
               let identity = try? currentEnrollmentManager().identity() else {
             foundingError = "Your founder identity or box connection is unavailable, so the invite cannot be declined."
             return
@@ -4071,14 +4118,11 @@ public final class AppModel: ObservableObject {
             await loadFrontDoorInbox()
         } catch {
             foundingError = Self.foundingBoxMessage(for: error)
+            askAgainIfRefused(error)
         }
     }
 
     public func redeemFoundingInviteWords() async {
-        guard isFamilyFounder else {
-            foundingError = "Only a family founder can redeem an invite."
-            return
-        }
         guard let client = try? primarySignedClient() else {
             foundingError = "Your box connection is unavailable, so the invite cannot be redeemed."
             return
@@ -4151,15 +4195,12 @@ public final class AppModel: ObservableObject {
             await loadFrontDoorInbox()
         } catch {
             foundingError = Self.foundingBoxMessage(for: error)
+            askAgainIfRefused(error)
         }
     }
 
     public func removeNeighborhoodFamily(_ row: NeighborhoodMemberRow) async {
-        guard isNeighborhoodFounder, let me = myPubkeyHex else {
-            neighborhoodMembersError = "Only the neighborhood founder can remove a family."
-            return
-        }
-        guard let client = signedClient,
+        guard let me = myPubkeyHex, let client = signedClient,
               let identity = try? currentEnrollmentManager().identity() else {
             neighborhoodMembersError = "Your founder identity or box connection is unavailable, so the family cannot be removed."
             return
@@ -4192,17 +4233,17 @@ public final class AppModel: ObservableObject {
             await loadNeighborhoodMembers()
         } catch {
             neighborhoodMembersError = Self.foundingBoxMessage(for: error)
+            askAgainIfRefused(error)
         }
     }
 
     public func withdrawFromNeighborhood() async {
-        guard isClanFamily, isFamilyFounder, let me = myPubkeyHex,
-              let nf = cachedClanConfig?.neighborhood_founder_pubkey
+        guard let nf = cachedClanConfig?.neighborhood_founder_pubkey
                 ?? neighborhoodMembers.first?.neighborhood_founder_pubkey else {
-            neighborhoodMembersError = "Only an active household founder can withdraw, and the neighborhood founder must be known."
+            neighborhoodMembersError = "The neighborhood's details are still loading. Try again in a moment."
             return
         }
-        guard let client = signedClient,
+        guard let me = myPubkeyHex, let client = signedClient,
               let identity = try? currentEnrollmentManager().identity() else {
             neighborhoodMembersError = "Your founder identity or box connection is unavailable, so your family cannot withdraw."
             return
@@ -4230,6 +4271,7 @@ public final class AppModel: ObservableObject {
             await loadNeighborhoodMembers()
         } catch {
             neighborhoodMembersError = Self.foundingBoxMessage(for: error)
+            askAgainIfRefused(error)
         }
     }
 
@@ -4392,13 +4434,13 @@ public final class AppModel: ObservableObject {
     /// Flag counts per kid member for the member-row badge.
     @Published public private(set) var monitoringFlagCounts: [String: Int] = [:]
 
-    /// Loads flag counts for every `user`-role member (best
-    /// effort: a 403 simply leaves no badge).
+    /// Loads flag counts for everyone this person may monitor (best
+    /// effort).
     public func loadMonitoringFlagCounts() async {
         guard !isClanFamily else { monitoringFlagCounts = [:]; return }
         guard let client = signedClient else { return }
         var counts: [String: Int] = [:]
-        for entry in familyRoles where entry.role == .user {
+        for entry in familyRoles where entry.may(.monitor) {
             if let reply = try? await client.getMonitoringFlags(member: entry.member) {
                 counts[entry.member] = reply.flags.count
             }
@@ -5607,14 +5649,6 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Whether this viewer may revoke `target` member's devices:
-    /// founder only, founder never a target. Mirrors the
-    /// monitoring master-switch gate (`canChangeMonitoring`).
-    public func canRevokeDevice(target: FamilyMemberRole) -> Bool {
-        FamilyPermissions.canRevokeDevice(
-            viewerRole: myFamilyRole, viewerMember: myPubkeyHex, target: target)
-    }
-
     /// Devices the box lists for `member`, for the founder
     /// revoke list in their permissions sheet.
     public func householdDevices(forMember member: String) -> [NodeDevice] {
@@ -5625,44 +5659,22 @@ public final class AppModel: ObservableObject {
 
     /// Revokes one device of another member (`POST
     /// /devices/revoke`, founder mode), then reloads so the
-    /// screen shows the box's state. Only the founder may do
-    /// this; the founder is never a valid target, including by
-    /// themself, and there is no self-revocation. The box
-    /// answers "revoked" or "already_revoked"; both are success
-    /// here. Every refusal — local gating or the box's — is
-    /// surfaced in plain words, never swallowed. Returns true
-    /// when the box accepted the revoke.
+    /// screen shows the box's state. The box says whose may be
+    /// revoked and by whom, and answers "revoked" or
+    /// "already_revoked"; both are success here. A refusal is shown
+    /// in its words. Returns true when the box accepted the revoke.
     @discardableResult
     public func revokeDevice(memberPubkey: String, device: NodeDevice) async -> Bool {
-        guard let target = familyRoles.first(where: {
-            $0.member.caseInsensitiveCompare(memberPubkey) == .orderedSame
-        }), canRevokeDevice(target: target) else {
-            let message = "Only the founder can revoke a device."
-            deviceRevokeError = message
-            errorMessage = message
-            return false
-        }
-        guard let client = signedClient else {
-            let message = "Not connected to the family box."
-            deviceRevokeError = message
-            errorMessage = message
-            return false
-        }
         deviceRevokeError = nil
-        do {
+        return await request(failing: { error in
+            deviceRevokeError = FriendlyError.message(for: error)
+            errorMessage = deviceRevokeError
+        }) { client in
             _ = try await client.revokeDevice(
                 memberPubkey: memberPubkey, devicePubkey: device.device_pubkey)
-        } catch {
-            guard client === signedClient else { return false }
-            let message = FriendlyError.message(for: error)
-            deviceRevokeError = message
-            errorMessage = message
-            return false
+            await loadHouseholdMembers()
+            await loadMyDevices()
         }
-        guard client === signedClient else { return false }
-        await loadHouseholdMembers()
-        await loadMyDevices()
-        return true
     }
 
     // MARK: Backup key (brief BK2)
@@ -5700,14 +5712,10 @@ public final class AppModel: ObservableObject {
             backupKeyError = "Choose a passphrase for your backup file."
             return
         }
-        guard signedClient != nil else {
-            backupKeyError = "Not connected to the family box."
-            return
-        }
         let manager = currentEnrollmentManager()
         isBackupKeyBusy = true
         defer { isBackupKeyBusy = false }
-        do {
+        await request(failing: { backupKeyError = Self.backupPlainMessage(for: $0) }) { _ in
             let identity = try activeIdentity()
             let backup = try await manager.registerNewBackupKey()
             let file = try TinyWebBackupFile.make(
@@ -5725,8 +5733,6 @@ public final class AppModel: ObservableObject {
             pendingBackupFileData = data
             pendingBackupFileURL = url
             backupKeyError = nil
-        } catch {
-            backupKeyError = Self.backupPlainMessage(for: error)
         }
     }
 
@@ -5751,23 +5757,16 @@ public final class AppModel: ObservableObject {
     /// Removes the registered backup key (DELETE). Saved backup
     /// files stop working. Failures are plain, never swallowed.
     public func removeBackupKey() async {
-        guard signedClient != nil else {
-            backupKeyError = "Not connected to the family box."
-            return
-        }
         let manager = currentEnrollmentManager()
         isBackupKeyBusy = true
         defer { isBackupKeyBusy = false }
-        do {
+        await request(failing: { backupKeyError = Self.backupPlainMessage(for: $0) }) { _ in
             try await manager.removeBackupKey()
             pendingBackupFileData = nil
             pendingBackupFileURL = nil
             backupKeyError = nil
-        } catch {
-            backupKeyError = Self.backupPlainMessage(for: error)
-            return
+            await loadBackupKeyStatus()
         }
-        await loadBackupKeyStatus()
     }
 
     /// Plain words for backup-file failures; node/transport
@@ -5874,7 +5873,9 @@ public final class AppModel: ObservableObject {
         var fromEndpoint: [NodeAnnouncement] = []
         do {
             let listed = try await client.getAnnouncements()
-            fromEndpoint = listed.sorted { $0.created_at > $1.created_at }
+            guard client === signedClient else { return }
+            announcementsCan = listed.can
+            fromEndpoint = listed.rows.sorted { $0.created_at > $1.created_at }
         } catch { firstError = error }
         var fromRecent: [NodeAnnouncement] = []
         if let deviceHex = meta?.devicePubkey {
@@ -5910,7 +5911,7 @@ public final class AppModel: ObservableObject {
         announcements = Announcements.merge(fromEndpoint, with: fromRecent)
     }
 
-    /// Posts one house-wide announcement (parents only on the box).
+    /// Posts one house-wide announcement. The box says who may.
     public func postAnnouncement(text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -5921,18 +5922,8 @@ public final class AppModel: ObservableObject {
             intercomNotice = "That announcement is too long."
             return
         }
-        guard canPostAnnouncement else {
-            intercomNotice = isClanFamily
-                ? "Only a family's founder can post announcements in the neighborhood."
-                : "Only parents can use the intercom."
-            return
-        }
-        guard let client = signedClient else {
-            intercomNotice = "Not connected to the family box."
-            return
-        }
         intercomNotice = nil
-        do {
+        await request(failing: { intercomNotice = FriendlyError.message(for: $0) }) { client in
             let identity = try activeIdentity()
             let bytes = try Announcements.buildEnvelope(
                 text: trimmed,
@@ -5943,8 +5934,6 @@ public final class AppModel: ObservableObject {
                 announcementDismissStore.clearDismissed(familyId: familyId)
             }
             await loadAnnouncements()
-        } catch {
-            intercomNotice = FriendlyError.message(for: error)
         }
     }
 
@@ -5956,13 +5945,6 @@ public final class AppModel: ObservableObject {
 
     // MARK: Chore chart
 
-    /// True when this phone belongs to the kid a chore is
-    /// assigned to (the only member the box lets mark it done).
-    public func isMyChore(_ chore: NodeChore) -> Bool {
-        guard let me = myPubkeyHex else { return false }
-        return me.lowercased() == chore.kid_pubkey.lowercased()
-    }
-
     /// Fetches `GET /chores`. A failure keeps the last-good chart
     /// and records `choresError` — the chart must show itself
     /// unavailable in plain words, never as "no chores".
@@ -5972,7 +5954,8 @@ public final class AppModel: ObservableObject {
         do {
             let fetched = try await client.getChores()
             guard client === signedClient else { return }
-            chores = fetched
+            chores = fetched.rows
+            choresCan = fetched.can
             choresError = nil
         } catch {
             guard client === signedClient else { return }
@@ -5981,8 +5964,8 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Adds a chore for one kid (parents only — the box enforces
-    /// it too, and a refusal lands in `choreNotice` in plain words).
+    /// Adds a chore for one kid. The box says who may; a refusal
+    /// lands in `choreNotice` in plain words.
     public func createChore(title: String, kidPubkeyHex: String, repeatKind: ChoreRepeat) async {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -5997,24 +5980,14 @@ public final class AppModel: ObservableObject {
             choreNotice = "Choose who the chore is for."
             return
         }
-        guard iAmHouseholdParent else {
-            choreNotice = "Only parents can add chores."
-            return
-        }
-        guard let client = signedClient else {
-            choreNotice = "Not connected to the family box."
-            return
-        }
         choreNotice = nil
-        do {
+        await request(failing: { choreNotice = FriendlyError.message(for: $0) }) { client in
             let identity = try activeIdentity()
             let bytes = try Chores.buildDefinitionEnvelope(
                 title: trimmed, kidPubkeyHex: kidPubkeyHex,
                 repeatKind: repeatKind, identity: identity)
             try await client.submitChoreDefinition(bytes)
             await loadChores()
-        } catch {
-            choreNotice = FriendlyError.message(for: error)
         }
     }
 
@@ -6038,36 +6011,16 @@ public final class AppModel: ObservableObject {
         await postChoreUpdate(chore, action: .delete)
     }
 
-    /// Posts one type-182 update and refreshes the chart. The UI
-    /// only offers each action to the member the box allows, but
-    /// the box is the real gate: any refusal surfaces here in
-    /// plain words instead of failing silently.
+    /// Posts one type-182 update and refreshes the chart. Any
+    /// refusal surfaces here in the box's words.
     private func postChoreUpdate(_ chore: NodeChore, action: ChoreUpdateAction) async {
-        switch action {
-        case .markDone:
-            guard isMyChore(chore) else {
-                choreNotice = "Only \(userName(forPubkeyHex: chore.kid_pubkey)) can mark this chore done."
-                return
-            }
-        case .confirm, .reopen, .delete:
-            guard iAmHouseholdParent else {
-                choreNotice = "Only parents can check chores."
-                return
-            }
-        }
-        guard let client = signedClient else {
-            choreNotice = "Not connected to the family box."
-            return
-        }
         choreNotice = nil
-        do {
+        await request(failing: { choreNotice = FriendlyError.message(for: $0) }) { client in
             let identity = try activeIdentity()
             let bytes = try Chores.buildUpdateEnvelope(
                 choreId: chore.chore_id, action: action, identity: identity)
             try await client.submitChoreUpdate(bytes)
             await loadChores()
-        } catch {
-            choreNotice = FriendlyError.message(for: error)
         }
     }
 

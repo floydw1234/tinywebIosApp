@@ -113,67 +113,6 @@ final class FamilyPermissionsTests: XCTestCase {
         XCTAssertEqual(monitoring, FamilyMonitoring(enabled: true, setBy: "aa11", updatedAt: 1_700_000_000))
     }
 
-    // MARK: Who may manage whom (mirrors the box)
-
-    private let founder = FamilyMemberRole(member: "aa", name: "Founder", role: .founder)
-    private let superUser = FamilyMemberRole(member: "bb", name: "Super", role: .superUser)
-    private let member = FamilyMemberRole(member: "cc", name: "Member", role: .user)
-    private let fledgling = FamilyMemberRole(member: "dd", name: "Fledgling", role: .fledgling)
-
-    func testFounderManagesEveryoneButSelfAndFounder() {
-        XCTAssertTrue(FamilyPermissions.canManage(viewerRole: .founder, viewerMember: "aa", target: superUser))
-        XCTAssertTrue(FamilyPermissions.canManage(viewerRole: .founder, viewerMember: "aa", target: member))
-        XCTAssertTrue(FamilyPermissions.canManage(viewerRole: .founder, viewerMember: "aa", target: fledgling))
-        XCTAssertFalse(FamilyPermissions.canManage(viewerRole: .founder, viewerMember: "aa", target: founder))
-    }
-
-    func testSuperUserManagesOnlyNonAdminsAndNeverSelf() {
-        XCTAssertTrue(FamilyPermissions.canManage(viewerRole: .superUser, viewerMember: "bb", target: member))
-        XCTAssertTrue(FamilyPermissions.canManage(viewerRole: .superUser, viewerMember: "bb", target: fledgling))
-        XCTAssertFalse(FamilyPermissions.canManage(viewerRole: .superUser, viewerMember: "bb", target: superUser))
-        XCTAssertFalse(FamilyPermissions.canManage(viewerRole: .superUser, viewerMember: "bb", target: founder))
-    }
-
-    func testNonAdminsManageNobody() {
-        XCTAssertFalse(FamilyPermissions.canManage(viewerRole: .user, viewerMember: "cc", target: fledgling))
-        XCTAssertFalse(FamilyPermissions.canManage(viewerRole: .fledgling, viewerMember: "dd", target: member))
-        XCTAssertFalse(FamilyPermissions.canManage(viewerRole: nil, viewerMember: nil, target: member))
-    }
-
-    func testAssignableRolesByViewer() {
-        XCTAssertEqual(FamilyPermissions.assignableRoles(by: .founder), [.superUser, .user, .fledgling])
-        XCTAssertEqual(FamilyPermissions.assignableRoles(by: .superUser), [.user, .fledgling])
-        XCTAssertEqual(FamilyPermissions.assignableRoles(by: .user), [])
-        XCTAssertEqual(FamilyPermissions.assignableRoles(by: nil), [])
-    }
-
-    func testVisibilityOnlyForKidTargetsByAdmins() {
-        XCTAssertTrue(FamilyPermissions.canChangeVisibility(viewerRole: .founder, target: member))
-        XCTAssertTrue(FamilyPermissions.canChangeVisibility(viewerRole: .superUser, target: member))
-        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .founder, target: fledgling))
-        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .superUser, target: fledgling))
-        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .founder, target: superUser))
-        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .founder, target: founder))
-        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .user, target: member))
-    }
-
-    func testRemoveRulesAndFounderIsNeverRemovable() {
-        XCTAssertTrue(FamilyPermissions.canRemove(viewerRole: .founder, viewerMember: "aa", target: superUser))
-        XCTAssertTrue(FamilyPermissions.canRemove(viewerRole: .founder, viewerMember: "aa", target: member))
-        XCTAssertTrue(FamilyPermissions.canRemove(viewerRole: .superUser, viewerMember: "bb", target: fledgling))
-        XCTAssertFalse(FamilyPermissions.canRemove(viewerRole: .superUser, viewerMember: "bb", target: member))
-        XCTAssertFalse(FamilyPermissions.canRemove(viewerRole: .superUser, viewerMember: "bb", target: superUser))
-        XCTAssertFalse(FamilyPermissions.canRemove(viewerRole: .founder, viewerMember: "aa", target: founder))
-        XCTAssertFalse(FamilyPermissions.canRemove(viewerRole: .user, viewerMember: "cc", target: fledgling))
-    }
-
-    func testOnlyFounderChangesMonitoring() {
-        XCTAssertTrue(FamilyPermissions.canChangeMonitoring(viewerRole: .founder))
-        XCTAssertFalse(FamilyPermissions.canChangeMonitoring(viewerRole: .superUser))
-        XCTAssertFalse(FamilyPermissions.canChangeMonitoring(viewerRole: .user))
-        XCTAssertFalse(FamilyPermissions.canChangeMonitoring(viewerRole: nil))
-    }
-
     // MARK: Client shapes (stub transport)
 
     private func identity() throws -> TinyWebIdentity {

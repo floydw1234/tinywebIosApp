@@ -111,6 +111,18 @@ struct NeighborhoodInviteCard: View {
     }
 }
 
+/// The invite card for one neighborhood, once that neighborhood says
+/// this person may invite families to it.
+struct NeighborhoodInviteIfAllowed: View {
+    @ObservedObject var hood: AppModel
+
+    var body: some View {
+        if hood.neighborhoodCan.may(.approveFamilies) {
+            NeighborhoodInviteCard(model: hood)
+        }
+    }
+}
+
 struct FrontDoorInboxCard: View {
     @ObservedObject var model: AppModel
     let viewModel: FrontDoorInboxViewModel
@@ -146,7 +158,6 @@ struct FrontDoorInboxCard: View {
                 .disabled(model.isFoundingBusy)
             }
         }
-        .task { await model.loadFrontDoorInbox() }
     }
 
     @ViewBuilder
@@ -205,7 +216,7 @@ struct NeighborhoodMembersCard: View {
                                 Text(row.status).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if model.isNeighborhoodFounder,
+                            if row.may(.remove),
                                row.household_founder_pubkey != model.myPubkeyHex,
                                row.status == "active" || row.status == "pending" {
                                 Button("Remove", role: .destructive) {
@@ -244,7 +255,7 @@ struct NeighborhoodMembersCard: View {
                         Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.")
                     }
                 }
-                if model.isNeighborhoodFounder {
+                if model.neighborhoodCan.may(.approveFamilies) {
                     NeighborhoodInviteCard(model: model)
                 }
             }

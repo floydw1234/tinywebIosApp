@@ -46,7 +46,7 @@ final class ChoresTests: XCTestCase {
             },
             now: { Date(timeIntervalSince1970: 1_700_000_000) }
         )
-        let chores = try await client.getChores()
+        let chores = try await client.getChores().rows
         XCTAssertTrue(capturedPath?.hasSuffix("/chores") == true)
         XCTAssertEqual(chores.count, 1)
         let chore = chores[0]

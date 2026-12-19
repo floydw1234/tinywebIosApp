@@ -94,13 +94,15 @@ struct BackupKeyCard: View {
         .disabled(model.isBackupKeyBusy)
         Text("Replacing makes a fresh backup key. Your old backup file stops working — save the new file when asked.")
             .font(.caption).foregroundStyle(.secondary)
-        Button(role: .destructive) {
-            showRemoveConfirm = true
-        } label: {
-            Text("Remove").frame(maxWidth: .infinity)
+        if status.may(.clear) {
+            Button(role: .destructive) {
+                showRemoveConfirm = true
+            } label: {
+                Text("Remove").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glass)
+            .disabled(model.isBackupKeyBusy)
         }
-        .buttonStyle(.glass)
-        .disabled(model.isBackupKeyBusy)
     }
 
     @ViewBuilder

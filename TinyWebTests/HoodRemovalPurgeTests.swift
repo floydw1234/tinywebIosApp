@@ -11,6 +11,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
     private final class Capture {
         var membersJSON = #"{"members":[]}"#
         var clanJSON = #"{"clan_config":null,"members":[]}"#
+        var visitsJSON = #"{"visits":[]}"#
         /// The family's `/family/roles` reply, given this phone's key;
         /// nil = this phone is the founder.
         var rolesJSON: ((String) -> String)?
@@ -47,7 +48,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
                     reply = (200, Data(#"{"visit_id":"v1","visitor_member_pubkey":"aa","visitor_household_founder_pubkey":"bb","host_household_founder_pubkey":"cc","status":"pending","knocked_at":1,"knock_signature":"ss"}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/visits") {
                     capture.visitsQuery = request.url?.query
-                    reply = (200, Data(#"{"visits":[]}"#.utf8))
+                    reply = (200, Data(capture.visitsJSON.utf8))
                 } else if path.hasSuffix("/d/hood/family/roles") {
                     // As the box answers: a neighborhood dataset has no users
                     // of its own, so its roles list is empty.
@@ -421,87 +422,52 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertEqual(hood.streetVisitError, AppModel.familyNotLoadedForKnock)
     }
 
-    // MARK: - Neighborhood standing comes from the family's own roles
+    // MARK: - What this person may do here is the box's to say
 
-    /// `/family/roles` with founder `founder` and this phone in `role`.
-    private func rolesWithMe(as role: String, founder: String) -> (String) -> String {
-        { me in
-            "{\"members\":[{\"member_pubkey\":\"\(founder)\",\"username\":\"Dad\",\"role\":\"founder\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(me)\",\"username\":\"Me\",\"role\":\"\(role)\",\"membership_kind\":\"resident\"}]}"
-        }
+    private func visitJSON(_ id: String, canDecide: Bool) -> String {
+        "{\"visit_id\":\"\(id)\",\"visitor_member_pubkey\":\"aa\",\"visitor_household_founder_pubkey\":\"bb\",\"host_household_founder_pubkey\":\"cc\",\"status\":\"pending\",\"knocked_at\":1,\"knock_signature\":\"ss\",\"capabilities\":{\"can_decide\":\(canDecide),\"can_end\":false}}"
     }
 
-    /// A neighborhood model with the hood's (empty) roles loaded and
-    /// the member list in, as on screen.
+    /// A plain member the box says yes to gets every control; their
+    /// role is not consulted.
     @MainActor
-    private func openHood(_ capture: Capture, familyFounder: String) async throws -> (hood: AppModel, myHex: String) {
-        let (model, myHex, _, _) = try await makeModel(capture: capture)
-        let founder = familyFounder.isEmpty ? myHex : familyFounder
-        capture.membersJSON = "{\"members\":[\(rowJSON(founder, name: "Mine", nf: founder, status: "active"))]}"
-        capture.clanJSON = clanJSON(founder: founder)
-        let hood = try XCTUnwrap(hoodModel(model))
-        await hood.loadFamilyPermissions()
-        XCTAssertTrue(hood.familyRoles.isEmpty, "the neighborhood dataset has no roles of its own")
-        await hood.loadNeighborhoodMembers()
-        return (hood, myHex)
-    }
-
-    /// The family founder may announce, sees knocks at the family's
-    /// door, and may withdraw the family.
-    @MainActor
-    func testFamilyFounderIsNeighborhoodAdmin() async throws {
-        let capture = Capture()
-        let (hood, myHex) = try await openHood(capture, familyFounder: "")
-        XCTAssertEqual(hood.myFamilyRole, .founder)
-        XCTAssertTrue(hood.isClanAdmin)
-        XCTAssertTrue(hood.canPostAnnouncement)
-        XCTAssertTrue(hood.canWithdrawFromNeighborhood)
-        XCTAssertEqual(capture.visitsQuery, "host_household_founder_pubkey=\(myHex)",
-                       "the founder's door list loads")
-    }
-
-    /// A family super user sees and answers knocks at the family's door
-    /// (the box's host approvers), but may not announce or withdraw:
-    /// in the neighborhood the box counts them as a plain member.
-    @MainActor
-    func testFamilySuperUserAnswersKnocksButDoesNotAnnounce() async throws {
+    func testNeighborhoodControlsFollowTheBoxNotTheRole() async throws {
         let capture = Capture()
         let founderHex = String(repeating: "d", count: 64)
-        capture.rolesJSON = rolesWithMe(as: "super_user", founder: founderHex)
-        let (hood, _) = try await openHood(capture, familyFounder: founderHex)
-        XCTAssertEqual(hood.myFamilyRole, .superUser)
-        XCTAssertTrue(hood.isClanAdmin)
+        capture.rolesJSON = rolesWithFounder(founderHex)
+        let (model, _, _, _) = try await makeModel(capture: capture)
+        let row = rowJSON(founderHex, name: "Mine", nf: founderHex, status: "active").dropLast()
+        capture.membersJSON = "{\"capabilities\":{\"can_approve_families\":true},\"members\":[\(row),\"capabilities\":{\"can_remove\":true,\"can_withdraw\":true}}]}"
+        capture.clanJSON = clanJSON(founder: founderHex)
+        capture.visitsJSON = "{\"visits\":[\(visitJSON("v1", canDecide: true)),\(visitJSON("v2", canDecide: false))]}"
+        let hood = try XCTUnwrap(hoodModel(model))
+        await hood.loadNeighborhoodMembers()
+
+        XCTAssertEqual(hood.myFamilyRole, .user)
+        XCTAssertTrue(hood.neighborhoodCan.may(.approveFamilies))
+        XCTAssertTrue(hood.canWithdrawFromNeighborhood)
+        XCTAssertEqual(hood.neighborhoodMembers.first?.may(.remove), true)
+        XCTAssertEqual(hood.forgetNeighborhoodButtonTitle, "Dissolve neighborhood")
         XCTAssertEqual(capture.visitsQuery, "host_household_founder_pubkey=\(founderHex)",
                        "the door list is the family's, by its founder")
-        XCTAssertFalse(hood.canPostAnnouncement)
-        XCTAssertFalse(hood.canWithdrawFromNeighborhood)
+        XCTAssertEqual(hood.hostPendingVisits.map(\.visit_id), ["v1"], "only knocks this person may answer")
     }
 
-    /// An ordinary member or a kid gets no admin actions.
+    /// The family's founder, on a box that says nothing, gets nothing.
     @MainActor
-    func testFamilyMemberAndKidAreNotNeighborhoodAdmins() async throws {
-        for role in ["user", "fledgling"] {
-            let capture = Capture()
-            let founderHex = String(repeating: "d", count: 64)
-            capture.rolesJSON = rolesWithMe(as: role, founder: founderHex)
-            let (hood, _) = try await openHood(capture, familyFounder: founderHex)
-            XCTAssertFalse(hood.isClanAdmin, role)
-            XCTAssertFalse(hood.canPostAnnouncement, role)
-            XCTAssertFalse(hood.canWithdrawFromNeighborhood, role)
-            XCTAssertNil(capture.visitsQuery, "\(role): no door list")
-        }
-    }
-
-    /// With the family's roles not known, nobody is an admin.
-    @MainActor
-    func testUnknownFamilyRoleGivesNoNeighborhoodAdmin() async throws {
+    func testFounderWithoutAYesFromTheBoxGetsNoControls() async throws {
         let capture = Capture()
-        capture.rolesJSON = { _ in #"{"members":[]}"# }
-        let (hood, _) = try await openHood(capture, familyFounder: String(repeating: "d", count: 64))
-        XCTAssertNil(hood.myFamilyRole)
-        XCTAssertFalse(hood.isClanAdmin)
-        XCTAssertFalse(hood.canPostAnnouncement)
+        let (model, myHex, _, _) = try await makeModel(capture: capture)
+        capture.membersJSON = "{\"members\":[\(rowJSON(myHex, name: "Mine", nf: myHex, status: "active"))]}"
+        capture.clanJSON = clanJSON(founder: myHex)
+        capture.visitsJSON = "{\"visits\":[\(visitJSON("v1", canDecide: false))]}"
+        let hood = try XCTUnwrap(hoodModel(model))
+        await hood.loadNeighborhoodMembers()
+
+        XCTAssertEqual(hood.myFamilyRole, .founder)
+        XCTAssertEqual(hood.neighborhoodCan, .nothing)
         XCTAssertFalse(hood.canWithdrawFromNeighborhood)
-        XCTAssertNil(capture.visitsQuery)
+        XCTAssertTrue(hood.hostPendingVisits.isEmpty)
     }
 
     func testStaleCheckIgnoresUnknownIdentityAndRemovedRows() {

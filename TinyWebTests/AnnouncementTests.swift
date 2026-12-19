@@ -97,21 +97,6 @@ final class AnnouncementTests: XCTestCase {
         XCTAssertEqual(Announcements.merge([endpoint], with: [recent]).count, 1)
     }
 
-    func testParentDetectionFromFlatRoles() {
-        // Flat roles decide parenthood; parent links are ignored,
-        // so a founder with a recorded parent is still a parent and
-        // a plain user with no parents is not.
-        let roles = [
-            FamilyMemberRole(member: "aa", name: "Mom", role: .founder),
-            FamilyMemberRole(member: "bb", name: "Kid", role: .user),
-            FamilyMemberRole(member: "cc", name: "Gran", role: .superUser),
-        ]
-        XCTAssertTrue(HouseholdMembers.isParent(memberHex: "aa", in: roles))
-        XCTAssertFalse(HouseholdMembers.isParent(memberHex: "bb", in: roles))
-        XCTAssertTrue(HouseholdMembers.isParent(memberHex: "cc", in: roles))
-        XCTAssertFalse(HouseholdMembers.isParent(memberHex: "dd", in: roles))
-    }
-
     func testBannerDismissesOnlyMatchingNewest() {
         let a = NodeAnnouncement(
             announcement_id: "01", text: "old", member_pubkey: "aa", created_at: 1)
@@ -171,7 +156,7 @@ final class AnnouncementTests: XCTestCase {
             }
             return (404, Data(#"{"error":"no"}"#.utf8))
         }.withIdentity(identity)
-        let list = try await client.getAnnouncements()
+        let list = try await client.getAnnouncements().rows
         XCTAssertEqual(list.count, 1)
         XCTAssertEqual(list[0].text, "hi")
         XCTAssertEqual(list[0].member_pubkey, "aa11")

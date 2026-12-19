@@ -76,7 +76,7 @@ struct NeighborhoodHomeView: View {
         }
         .navigationTitle(model.neighborhood?.displayLabel ?? "Neighborhood")
         .toolbar {
-            if model.canPostAnnouncement {
+            if model.announcementsCan.may(.post) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         model.intercomNotice = nil

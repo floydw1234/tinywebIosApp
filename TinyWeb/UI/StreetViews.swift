@@ -20,7 +20,7 @@ struct StreetView: View {
                     if let notice = model.streetVisitNotice {
                         Text(notice).font(.footnote).foregroundStyle(.tint)
                     }
-                    if model.isClanAdmin, !model.hostPendingVisits.isEmpty {
+                    if !model.hostPendingVisits.isEmpty {
                         Text("Knocks at your door").font(.headline)
                         ForEach(model.hostPendingVisits) { visit in
                             hostPendingCard(visit)

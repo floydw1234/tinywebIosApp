@@ -155,16 +155,6 @@ public final class AnnouncementDismissStore {
     }
 }
 
-/// Household parent checks from the flat family roles
-/// (`GET /family/roles`). Parents are founders and super users —
-/// the box's `is_household_parent` rule; parent links are ignored
-/// by the box and must not drive any local decision.
-public enum HouseholdMembers {
-    public static func isParent(memberHex: String, in roles: [FamilyMemberRole]) -> Bool {
-        FamilyPermissions.role(of: memberHex, in: roles)?.isAdmin == true
-    }
-}
-
 /// Which announcement to show on the house home screen: the newest
 /// item unless that exact id was dismissed on this phone.
 public enum HouseAnnouncements {
@@ -314,16 +304,6 @@ public enum NeighborhoodPolicy {
     public static func showsPhotoWall(isClan: Bool) -> Bool { true }
     public static func showsEvents(isClan: Bool) -> Bool { true }
     public static func showsAnnouncements(isClan: Bool) -> Bool { true }
-
-    /// Announcements: household parents (founder or super user) at
-    /// home. In a neighborhood, only a member family's founder: the box
-    /// gives family founders the neighborhood founder role and every
-    /// other family member the plain member role, and lets only admins
-    /// post (`is_parent_class_member` on a neighborhood dataset). The
-    /// role passed in is always the person's role in their own family.
-    public static func canPostAnnouncement(isClan: Bool, role: FamilyRole?) -> Bool {
-        isClan ? role == .founder : role?.isAdmin == true
-    }
 
     /// Dec 9 carry rule: a kid's home visibility level carries
     /// into the Neighborhood only when surveillance is enabled

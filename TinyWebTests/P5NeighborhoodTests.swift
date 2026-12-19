@@ -94,21 +94,6 @@ final class P5NeighborhoodTests: XCTestCase {
         XCTAssertTrue(NeighborhoodPolicy.showsGameRoom(isClan: false))
     }
 
-    func testAnnouncementAuthorizationReadsActiveRoster() {
-        // In a neighborhood only a member family's founder may announce:
-        // the box gives family founders the founder role there and every
-        // other family member the plain member role. At home, parents
-        // (founder or super user) may.
-        XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .founder))
-        XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .superUser))
-        XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: false, role: .superUser))
-        XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .user))
-        XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: .fledgling))
-        XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: true, role: nil))
-        XCTAssertTrue(NeighborhoodPolicy.canPostAnnouncement(isClan: false, role: .founder))
-        XCTAssertFalse(NeighborhoodPolicy.canPostAnnouncement(isClan: false, role: .user))
-    }
-
     func testDec9VisibilityCarryRule() {
         // Carries only when surveillance is enabled for that kid:
         // master on AND Monitored on. Every other case: none.
@@ -213,6 +198,9 @@ final class P5NeighborhoodTests: XCTestCase {
             if path.hasSuffix("/family/monitoring") {
                 return (200, Data(#"{"enabled":false}"#.utf8))
             }
+            if path.hasSuffix("/content/submit") {
+                return (403, Data(#"{"error":"Only a family's founder can post announcements in the neighborhood","code":"founder_only"}"#.utf8))
+            }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
         // Rebuild with the SAME member keys so myPubkeyHex matches.
@@ -244,9 +232,8 @@ final class P5NeighborhoodTests: XCTestCase {
         await hood.refreshAll()
 
         XCTAssertTrue(hood.isClanFamily)
-        XCTAssertEqual(hood.myFamilyRole, .user, "refused as a known member, not for want of a role")
-        XCTAssertFalse(hood.isClanAdmin)
-        XCTAssertFalse(hood.canPostAnnouncement)
+        XCTAssertEqual(hood.myFamilyRole, .user)
+        XCTAssertFalse(hood.announcementsCan.may(.post))
         XCTAssertFalse(hood.showsBedroomRooms)
         XCTAssertTrue(hood.houseLayout.bedrooms.isEmpty)
         // Clan permissions load fetched roles only — no
@@ -256,13 +243,13 @@ final class P5NeighborhoodTests: XCTestCase {
         XCTAssertTrue(hood.familyVisibility.isEmpty)
         XCTAssertNil(hood.familyMonitoring)
 
-        // A clan member cannot announce (clan-admins-only).
+        // The box refuses, and its words are shown.
         await hood.postAnnouncement(text: "Hello neighborhood")
-        XCTAssertEqual(hood.intercomNotice, "Only a family's founder can post announcements in the neighborhood.")
+        XCTAssertEqual(hood.intercomNotice, "Only a family's founder can post announcements in the neighborhood")
     }
 
     @MainActor
-    func testClanAdminCanAnnounceAndHomeParentRuleUnchanged() async throws {
+    func testWhoeverTheBoxAllowsCanAnnounce() async throws {
         final class Seen: @unchecked Sendable { var submitted = 0 }
         let seen = Seen()
         let member = try SodiumKit.generateSignKeyPair()
@@ -284,7 +271,7 @@ final class P5NeighborhoodTests: XCTestCase {
                 return (200, Data(#"{"enabled":false}"#.utf8))
             }
             if path.hasSuffix("/announcements") {
-                return (200, Data(#"{"announcements":[]}"#.utf8))
+                return (200, Data(#"{"announcements":[],"capabilities":{"can_post":true}}"#.utf8))
             }
             if path.contains("/content/recent") || path.contains("/content/submit")
                 || request.httpMethod == "POST" {
@@ -319,14 +306,13 @@ final class P5NeighborhoodTests: XCTestCase {
         let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
         await hood.refreshAll()
         XCTAssertEqual(hood.myFamilyRole, .founder)
-        XCTAssertTrue(hood.isClanAdmin)
-        XCTAssertTrue(hood.canPostAnnouncement)
+        XCTAssertTrue(hood.announcementsCan.may(.post))
         await hood.postAnnouncement(text: "Block party Saturday")
         XCTAssertNil(hood.intercomNotice)
     }
 
     @MainActor
-    func testHomeFamilyKeepsBedroomsAndParentIntercom() async throws {
+    func testHomeFamilyKeepsBedrooms() async throws {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
@@ -369,8 +355,6 @@ final class P5NeighborhoodTests: XCTestCase {
         await model.loadFamilyPermissions()
         XCTAssertFalse(model.isClanFamily)
         XCTAssertTrue(model.showsBedroomRooms)
-        XCTAssertTrue(model.canPostAnnouncement)
-        XCTAssertTrue(model.iAmHouseholdParent)
     }
 
     @MainActor

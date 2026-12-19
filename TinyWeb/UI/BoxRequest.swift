@@ -26,8 +26,15 @@ extension AppModel {
             return true
         } catch {
             show(error)
+            askAgainIfRefused(error)
             return false
         }
+    }
+
+    /// The box said no, so what this phone held about who may do
+    /// what is out of date.
+    func askAgainIfRefused(_ error: Error) {
+        if (error as? TinyWebClientError)?.status == 403 { refreshPermissions() }
     }
 
     /// The same, failing into the app-wide error banner.

@@ -91,7 +91,7 @@ final class DeviceRevokeTests: XCTestCase {
             if path.hasSuffix("/family/roles") {
                 let json = "{\"members\":["
                     + "{\"member_pubkey\":\"\(founderMember)\",\"username\":\"Founder\",\"role\":\"founder\"},"
-                    + "{\"member_pubkey\":\"\(DeviceRevokeTests.otherMember)\",\"username\":\"Kid\",\"role\":\"user\"}]}"
+                    + "{\"member_pubkey\":\"\(DeviceRevokeTests.otherMember)\",\"username\":\"Kid\",\"role\":\"user\",\"capabilities\":{\"can_revoke_devices\":true}}]}"
                 return (200, Data(json.utf8))
             }
             if path.hasSuffix("/family/visibility") {
@@ -213,37 +213,6 @@ final class DeviceRevokeTests: XCTestCase {
                        "a failed reload must not masquerade as no devices")
     }
 
-    // MARK: Gating (mirrors the monitoring master switch)
-
-    func testOnlyTheFounderCanRevokeAndNeverTheFounder() {
-        let founder = FamilyMemberRole(member: "aa", role: .founder)
-        let superUser = FamilyMemberRole(member: "bb", role: .superUser)
-        let member = FamilyMemberRole(member: "cc", role: .user)
-        let fledgling = FamilyMemberRole(member: "dd", role: .fledgling)
-        XCTAssertTrue(FamilyPermissions.canRevokeDevices(viewerRole: .founder))
-        XCTAssertFalse(FamilyPermissions.canRevokeDevices(viewerRole: .superUser))
-        XCTAssertFalse(FamilyPermissions.canRevokeDevices(viewerRole: .user))
-        XCTAssertFalse(FamilyPermissions.canRevokeDevices(viewerRole: .fledgling))
-        XCTAssertFalse(FamilyPermissions.canRevokeDevices(viewerRole: nil))
-        XCTAssertTrue(FamilyPermissions.canRevokeDevice(
-            viewerRole: .founder, viewerMember: "aa", target: superUser))
-        XCTAssertTrue(FamilyPermissions.canRevokeDevice(
-            viewerRole: .founder, viewerMember: "aa", target: member))
-        XCTAssertTrue(FamilyPermissions.canRevokeDevice(
-            viewerRole: .founder, viewerMember: "aa", target: fledgling))
-        XCTAssertFalse(FamilyPermissions.canRevokeDevice(
-            viewerRole: .founder, viewerMember: "aa", target: founder),
-            "the founder is never a revoke target, even by themself")
-        XCTAssertFalse(FamilyPermissions.canRevokeDevice(
-            viewerRole: .superUser, viewerMember: "bb", target: member),
-            "no parent/super-user revocation")
-        XCTAssertFalse(FamilyPermissions.canRevokeDevice(
-            viewerRole: .user, viewerMember: "cc", target: member),
-            "no self-revocation")
-        XCTAssertFalse(FamilyPermissions.canRevokeDevice(
-            viewerRole: nil, viewerMember: nil, target: member))
-    }
-
     // MARK: Founder revoking another member's device
 
     @MainActor
@@ -252,7 +221,7 @@ final class DeviceRevokeTests: XCTestCase {
         let model = await founderModelWithDevices(box: box)
         XCTAssertTrue(model.isFamilyFounder)
         let target = model.familyRoles.first { $0.member == Self.otherMember }!
-        XCTAssertTrue(model.canRevokeDevice(target: target))
+        XCTAssertTrue(target.may(.revokeDevices))
         let device = model.householdDevices(forMember: Self.otherMember)[0]
         let loadsBefore = box.householdLoads
         let ok = await model.revokeDevice(memberPubkey: Self.otherMember, device: device)
@@ -301,35 +270,14 @@ final class DeviceRevokeTests: XCTestCase {
             model.householdDevices(forMember: Self.otherMember).first?.status, "active")
     }
 
+    /// The box sends no yes for the founder's own devices.
     @MainActor
-    func testFounderIsNeverARevokeTargetEvenByThemself() async {
+    func testNoYesFromTheBoxMeansNoRevoke() async {
         let box = StubBox()
         let model = await founderModelWithDevices(box: box)
         let founder = model.familyRoles.first { $0.role == .founder }!
-        XCTAssertFalse(model.canRevokeDevice(target: founder))
-        let ownDevice = model.householdDevices(forMember: founder.member)[0]
-        let ok = await model.revokeDevice(memberPubkey: founder.member, device: ownDevice)
-        XCTAssertFalse(ok)
-        XCTAssertTrue(box.revokeBodies.isEmpty,
-                      "the founder's own device must never be revoked from the app")
-        XCTAssertNotNil(model.deviceRevokeError)
-        XCTAssertNotNil(model.errorMessage)
-    }
-
-    @MainActor
-    func testRevokeWithoutLoadedFounderRoleIsRefusedLocally() async {
-        let box = StubBox()
-        let model = await enrolledModel(box: box)
-        // Roles were never loaded, so the viewer is not known to
-        // be the founder: the gate stays closed, like the
-        // monitoring master switch with no role loaded.
-        let device = NodeDevice(
-            device_pubkey: Self.otherDevice, label: "Kid iPhone", status: "active",
-            issued_at: 1, expires_at: 0, revoked_at: nil)
-        let ok = await model.revokeDevice(memberPubkey: Self.otherMember, device: device)
-        XCTAssertFalse(ok)
-        XCTAssertTrue(box.revokeBodies.isEmpty)
-        XCTAssertEqual(model.deviceRevokeError, "Only the founder can revoke a device.")
+        XCTAssertFalse(founder.may(.revokeDevices))
+        XCTAssertTrue(founder.can.isEmpty, "nothing to open for this person")
     }
 
     // MARK: Client wire shape

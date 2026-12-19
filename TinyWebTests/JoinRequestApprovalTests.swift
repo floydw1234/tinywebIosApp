@@ -331,32 +331,4 @@ final class JoinRequestApprovalTests: XCTestCase {
             model.joinApprovalError(for: nearby),
             "A fledgling needs a sponsor: pick a sponsor first.")
     }
-
-    @MainActor
-    func testApproveNearbyJoinSuperUserBlockedForNonFounder() async throws {
-        let store = InMemoryEnrollmentStore()
-        _ = try makeParent(store: store)
-        let client = stubClient { _ in
-            XCTFail("approve must not run for super user from a non-founder")
-            return (404, Data(#"{"error":"unexpected"}"#.utf8))
-        }
-        let model = makeModel(store: store, client: client)
-        let pending = PendingJoiner(
-            code: "abc123",
-            displayName: "Alex",
-            deviceLabel: "Kid iPhone",
-            memberPubkey: String(repeating: "a", count: 64),
-            devicePubkey: String(repeating: "b", count: 64),
-            certHash: String(repeating: "c", count: 64),
-            expiresAt: 4_102_444_800)
-        let nearby = NearbyJoiner(
-            pending: pending, peripheralId: UUID(), displayName: "Alex", rssi: -50)
-
-        await model.approveNearbyJoin(nearby, role: .superUser)
-
-        XCTAssertEqual(
-            model.joinApprovalError(for: nearby),
-            "Only the founder can add a super user.")
-    }
-
 }

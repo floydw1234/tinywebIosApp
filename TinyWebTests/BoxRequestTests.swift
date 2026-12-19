@@ -81,6 +81,21 @@ final class BoxRequestTests: XCTestCase {
         XCTAssertFalse(removed)
         await model.setRemoteAdd(enabled: true)
         XCTAssertEqual(model.remoteInviteError, FriendlyError.notConnected)
+        await model.postAnnouncement(text: "dinner")
+        XCTAssertEqual(model.intercomNotice, FriendlyError.notConnected)
+        await model.createChore(title: "Tidy", kidPubkeyHex: member, repeatKind: .none)
+        XCTAssertEqual(model.choreNotice, FriendlyError.notConnected)
+        model.choreNotice = nil
+        await model.markChoreDone(NodeChore(
+            chore_id: "1", title: "Tidy", kid_pubkey: member, repeatValue: "none", state: "open"))
+        XCTAssertEqual(model.choreNotice, FriendlyError.notConnected)
+        let revoked = await model.revokeDevice(memberPubkey: member, device: NodeDevice(
+            device_pubkey: member, label: "Phone", status: "active",
+            issued_at: 1, expires_at: 0, revoked_at: nil))
+        XCTAssertFalse(revoked)
+        XCTAssertEqual(model.deviceRevokeError, FriendlyError.notConnected)
+        await model.removeBackupKey()
+        XCTAssertEqual(model.backupKeyError, FriendlyError.notConnected)
         // The composer clears on true, so a failure must say false.
         let commented = await model.sendFeedComment(blobIdHex: member, text: "nice")
         XCTAssertFalse(commented)
@@ -125,6 +140,7 @@ final class BoxRequestTests: XCTestCase {
             "pushTokenInvalidated", "refreshFamilyConfig", "refreshGameRoomLobbyPresence",
             "refreshGroupCallNotes", "refreshMissedNotes", "refreshPhotoPosts",
             "refreshRemoteInviteStatus", "registerPendingPushToken", "reloadGames",
+            "rereadPermissions",
             "saveWatchProgress", "setCouchSeat",
         ]
         let url = URL(fileURLWithPath: #filePath)

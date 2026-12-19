@@ -201,7 +201,7 @@ final class FoundingRequestShapeTests: XCTestCase {
 final class FrontDoorInboxViewModelTests: XCTestCase {
     func testInboxHiddenForNonFounder() {
         let vm = FrontDoorInboxViewModel.make(
-            isFamilyFounder: false,
+            representsFamily: false,
             inbox: FrontDoorInboxResponse(
                 incoming: [FrontDoorInvite(
                     invite_id: "aa", neighborhood_name: "X",
@@ -216,7 +216,7 @@ final class FrontDoorInboxViewModelTests: XCTestCase {
             invite_id: "aa", neighborhood_name: "Maple",
             neighborhood_founder_pubkey: "bb")
         let vm = FrontDoorInboxViewModel.make(
-            isFamilyFounder: true,
+            representsFamily: true,
             inbox: FrontDoorInboxResponse(incoming: [invite], outgoing: []))
         XCTAssertTrue(vm.showsInbox)
         XCTAssertEqual(vm.incoming.count, 1)
@@ -1144,7 +1144,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
@@ -1219,7 +1219,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(otherFounder)","household_id":"\#(otherFounder)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":false},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(otherFounder)","household_id":"\#(otherFounder)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {

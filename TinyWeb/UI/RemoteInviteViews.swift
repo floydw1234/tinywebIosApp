@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 
 /// Founder card on the Front Door: remote-add switch, create
-/// form, one-time words, and the waiting card. Founders only.
+/// form, one-time words, and the waiting card. The Front Door loads
+/// it, and shows it to whoever the box says may invite.
 struct RemoteInviteFounderCard: View {
     @ObservedObject var model: AppModel
     @State private var role: FamilyRole = .user
@@ -26,7 +27,6 @@ struct RemoteInviteFounderCard: View {
                 }
             }
         }
-        .task { await model.loadRemoteInviteState() }
         .onDisappear { model.hideRemoteInviteWords() }
     }
 
@@ -40,7 +40,7 @@ struct RemoteInviteFounderCard: View {
                     set: { newValue in Task { await model.setRemoteAdd(enabled: newValue) } }
                 ))
                 .labelsHidden()
-                .disabled(model.isRemoteInviteBusy)
+                .disabled(model.isRemoteInviteBusy || !model.remoteAddCan.may(.change))
             }
             Text(model.remoteAddEnabled == true
                  ? "Remote invites are on. Someone with the link and the 3 words can join."

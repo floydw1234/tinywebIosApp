@@ -67,9 +67,8 @@ public struct AnnouncementPayload: Codable, Equatable {
 
 /// House intercom (content type 179): the JSON payload is carried
 /// in the clear and the envelope is signed by the actor DEVICE
-/// key; there is no record-internal signature. Parents may
-/// publish; the node enforces that — the app only offers the
-/// composer when `HouseholdMembers.isParent` is true.
+/// key; there is no record-internal signature. The box says who
+/// may publish: `can_post` in the `GET /announcements` reply.
 public enum Announcements {
     /// Matches couch-chat limits.
     public static let maxTextLength = TV.maxChatTextLength

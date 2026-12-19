@@ -61,13 +61,18 @@ public struct BackupKeyRegistration: Codable, Equatable {
 
 /// Registered backup-key state from `GET /members/backup-key`.
 /// A missing/null `backup_pubkey` means no backup is registered.
-public struct BackupKeyStatus: Codable, Equatable {
+public struct BackupKeyStatus: Codable, Equatable, CarriesCapabilities {
     public var backup_pubkey: String?
     public var updated_at: UInt64?
+    public var capabilities: Capabilities?
 
-    public init(backup_pubkey: String? = nil, updated_at: UInt64? = nil) {
+    public init(
+        backup_pubkey: String? = nil, updated_at: UInt64? = nil,
+        capabilities: Capabilities? = nil
+    ) {
         self.backup_pubkey = backup_pubkey
         self.updated_at = updated_at
+        self.capabilities = capabilities
     }
 
     public var isRegistered: Bool {
@@ -76,13 +81,14 @@ public struct BackupKeyStatus: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case backup_pubkey, updated_at
+        case backup_pubkey, updated_at, capabilities
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         backup_pubkey = try c.decodeIfPresent(String.self, forKey: .backup_pubkey)
         updated_at = try c.decodeIfPresent(UInt64.self, forKey: .updated_at)
+        capabilities = try c.decodeIfPresent(Capabilities.self, forKey: .capabilities)
     }
 }
 

@@ -407,13 +407,18 @@ public struct TinyWebClientConfiguration: Equatable {
 /// (no config published or the field is absent/null); a missing
 /// or blank `household_name` means the box has not named the
 /// household, and callers fall back to the display name.
-public struct FamilyConfig: Codable, Equatable {
+public struct FamilyConfig: Codable, Equatable, CarriesCapabilities {
     public var enabledApps: [String]?
     public var householdName: String?
+    public var capabilities: Capabilities?
 
-    public init(enabledApps: [String]? = nil, householdName: String? = nil) {
+    public init(
+        enabledApps: [String]? = nil, householdName: String? = nil,
+        capabilities: Capabilities? = nil
+    ) {
         self.enabledApps = enabledApps
         self.householdName = householdName
+        self.capabilities = capabilities
     }
 
     public static let unrestricted = FamilyConfig(enabledApps: nil)
@@ -421,6 +426,7 @@ public struct FamilyConfig: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case enabledApps = "enabled_apps"
         case householdName = "household_name"
+        case capabilities
     }
 
     /// The household name with surrounding whitespace removed,
@@ -582,23 +588,27 @@ public struct EnrollPendingResult: Codable, Equatable {
 /// still pending. Accepts `pending` or `entries` wrappers and a
 /// bare array, so the filter by invite id works whichever shape
 /// the box sends.
-public struct EnrollPendingListResult: Decodable, Equatable {
+public struct EnrollPendingListResult: Decodable, Equatable, CarriesCapabilities {
     public var entries: [EnrollPendingResult]
+    public var capabilities: Capabilities?
 
-    public init(entries: [EnrollPendingResult]) {
+    public init(entries: [EnrollPendingResult], capabilities: Capabilities? = nil) {
         self.entries = entries
+        self.capabilities = capabilities
     }
 
     private enum CodingKeys: String, CodingKey {
-        case pending, entries
+        case pending, entries, capabilities
     }
 
     public init(from decoder: Decoder) throws {
         if let bare = try? [EnrollPendingResult](from: decoder) {
             entries = bare
+            capabilities = nil
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        capabilities = try container.decodeIfPresent(Capabilities.self, forKey: .capabilities)
         if let pending = try container.decodeIfPresent([EnrollPendingResult].self, forKey: .pending) {
             entries = pending
         } else if let listed = try container.decodeIfPresent([EnrollPendingResult].self, forKey: .entries) {
@@ -1360,21 +1370,19 @@ public extension TinyWebClient {
     /// GET /enroll/pending (signed; enrolled members only).
     /// Lists every still-pending enrollment; entries carry
     /// `invite_id` when the joiner began with an invite.
-    func enrollPendingList() async throws -> [EnrollPendingResult] {
-        let reply: EnrollPendingListResult = try await performJSON(makeRequest(
+    func enrollPendingList() async throws -> EnrollPendingListResult {
+        try await performJSON(makeRequest(
             method: "GET", nodePath: "/enroll/pending", signed: true
         ))
-        return reply.entries
     }
 
     /// GET /enroll/pending?invite_id= (signed; enrolled members
     /// only). The pending entries for one parent invite.
-    func enrollPending(inviteId: String) async throws -> [EnrollPendingResult] {
+    func enrollPending(inviteId: String) async throws -> EnrollPendingListResult {
         let encoded = inviteId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? inviteId
-        let reply: EnrollPendingListResult = try await performJSON(makeRequest(
+        return try await performJSON(makeRequest(
             method: "GET", nodePath: "/enroll/pending", query: "invite_id=\(encoded)", signed: true
         ))
-        return reply.entries
     }
 
     // Backup keys (brief BK2)
@@ -1567,15 +1575,16 @@ public extension TinyWebClient {
     // House intercom (content type 179)
 
     /// GET /announcements (signed). Newest first, capped by the node.
-    func getAnnouncements() async throws -> [NodeAnnouncement] {
-        struct Reply: Decodable {
+    func getAnnouncements() async throws -> Listed<NodeAnnouncement> {
+        struct Reply: Decodable, CarriesCapabilities {
             var announcements: [NodeAnnouncement]
             var count: Int?
+            var capabilities: Capabilities?
         }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/announcements", signed: true
         ))
-        return reply.announcements
+        return Listed(rows: reply.announcements, can: reply.can)
     }
 
     /// GET /content/recent?for=&content_type=&limit= (signed).
@@ -1778,12 +1787,16 @@ public extension TinyWebClient {
 
     /// GET /chores (signed). The box's folded view of the chart:
     /// every chore with its current state, as `NodeChore` rows.
-    func getChores() async throws -> [NodeChore] {
-        struct Reply: Decodable { var chores: [NodeChore]; var count: Int? }
+    func getChores() async throws -> Listed<NodeChore> {
+        struct Reply: Decodable, CarriesCapabilities {
+            var chores: [NodeChore]
+            var count: Int?
+            var capabilities: Capabilities?
+        }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/chores", signed: true
         ))
-        return reply.chores
+        return Listed(rows: reply.chores, can: reply.can)
     }
 
     /// POST /content/submit — the chore-definition envelope path.
@@ -2306,7 +2319,7 @@ public extension TinyWebClient {
 
     // Remote invites (link + 3 words; server branch, not yet live)
 
-    /// GET /family/remote-add (signed, founder only).
+    /// GET /family/remote-add (signed).
     func getRemoteAdd() async throws -> RemoteAddState {
         try await performJSON(makeRequest(
             method: "GET", nodePath: "/family/remote-add", signed: true
