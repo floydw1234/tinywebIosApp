@@ -41,6 +41,12 @@ extension FeatureModel {
         return try featureHost.activeIdentity()
     }
 
+    /// Throws with the family gone: a stamp of our own could repeat one.
+    func nextStamp() throws -> UInt64 {
+        guard let featureHost else { throw BoxRequestError.notConnected }
+        return featureHost.nextStamp()
+    }
+
     @discardableResult
     func request(
         failing show: @MainActor (Error) -> Void,
