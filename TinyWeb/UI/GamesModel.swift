@@ -5,7 +5,6 @@ import os
 /// What the game room needs from the family it belongs to.
 @MainActor
 protocol GamesHost: FeatureHost {
-    var activeFamilyId: String? { get }
     var isOnScreen: Bool { get }
     var housePath: [HouseDestination] { get set }
     var errorMessage: String? { get set }
@@ -26,7 +25,6 @@ public final class GamesModel: ObservableObject, FeatureModel {
     weak var host: (any GamesHost)?
     var featureHost: (any FeatureHost)? { host }
 
-    private var activeFamilyId: String? { host?.activeFamilyId }
     private var isOnScreen: Bool { host?.isOnScreen ?? false }
     private var housePath: [HouseDestination] {
         get { host?.housePath ?? [] }

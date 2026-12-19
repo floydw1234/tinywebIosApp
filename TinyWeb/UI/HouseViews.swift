@@ -292,7 +292,7 @@ struct HouseRoomView: View {
         case .familyMap(let centeredOn):
             FamilyMapView(model: model, centeredOnHex: centeredOn)
         case .photo(let blobId):
-            PhotoDetailView(model: model, post: model.wallPosts.first { $0.blob_id == blobId } ?? NodePhotoPost(blob_id: blobId))
+            PhotoDetailView(model: model, post: model.photoWall.wallPosts.first { $0.blob_id == blobId } ?? NodePhotoPost(blob_id: blobId))
         case .photoWall:
             PhotoWallFeedView(model: model)
         case .street:
@@ -433,7 +433,7 @@ struct LivingRoomView: View {
         }
         .background(AppBackground())
         .navigationTitle(NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily))
-        .task { await model.refreshPhotoPosts() }
+        .task { await model.photoWall.refreshPhotoPosts() }
         .onAppear { model.enterHouseRoom(.livingRoom) }
     }
 
@@ -451,7 +451,7 @@ struct LivingRoomView: View {
                 Image(systemName: "photo.on.rectangle.angled")
                 Text("Photo Wall").bold()
                 Spacer()
-                RoomBadge(count: model.unseenPhotoCount)
+                RoomBadge(count: model.photoWall.unseenPhotoCount)
                 Image(systemName: "chevron.right")
                     .font(.caption).foregroundStyle(.secondary)
             }

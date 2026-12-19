@@ -226,13 +226,13 @@ final class WatchPlayerTests: XCTestCase {
         let capture = ResumeCapture()
         capture.progressJSON = "{\"progress\":[{\"item_id\":\"\(itemIdHex)\",\"member_pubkey\":\"me\",\"position_seconds\":300,\"watched\":false,\"updated_at\":99}],\"count\":1}"
         let model = await enrolledModel(capture: capture)
-        await model.loadWatch()
-        XCTAssertEqual(model.tvStartPositionSeconds(for: movieItem), 300)
-        await model.turnOnTV(item: movieItem)
+        await model.tv.loadWatch()
+        XCTAssertEqual(model.tv.tvStartPositionSeconds(for: movieItem), 300)
+        await model.tv.turnOnTV(item: movieItem)
         let record = try XCTUnwrap(capture.submitBodies.last.map { try TV.state(inEnvelopeBytes: $0) })
         XCTAssertEqual(record.status, "playing")
         XCTAssertEqual(record.positionSeconds, 300)
-        XCTAssertEqual(model.tvState?.position_seconds, 300)
+        XCTAssertEqual(model.tv.tvState?.position_seconds, 300)
     }
 
     @MainActor
@@ -241,17 +241,17 @@ final class WatchPlayerTests: XCTestCase {
         let watched = ResumeCapture()
         watched.progressJSON = "{\"progress\":[{\"item_id\":\"\(itemIdHex)\",\"member_pubkey\":\"me\",\"position_seconds\":300,\"watched\":true,\"updated_at\":99}],\"count\":1}"
         let watchedModel = await enrolledModel(capture: watched)
-        await watchedModel.loadWatch()
-        XCTAssertEqual(watchedModel.tvStartPositionSeconds(for: movieItem), 0)
-        await watchedModel.turnOnTV(item: movieItem)
+        await watchedModel.tv.loadWatch()
+        XCTAssertEqual(watchedModel.tv.tvStartPositionSeconds(for: movieItem), 0)
+        await watchedModel.tv.turnOnTV(item: movieItem)
         let watchedRecord = try XCTUnwrap(watched.submitBodies.last.map { try TV.state(inEnvelopeBytes: $0) })
         XCTAssertEqual(watchedRecord.positionSeconds, 0)
 
         // No progress row at all also starts at 0.
         let fresh = ResumeCapture()
         let freshModel = await enrolledModel(capture: fresh)
-        await freshModel.loadWatch()
-        XCTAssertEqual(freshModel.tvStartPositionSeconds(for: movieItem), 0)
+        await freshModel.tv.loadWatch()
+        XCTAssertEqual(freshModel.tv.tvStartPositionSeconds(for: movieItem), 0)
     }
 
     @MainActor
@@ -259,8 +259,8 @@ final class WatchPlayerTests: XCTestCase {
         let capture = ResumeCapture()
         capture.progressJSON = "{\"progress\":[{\"item_id\":\"\(itemIdHex)\",\"member_pubkey\":\"me\",\"position_seconds\":450,\"watched\":false,\"updated_at\":99}],\"count\":1}"
         let model = await enrolledModel(capture: capture)
-        await model.loadWatch()
-        await model.changeTVItem(item: movieItem)
+        await model.tv.loadWatch()
+        await model.tv.changeTVItem(item: movieItem)
         let record = try XCTUnwrap(capture.submitBodies.last.map { try TV.state(inEnvelopeBytes: $0) })
         XCTAssertEqual(record.status, "playing")
         XCTAssertEqual(record.positionSeconds, 450)

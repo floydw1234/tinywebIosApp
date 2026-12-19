@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 protocol FeatureHost: AnyObject {
     var signedClient: TinyWebClient? { get }
+    var activeFamilyId: String? { get }
     var myPubkeyHex: String? { get }
     var meta: EnrollmentMeta? { get }
     var isClanFamily: Bool { get }
@@ -32,6 +33,7 @@ protocol FeatureModel: AnyObject {
 
 extension FeatureModel {
     var signedClient: TinyWebClient? { featureHost?.signedClient }
+    var activeFamilyId: String? { featureHost?.activeFamilyId }
     var myPubkeyHex: String? { featureHost?.myPubkeyHex }
     var isClanFamily: Bool { featureHost?.isClanFamily ?? false }
     var houseFamilyId: String? { featureHost?.houseFamilyId }

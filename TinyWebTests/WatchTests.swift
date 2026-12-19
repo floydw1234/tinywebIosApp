@@ -299,13 +299,13 @@ final class WatchTests: XCTestCase {
     func testSaveWatchProgressStampsStrictlyIncrease() async throws {
         let capture = WatchSubmitCapture()
         let model = await enrolledWatchModel(capture: capture)
-        await model.saveWatchProgress(item: watchMovie, positionSeconds: 100)
-        await model.saveWatchProgress(item: watchMovie, positionSeconds: 200)
+        await model.tv.saveWatchProgress(item: watchMovie, positionSeconds: 100)
+        await model.tv.saveWatchProgress(item: watchMovie, positionSeconds: 200)
         let records = try capture.submitBodies.map { try Watch.progress(inEnvelopeBytes: $0) }
         XCTAssertEqual(records.map(\.positionSeconds), [100, 200])
         XCTAssertEqual(records.count, 2)
         XCTAssertGreaterThan(records[1].updatedAt, records[0].updatedAt)
-        XCTAssertEqual(model.watchProgress.first?.updated_at, records[1].updatedAt)
+        XCTAssertEqual(model.tv.watchProgress.first?.updated_at, records[1].updatedAt)
         XCTAssertNil(model.warningMessage)
         XCTAssertNil(model.errorMessage)
     }
@@ -316,18 +316,18 @@ final class WatchTests: XCTestCase {
         capture.submitStatus = 409
         capture.submitError = "Watch progress rejected: stale watch version: progress already has a different version at 1794935287"
         let model = await enrolledWatchModel(capture: capture)
-        await model.saveWatchProgress(item: watchMovie, positionSeconds: 100)
+        await model.tv.saveWatchProgress(item: watchMovie, positionSeconds: 100)
         XCTAssertEqual(capture.submitBodies.count, 1)
         XCTAssertNil(model.warningMessage)
         XCTAssertNil(model.errorMessage)
-        XCTAssertTrue(model.watchProgress.isEmpty)
+        XCTAssertTrue(model.tv.watchProgress.isEmpty)
     }
 
     @MainActor
     func testLoadWatchFailureStillWarns() async {
         let capture = WatchSubmitCapture()
         let model = await enrolledWatchModel(capture: capture)
-        await model.loadWatch()
+        await model.tv.loadWatch()
         XCTAssertNotNil(model.warningMessage)
         XCTAssertTrue(model.warningMessage?.contains("Could not load Watch") == true)
     }

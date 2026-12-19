@@ -10,14 +10,14 @@ struct PhotoImageView: View {
 
     var body: some View {
         Group {
-            if let image = model.wallPhotoImage(for: blobIdHex) {
+            if let image = model.photoWall.wallPhotoImage(for: blobIdHex) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 20))
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-            } else if model.wallPhotoFailed(blobIdHex) {
+            } else if model.photoWall.wallPhotoFailed(blobIdHex) {
                 RoundedRectangle(cornerRadius: 20)
                     .fill(Color.secondary.opacity(0.12))
                     .frame(height: 220)
@@ -26,7 +26,7 @@ struct PhotoImageView: View {
                             Text("This photo couldn't load.")
                                 .font(.subheadline).foregroundStyle(.secondary)
                             Button("Try again") {
-                                Task { _ = await model.fetchWallPhotoImage(blobIdHex: blobIdHex) }
+                                Task { _ = await model.photoWall.fetchWallPhotoImage(blobIdHex: blobIdHex) }
                             }
                             .buttonStyle(.glass)
                         }
@@ -40,7 +40,7 @@ struct PhotoImageView: View {
                     }
             }
         }
-        .task(id: blobIdHex) { _ = await model.fetchWallPhotoImage(blobIdHex: blobIdHex) }
+        .task(id: blobIdHex) { _ = await model.photoWall.fetchWallPhotoImage(blobIdHex: blobIdHex) }
     }
 }
 
@@ -52,17 +52,17 @@ struct PhotoCommentList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let message = model.feedCommentErrors[blobIdHex] {
+            if let message = model.photoWall.feedCommentErrors[blobIdHex] {
                 Text(message)
                     .font(.subheadline)
                     .foregroundStyle(.red)
             }
-            if model.feedComments(for: blobIdHex).isEmpty {
+            if model.photoWall.feedComments(for: blobIdHex).isEmpty {
                 Text("No comments yet")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            ForEach(model.feedComments(for: blobIdHex)) { comment in
+            ForEach(model.photoWall.feedComments(for: blobIdHex)) { comment in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(authorLabel(comment.member_pubkey))
@@ -107,7 +107,7 @@ struct PhotoCommentComposer: View {
                     let sent = commentText
                     posting = true
                     Task {
-                        if await model.sendFeedComment(blobIdHex: blobIdHex, text: sent), commentText == sent {
+                        if await model.photoWall.sendFeedComment(blobIdHex: blobIdHex, text: sent), commentText == sent {
                             commentText = ""
                         }
                         posting = false
@@ -135,12 +135,12 @@ struct PhotoWallFeedView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                if let postError = model.wallPhotoPostError {
+                if let postError = model.photoWall.wallPhotoPostError {
                     Text(postError)
                         .font(.subheadline).foregroundStyle(.red)
                 }
-                if model.wallPosts.isEmpty {
-                    if let wallError = model.photoWallError {
+                if model.photoWall.wallPosts.isEmpty {
+                    if let wallError = model.photoWall.photoWallError {
                         Text("Photos couldn't load: \(wallError)")
                             .font(.subheadline).foregroundStyle(.red)
                     } else {
@@ -148,7 +148,7 @@ struct PhotoWallFeedView: View {
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                ForEach(model.wallPosts) { post in
+                ForEach(model.photoWall.wallPosts) { post in
                     PhotoPostCard(model: model, post: post)
                 }
             }
@@ -157,10 +157,10 @@ struct PhotoWallFeedView: View {
         .background(AppBackground())
         .navigationTitle("Photo Wall")
         .task {
-            await model.refreshPhotoPosts()
-            model.markPhotoWallSeen()
+            await model.photoWall.refreshPhotoPosts()
+            model.photoWall.markPhotoWallSeen()
         }
-        .refreshable { await model.refreshPhotoPosts() }
+        .refreshable { await model.photoWall.refreshPhotoPosts() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -168,7 +168,7 @@ struct PhotoWallFeedView: View {
                 } label: {
                     Label("Add photo", systemImage: "plus")
                 }
-                .disabled(model.isPostingWallPhoto)
+                .disabled(model.photoWall.isPostingWallPhoto)
             }
         }
         .photosPicker(
@@ -213,17 +213,17 @@ struct PhotoWallFeedView: View {
                         Button("Cancel") { showCaptionSheet = false }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(model.isPostingWallPhoto ? "Posting…" : "Post") {
+                        Button(model.photoWall.isPostingWallPhoto ? "Posting…" : "Post") {
                             let pending = pendingImageData
                             let caption = captionDraft
                             Task {
                                 if let pending {
-                                    await model.postWallPhoto(imageData: pending, caption: caption)
+                                    await model.photoWall.postWallPhoto(imageData: pending, caption: caption)
                                 }
                                 showCaptionSheet = false
                             }
                         }
-                        .disabled(model.isPostingWallPhoto || pendingImageData == nil)
+                        .disabled(model.photoWall.isPostingWallPhoto || pendingImageData == nil)
                     }
                 }
             }
@@ -264,7 +264,7 @@ struct PhotoPostCard: View {
         .padding(14)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
         .task(id: post.blob_id) {
-            await model.loadFeedComments(blobIdHex: post.blob_id)
+            await model.photoWall.loadFeedComments(blobIdHex: post.blob_id)
         }
     }
 
@@ -300,7 +300,7 @@ struct PhotoDetailView: View {
         .navigationTitle("Photo")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: post.blob_id) {
-            await model.loadFeedComments(blobIdHex: post.blob_id)
+            await model.photoWall.loadFeedComments(blobIdHex: post.blob_id)
         }
     }
 

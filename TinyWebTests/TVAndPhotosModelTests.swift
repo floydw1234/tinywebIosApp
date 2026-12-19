@@ -33,8 +33,8 @@ final class TVAndPhotosModelTests: XCTestCase {
         box.answer("/watch/tv", try tv(
             heldBy: mine.memberPubkeyHex, on: mine.device.publicKey.twHex))
         box.answer("/watch/couch", #"{"seats":[]}"#)
-        await model.loadTV()
-        XCTAssertTrue(model.iHoldTVRemote)
+        await model.tv.loadTV()
+        XCTAssertTrue(model.tv.iHoldTVRemote)
         return model
     }
 
@@ -42,9 +42,9 @@ final class TVAndPhotosModelTests: XCTestCase {
     func testPauseSeekAndSpeedKeepTheRestOfTheShowing() async throws {
         let box = PretendBox()
         let model = try await watching(box)
-        await model.setTVPlaying(false, positionSeconds: 50)
-        await model.seekTV(to: 90)
-        await model.setTVPlaybackRate(2)
+        await model.tv.setTVPlaying(false, positionSeconds: 50)
+        await model.tv.seekTV(to: 90)
+        await model.tv.setTVPlaybackRate(2)
         let states = try sentStates(box)
         XCTAssertEqual(states.map(\.status), ["paused", "paused", "paused"])
         XCTAssertEqual(states.map(\.positionSeconds), [50, 90, 90])
@@ -56,7 +56,7 @@ final class TVAndPhotosModelTests: XCTestCase {
             XCTAssertEqual(state.remoteMemberPubkey, me.member.publicKey)
             XCTAssertEqual(state.remoteDevicePubkey, me.device.publicKey)
         }
-        await model.setTVPlaybackRate(2)
+        await model.tv.setTVPlaybackRate(2)
         XCTAssertEqual(box.sent.count, 3, "the speed it already has is not sent again")
     }
 
@@ -66,23 +66,23 @@ final class TVAndPhotosModelTests: XCTestCase {
         let model = try await watching(box)
         try box.answer("/watch/chat", "lines", [
             NodeCouchChatLine(message_id: "a1", member_pubkey: other, kind: "text", text: "hi", created_at: 10)])
-        await model.loadCouchChat()
-        XCTAssertEqual(model.couchChatLines.count, 1)
-        await model.turnOffTV()
+        await model.tv.loadCouchChat()
+        XCTAssertEqual(model.tv.couchChatLines.count, 1)
+        await model.tv.turnOffTV()
         let state = try XCTUnwrap(sentStates(box).first)
         XCTAssertEqual(state.status, "off")
         XCTAssertEqual(state.remoteMemberPubkey, try model.activeIdentity().member.publicKey)
-        XCTAssertFalse(model.tvIsOn)
-        XCTAssertTrue(model.couchChatLines.isEmpty)
+        XCTAssertFalse(model.tv.tvIsOn)
+        XCTAssertTrue(model.tv.couchChatLines.isEmpty)
     }
 
     @MainActor
     func testTheRemoteIsNotPassedToSomeoneWithNoPhone() async throws {
         let box = PretendBox()
         let model = try await watching(box)
-        await model.passTVRemote(toMemberHex: other)
+        await model.tv.passTVRemote(toMemberHex: other)
         XCTAssertEqual(
-            model.tvNotice, "Could not find \(model.userName(forPubkeyHex: other))'s device.")
+            model.tv.tvNotice, "Could not find \(model.userName(forPubkeyHex: other))'s device.")
         XCTAssertTrue(box.sent.isEmpty)
     }
 
@@ -95,13 +95,13 @@ final class TVAndPhotosModelTests: XCTestCase {
         let second = NodeCouchChatLine(
             message_id: "a2", member_pubkey: other, kind: "remote_request", created_at: 20)
         try box.answer("/watch/chat", "lines", [second, first])
-        await model.loadCouchChat()
-        await model.loadCouchChat()
-        XCTAssertEqual(model.couchChatLines.map(\.message_id), ["a1", "a2"])
-        XCTAssertEqual(model.pendingRemoteRequest?.message_id, "a2")
+        await model.tv.loadCouchChat()
+        await model.tv.loadCouchChat()
+        XCTAssertEqual(model.tv.couchChatLines.map(\.message_id), ["a1", "a2"])
+        XCTAssertEqual(model.tv.pendingRemoteRequest?.message_id, "a2")
         XCTAssertEqual(box.asked.filter { $0.hasPrefix("/watch/chat") }, [
             "/watch/chat?session=\(session)&since=0", "/watch/chat?session=\(session)&since=19"])
-        await model.loadCouchChat(reset: true)
+        await model.tv.loadCouchChat(reset: true)
         XCTAssertEqual(
             box.asked.last { $0.hasPrefix("/watch/chat") }, "/watch/chat?session=\(session)&since=0")
     }
@@ -110,35 +110,35 @@ final class TVAndPhotosModelTests: XCTestCase {
     func testCouchChatSaysWhenALineWasNotSent() async throws {
         let box = PretendBox()
         let idle = try await box.phone().model
-        let nothingOn = await idle.sendCouchChat(text: "hello")
+        let nothingOn = await idle.tv.sendCouchChat(text: "hello")
         XCTAssertFalse(nothingOn)
-        XCTAssertEqual(idle.tvNotice, "Nothing is on the TV right now.")
+        XCTAssertEqual(idle.tv.tvNotice, "Nothing is on the TV right now.")
 
         let model = try await watching(box)
         try box.answer("/watch/chat", "lines", [NodeCouchChatLine]())
-        let blank = await model.sendCouchChat(text: "  ")
+        let blank = await model.tv.sendCouchChat(text: "  ")
         XCTAssertFalse(blank)
         XCTAssertTrue(box.sent.isEmpty)
-        let sent = await model.sendCouchChat(text: " hello ")
+        let sent = await model.tv.sendCouchChat(text: " hello ")
         XCTAssertTrue(sent)
         let line = try TV.chat(inEnvelopeBytes: XCTUnwrap(box.sent.first).body)
         XCTAssertEqual(line.text, "hello")
-        XCTAssertNil(model.tvNotice)
+        XCTAssertNil(model.tv.tvNotice)
         box.broken = ["/content/submit"]
-        let refused = await model.sendCouchChat(text: "again")
+        let refused = await model.tv.sendCouchChat(text: "again")
         XCTAssertFalse(refused)
-        XCTAssertNotNil(model.tvNotice)
+        XCTAssertNotNil(model.tv.tvNotice)
     }
 
     @MainActor
     func testASeatOnTheCouchIsForThisShowing() async throws {
         let box = PretendBox()
         let model = try await watching(box)
-        await model.setCouchSeat(seated: true)
+        await model.tv.setCouchSeat(seated: true)
         let seat = try TV.seat(inEnvelopeBytes: XCTUnwrap(box.sent.first).body)
         XCTAssertEqual(seat.sessionId.twHex, session)
         XCTAssertTrue(seat.seated)
-        XCTAssertNil(model.tvNotice)
+        XCTAssertNil(model.tv.tvNotice)
     }
 
     @MainActor
@@ -149,13 +149,13 @@ final class TVAndPhotosModelTests: XCTestCase {
         let id = Digests.sha256(picture).twHex
         box.answer("/blobs/\(id)", picture)
         let item = NodeWatchItem(item_id: film, title: "Film", kind: "movie", poster_blob_id: id)
-        XCTAssertNil(model.cachedPosterData(for: item))
-        let fetched = await model.posterData(for: item)
+        XCTAssertNil(model.tv.cachedPosterData(for: item))
+        let fetched = await model.tv.posterData(for: item)
         XCTAssertEqual(fetched, picture)
         box.broken = ["/blobs/\(id)"]
-        let again = await model.posterData(for: item)
+        let again = await model.tv.posterData(for: item)
         XCTAssertEqual(again, picture)
-        XCTAssertEqual(model.cachedPosterData(for: item), picture)
+        XCTAssertEqual(model.tv.cachedPosterData(for: item), picture)
         XCTAssertEqual(box.asked.filter { $0.hasPrefix("/blobs") }.count, 1)
     }
 
@@ -171,13 +171,13 @@ final class TVAndPhotosModelTests: XCTestCase {
         let model = try await box.phone().model
         try box.answer("/photo-posts", "posts", [
             post("aa", at: 10, by: other), post("cc", at: 30, by: other), post("bb", at: 10, by: other)])
-        await model.refreshPhotoPosts()
-        XCTAssertEqual(model.wallPosts.map(\.blob_id), ["cc", "bb", "aa"])
-        XCTAssertNil(model.photoWallError)
+        await model.photoWall.refreshPhotoPosts()
+        XCTAssertEqual(model.photoWall.wallPosts.map(\.blob_id), ["cc", "bb", "aa"])
+        XCTAssertNil(model.photoWall.photoWallError)
         box.broken = ["/photo-posts"]
-        await model.refreshPhotoPosts()
-        XCTAssertNotNil(model.photoWallError)
-        XCTAssertEqual(model.wallPosts.count, 3)
+        await model.photoWall.refreshPhotoPosts()
+        XCTAssertNotNil(model.photoWall.photoWallError)
+        XCTAssertEqual(model.photoWall.wallPosts.count, 3)
     }
 
     @MainActor
@@ -185,13 +185,13 @@ final class TVAndPhotosModelTests: XCTestCase {
         let box = PretendBox()
         let (model, me) = try await box.phone()
         try box.answer("/photo-posts", "posts", [post("aa", at: 10, by: other), post("bb", at: 20, by: me)])
-        await model.refreshPhotoPosts()
-        XCTAssertEqual(model.unseenPhotoCount, 1)
-        model.markPhotoWallSeen()
-        XCTAssertEqual(model.unseenPhotoCount, 0)
+        await model.photoWall.refreshPhotoPosts()
+        XCTAssertEqual(model.photoWall.unseenPhotoCount, 1)
+        model.photoWall.markPhotoWallSeen()
+        XCTAssertEqual(model.photoWall.unseenPhotoCount, 0)
         try box.answer("/photo-posts", "posts", [post("cc", at: 30, by: other), post("aa", at: 10, by: other)])
-        await model.refreshPhotoPosts()
-        XCTAssertEqual(model.unseenPhotoCount, 1)
+        await model.photoWall.refreshPhotoPosts()
+        XCTAssertEqual(model.photoWall.unseenPhotoCount, 1)
     }
 
     @MainActor
@@ -202,20 +202,20 @@ final class TVAndPhotosModelTests: XCTestCase {
         try box.answer("/photo-comments", "comments", [
             NodePhotoComment(comment_id: "1", member_pubkey: other, text: "Nice", created_at: 5)])
         box.answer("/content/recent", #"{"envelopes":[]}"#)
-        let blank = await model.sendFeedComment(blobIdHex: photo, text: "  ")
+        let blank = await model.photoWall.sendFeedComment(blobIdHex: photo, text: "  ")
         XCTAssertFalse(blank)
         XCTAssertTrue(box.sent.isEmpty)
-        let sent = await model.sendFeedComment(blobIdHex: photo.uppercased(), text: " Lovely ")
+        let sent = await model.photoWall.sendFeedComment(blobIdHex: photo.uppercased(), text: " Lovely ")
         XCTAssertTrue(sent)
         let envelope = try Envelope(decoding: XCTUnwrap(box.sent.first).body)
         let payload = try PhotoComments.decodePayload(envelope.payloadCiphertext)
         XCTAssertEqual(payload.text, "Lovely")
         XCTAssertEqual(payload.photo, photo)
-        XCTAssertEqual(model.feedComments(for: photo).map(\.text), ["Nice"])
+        XCTAssertEqual(model.photoWall.feedComments(for: photo).map(\.text), ["Nice"])
         box.broken = ["/photo-comments"]
-        await model.loadFeedComments(blobIdHex: photo)
-        XCTAssertNotNil(model.feedCommentErrors[photo])
-        XCTAssertEqual(model.feedComments(for: photo).count, 1)
+        await model.photoWall.loadFeedComments(blobIdHex: photo)
+        XCTAssertNotNil(model.photoWall.feedCommentErrors[photo])
+        XCTAssertEqual(model.photoWall.feedComments(for: photo).count, 1)
     }
 
     @MainActor
@@ -224,13 +224,13 @@ final class TVAndPhotosModelTests: XCTestCase {
         let model = try await box.phone().model
         let picture = Data("picture".utf8)
         let id = Digests.sha256(picture).twHex
-        let missing = await model.fetchWallPhotoImage(blobIdHex: id)
+        let missing = await model.photoWall.fetchWallPhotoImage(blobIdHex: id)
         XCTAssertNil(missing)
-        XCTAssertTrue(model.wallPhotoFailed(id.uppercased()))
+        XCTAssertTrue(model.photoWall.wallPhotoFailed(id.uppercased()))
         box.answer("/blobs/\(id)", picture)
-        let fetched = await model.fetchWallPhotoImage(blobIdHex: id)
+        let fetched = await model.photoWall.fetchWallPhotoImage(blobIdHex: id)
         XCTAssertEqual(fetched, picture)
-        XCTAssertFalse(model.wallPhotoFailed(id))
+        XCTAssertFalse(model.photoWall.wallPhotoFailed(id))
     }
 
     @MainActor
@@ -238,16 +238,16 @@ final class TVAndPhotosModelTests: XCTestCase {
         let box = PretendBox()
         let model = try await box.phone().model
         try box.answer("/photo-posts", "posts", [NodePhotoPost]())
-        await model.postWallPhoto(imageData: Data("not a picture".utf8), caption: "")
-        XCTAssertEqual(model.wallPhotoPostError?.hasPrefix("That photo couldn't be posted."), true)
+        await model.photoWall.postWallPhoto(imageData: Data("not a picture".utf8), caption: "")
+        XCTAssertEqual(model.photoWall.wallPhotoPostError?.hasPrefix("That photo couldn't be posted."), true)
         XCTAssertTrue(box.sent.isEmpty)
 
         let picture = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { context in
             context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
         }
-        await model.postWallPhoto(imageData: picture, caption: " The lake ")
-        XCTAssertNil(model.wallPhotoPostError)
-        XCTAssertFalse(model.isPostingWallPhoto)
+        await model.photoWall.postWallPhoto(imageData: picture, caption: " The lake ")
+        XCTAssertNil(model.photoWall.wallPhotoPostError)
+        XCTAssertFalse(model.photoWall.isPostingWallPhoto)
         let sent = box.sent
         XCTAssertEqual(sent.count, 3)
         XCTAssertEqual(sent.first?.what, "POST /content/submit")

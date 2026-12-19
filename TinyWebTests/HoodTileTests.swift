@@ -214,11 +214,11 @@ final class HoodTileTests: XCTestCase {
         // A post from each lands only on its own dataset.
         let photo = String(repeating: "ab", count: 32)
         seen.paths.removeAll()
-        await hood.sendFeedComment(blobIdHex: photo, text: "Block party")
+        await hood.photoWall.sendFeedComment(blobIdHex: photo, text: "Block party")
         XCTAssertFalse(seen.paths.isEmpty)
         XCTAssertTrue(seen.paths.allSatisfy { $0.contains("/d/hood/") })
         seen.paths.removeAll()
-        await model.sendFeedComment(blobIdHex: photo, text: "Dinner")
+        await model.photoWall.sendFeedComment(blobIdHex: photo, text: "Dinner")
         XCTAssertFalse(seen.paths.isEmpty)
         XCTAssertFalse(seen.paths.contains { $0.contains("/d/hood/") })
         XCTAssertNotEqual(model.houseFamilyId, hood.houseFamilyId)
