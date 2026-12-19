@@ -78,27 +78,6 @@ final class MonitoringVisibilityTests: XCTestCase {
             memberPubkey: kidHex, level: .recipientsTimes, monitored: true))
     }
 
-    // MARK: Gating
-
-    func testControlsPresentOnlyForKidMembers() {
-        let kid = FamilyMemberRole(member: kidHex, role: .user)
-        let founder = FamilyMemberRole(member: founderHex, role: .founder)
-        let superUser = FamilyMemberRole(member: "bb", role: .superUser)
-        let fledgling = FamilyMemberRole(member: "dd", role: .fledgling)
-        XCTAssertTrue(FamilyPermissions.showsMonitoringControls(target: kid))
-        XCTAssertFalse(FamilyPermissions.showsMonitoringControls(target: founder))
-        XCTAssertFalse(FamilyPermissions.showsMonitoringControls(target: superUser))
-        XCTAssertFalse(FamilyPermissions.showsMonitoringControls(target: fledgling))
-        for viewer in [FamilyRole.founder, .superUser] {
-            XCTAssertTrue(FamilyPermissions.canChangeVisibility(viewerRole: viewer, target: kid))
-            XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: viewer, target: fledgling))
-            XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: viewer, target: superUser))
-            XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: viewer, target: founder))
-        }
-        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: .user, target: kid))
-        XCTAssertFalse(FamilyPermissions.canChangeVisibility(viewerRole: nil, target: kid))
-    }
-
     // MARK: Dormancy
 
     func testMasterOffRendersDormantAndEffectiveNotStored() {

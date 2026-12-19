@@ -346,11 +346,6 @@ private struct NearbyJoinerApprovalRow: View {
     @State private var selectedRole: FamilyRole = .user
     @State private var sponsorMemberId: String?
 
-    private var selectableRoles: [FamilyRole] {
-        FamilyPermissions.joinApprovalSelectableRoles(
-            approverIsFounder: model.isFamilyFounder)
-    }
-
     private var sponsorCandidates: [FamilyMemberRole] {
         model.familyRoles.filter {
             $0.member.caseInsensitiveCompare(nearby.pending.memberPubkey) != .orderedSame
@@ -377,7 +372,8 @@ private struct NearbyJoinerApprovalRow: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                if !model.isFamilyFounder {
+                if model.approvalsCan.may(.approve),
+                   !model.approvalsCan.assignableRoles.contains(.superUser) {
                     Text("Only the founder can add a super user.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -419,7 +415,8 @@ private struct NearbyJoinerApprovalRow: View {
             .buttonStyle(.glassProminent)
             .disabled(
                 model.isPresenceApproving
-                || !selectableRoles.contains(selectedRole)
+                || !model.approvalsCan.may(.approve)
+                || !model.approvalsCan.assignableRoles.contains(selectedRole)
                 || (selectedRole == .fledgling && sponsorMemberId == nil))
         }
     }

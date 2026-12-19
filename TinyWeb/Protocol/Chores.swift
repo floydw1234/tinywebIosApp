@@ -75,7 +75,7 @@ public struct ChoreUpdatePayload: Codable, Equatable {
 /// One chore as `GET /chores` returns it, with the folded state
 /// from the box: "open" | "awaiting_confirmation" | "done".
 /// `chore_id` is a string in the reply too.
-public struct NodeChore: Codable, Equatable, Identifiable {
+public struct NodeChore: Codable, Equatable, Identifiable, CarriesCapabilities {
     public var chore_id: String
     public var title: String
     public var kid_pubkey: String
@@ -85,13 +85,14 @@ public struct NodeChore: Codable, Equatable, Identifiable {
     public var state: String
     public var created_at: UInt64
     public var creator_pubkey: String
+    public var capabilities: Capabilities?
 
     public var id: String { chore_id }
 
     public init(
         chore_id: String, title: String, kid_pubkey: String,
         repeatValue: String, state: String, created_at: UInt64 = 0,
-        creator_pubkey: String = ""
+        creator_pubkey: String = "", capabilities: Capabilities? = nil
     ) {
         self.chore_id = chore_id
         self.title = title
@@ -100,6 +101,7 @@ public struct NodeChore: Codable, Equatable, Identifiable {
         self.state = state
         self.created_at = created_at
         self.creator_pubkey = creator_pubkey
+        self.capabilities = capabilities
     }
 
     /// The repeat the box sent, typed; an unrecognized value
@@ -107,7 +109,7 @@ public struct NodeChore: Codable, Equatable, Identifiable {
     public var repeatKind: ChoreRepeat { ChoreRepeat(rawValue: repeatValue) ?? .none }
 
     private enum CodingKeys: String, CodingKey {
-        case chore_id, title, kid_pubkey, state, created_at, creator_pubkey
+        case chore_id, title, kid_pubkey, state, created_at, creator_pubkey, capabilities
         case repeatValue = "repeat"
     }
 

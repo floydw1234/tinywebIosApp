@@ -51,7 +51,7 @@ ck("house: street destinations", "case street" in house and "streetHouse" in hou
 ck("houseviews: street card when clan", "destination: .street" in nh_views and "StreetView(model:" in house_views)
 ck("app: knock admit deny", "knockOnHouse" in model and "admitHostVisit" in model and "denyHostVisit" in model)
 ck("app: refreshHostPendingVisits", "refreshHostPendingVisits" in model)
-ck("app: isClanAdmin gate", "isClanAdmin" in model)
+ck("app: only knocks the box lets this person answer", ".may(.decide)" in model)
 for fn in [
     "testVisitKnockDigestRoundTrip",
     "testGuestVisitDecodesBoxJson",

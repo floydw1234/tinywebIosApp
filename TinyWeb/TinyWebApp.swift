@@ -29,6 +29,7 @@ struct AppShell: View {
             .id(ObjectIdentifier(phone.model))
             .onAppear { phone.setAppActive(scenePhase == .active) }
             .onChange(of: scenePhase) { _, phase in
+                if phase == .background { phone.enteredBackground() }
                 phone.setAppActive(phase == .active)
             }
     }

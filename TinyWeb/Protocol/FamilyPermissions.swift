@@ -19,8 +19,6 @@ public enum FamilyRole: String, Codable, Equatable, CaseIterable {
         }
     }
 
-    public var isAdmin: Bool { self == .founder || self == .superUser }
-
     /// Byte bound into the v2 enroll-approval digest
     /// (`user` = 0, `super_user` = 1, `fledgling` = 2).
     public var enrollmentApprovalRoleByte: UInt8 {
@@ -108,7 +106,7 @@ public enum FamilyVisibilityLevel: String, Codable, Equatable, CaseIterable {
 /// `pubkey` and `memberPubkey` spellings still accepted, and
 /// the display name under `username`, `display_name` or
 /// `name`, so a rename on the box does not break decoding.
-public struct FamilyMemberRole: Codable, Equatable, Identifiable {
+public struct FamilyMemberRole: Codable, Equatable, Identifiable, CarriesCapabilities {
     public var member: String
     public var name: String?
     public var role: FamilyRole
@@ -126,12 +124,15 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
     /// When the remote add happened (`remote_added_at`, unix
     /// seconds), when the box sends it.
     public var remoteAddedAt: UInt64?
+    /// What this phone's person may do to this member.
+    public var capabilities: Capabilities?
 
     public var id: String { member }
 
     public init(member: String, name: String? = nil, role: FamilyRole,
                 membershipKind: String? = nil, sponsor: String? = nil,
-                remoteAdded: Bool? = nil, remoteAddedAt: UInt64? = nil) {
+                remoteAdded: Bool? = nil, remoteAddedAt: UInt64? = nil,
+                capabilities: Capabilities? = nil) {
         self.member = member
         self.name = name
         self.role = role
@@ -139,6 +140,7 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
         self.sponsor = sponsor
         self.remoteAdded = remoteAdded
         self.remoteAddedAt = remoteAddedAt
+        self.capabilities = capabilities
     }
 
     /// True for a helper membership (`membership_kind` helper).
@@ -153,7 +155,7 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
         case role
         case membership_kind, sponsor, sponsor_member_pubkey
         case fledgling_sponsor_member_pubkey, sponsor_pubkey
-        case remote_added, remote_added_at
+        case remote_added, remote_added_at, capabilities
     }
 
     public init(from decoder: Decoder) throws {
@@ -185,6 +187,7 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
             ?? container.decodeIfPresent(String.self, forKey: .sponsor_pubkey)
         remoteAdded = try container.decodeIfPresent(Bool.self, forKey: .remote_added)
         remoteAddedAt = try container.decodeIfPresent(UInt64.self, forKey: .remote_added_at)
+        capabilities = try container.decodeIfPresent(Capabilities.self, forKey: .capabilities)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -196,6 +199,7 @@ public struct FamilyMemberRole: Codable, Equatable, Identifiable {
         try container.encodeIfPresent(sponsor, forKey: .sponsor)
         try container.encodeIfPresent(remoteAdded, forKey: .remote_added)
         try container.encodeIfPresent(remoteAddedAt, forKey: .remote_added_at)
+        try container.encodeIfPresent(capabilities, forKey: .capabilities)
     }
 }
 
@@ -324,20 +328,23 @@ public struct FamilyVisibilityPresentation: Equatable {
 }
 
 /// Household monitoring switch, from `GET /family/monitoring`:
-/// `{enabled, set_by, updated_at}`.
-public struct FamilyMonitoring: Codable, Equatable {
+/// `{enabled, set_by, updated_at, capabilities}`.
+public struct FamilyMonitoring: Codable, Equatable, CarriesCapabilities {
     public var enabled: Bool
     public var setBy: String
     public var updatedAt: UInt64
+    public var capabilities: Capabilities?
 
-    public init(enabled: Bool, setBy: String = "", updatedAt: UInt64 = 0) {
+    public init(enabled: Bool, setBy: String = "", updatedAt: UInt64 = 0,
+                capabilities: Capabilities? = nil) {
         self.enabled = enabled
         self.setBy = setBy
         self.updatedAt = updatedAt
+        self.capabilities = capabilities
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, set_by, updated_at
+        case enabled, set_by, updated_at, capabilities
     }
 
     public init(from decoder: Decoder) throws {
@@ -345,6 +352,7 @@ public struct FamilyMonitoring: Codable, Equatable {
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
         setBy = try container.decodeIfPresent(String.self, forKey: .set_by) ?? ""
         updatedAt = try container.decodeIfPresent(UInt64.self, forKey: .updated_at) ?? 0
+        capabilities = try container.decodeIfPresent(Capabilities.self, forKey: .capabilities)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -352,6 +360,7 @@ public struct FamilyMonitoring: Codable, Equatable {
         try container.encode(enabled, forKey: .enabled)
         try container.encode(setBy, forKey: .set_by)
         try container.encode(updatedAt, forKey: .updated_at)
+        try container.encodeIfPresent(capabilities, forKey: .capabilities)
     }
 }
 
@@ -461,10 +470,8 @@ public struct FamilyVisibilityResponse: Decodable, Equatable {
     }
 }
 
-/// Who may do what in People & permissions. This mirrors the
-/// box's own enforcement so the screen only offers actions the
-/// box would accept; the box stays the authority, and any
-/// refusal it still returns is shown in plain words.
+/// Looks people up in the lists the box sends. Who may do what is
+/// the box's to say: see `Capabilities`.
 public enum FamilyPermissions {
 
     public static func role(of member: String, in roles: [FamilyMemberRole]) -> FamilyRole? {
@@ -510,113 +517,8 @@ public enum FamilyPermissions {
             monitoringEnabled: monitoringEnabled)
     }
 
-    /// Roles the viewer may assign at all. The founder may use
-    /// the whole picker; a super user may only make Members and
-    /// Fledglings; everyone else may assign nothing. The founder
-    /// role itself is never assignable from the picker.
-    public static func assignableRoles(by viewerRole: FamilyRole?) -> [FamilyRole] {
-        switch viewerRole {
-        case .founder: return [.superUser, .user, .fledgling]
-        case .superUser: return [.user, .fledgling]
-        default: return []
-        }
-    }
-
     /// Roles shown when letting someone join (always all three).
     public static let joinApprovalOfferedRoles: [FamilyRole] = [
         .user, .superUser, .fledgling,
     ]
-
-    /// Roles the approver may actually pick when letting someone in.
-    /// Only the founder may enroll a super user.
-    public static func joinApprovalSelectableRoles(approverIsFounder: Bool) -> [FamilyRole] {
-        approverIsFounder
-            ? joinApprovalOfferedRoles
-            : [.user, .fledgling]
-    }
-
-    /// Whether tapping this member may open their detail sheet:
-    /// the box would let the viewer manage them. Nobody manages
-    /// themselves, and nobody manages the founder.
-    public static func canManage(
-        viewerRole: FamilyRole?, viewerMember: String?, target: FamilyMemberRole
-    ) -> Bool {
-        guard let viewerRole, let viewerMember else { return false }
-        guard target.member.caseInsensitiveCompare(viewerMember) != .orderedSame else { return false }
-        guard target.role != .founder else { return false }
-        switch viewerRole {
-        case .founder:
-            return true
-        case .superUser:
-            // A super user manages non-admins only.
-            return target.role == .user || target.role == .fledgling
-        case .user, .fledgling:
-            return false
-        }
-    }
-
-    /// Whether the viewer may change this member's visibility:
-    /// admins only, and only for `user` (kid) targets — the box
-    /// rejects every other role, guests included.
-    public static func canChangeVisibility(
-        viewerRole: FamilyRole?, target: FamilyMemberRole
-    ) -> Bool {
-        guard let viewerRole, viewerRole.isAdmin else { return false }
-        return target.role == .user
-    }
-
-    /// Whether the Monitored controls exist at all for a target:
-    /// kid (`user`) members only; founder / super user /
-    /// fledgling members get no row, not even a disabled one.
-    public static func showsMonitoringControls(target: FamilyMemberRole) -> Bool {
-        target.role == .user
-    }
-
-    /// Whether the viewer may remove this member. The founder
-    /// can never be removed; admins may remove fledglings, and
-    /// only the founder removes Members and Super users.
-    public static func canRemove(
-        viewerRole: FamilyRole?, viewerMember: String?, target: FamilyMemberRole
-    ) -> Bool {
-        guard target.role != .founder else { return false }
-        if let viewerMember,
-           target.member.caseInsensitiveCompare(viewerMember) == .orderedSame {
-            return false
-        }
-        switch viewerRole {
-        case .founder:
-            return true
-        case .superUser:
-            return target.role == .fledgling
-        default:
-            return false
-        }
-    }
-
-    /// Only the founder may change household monitoring.
-    public static func canChangeMonitoring(viewerRole: FamilyRole?) -> Bool {
-        viewerRole == .founder
-    }
-
-    /// Whether revoke controls exist at all for this viewer:
-    /// founder only, mirroring `canChangeMonitoring`. There is
-    /// no self-revocation and no parent/super-user revocation.
-    public static func canRevokeDevices(viewerRole: FamilyRole?) -> Bool {
-        viewerRole == .founder
-    }
-
-    /// Whether the viewer may revoke this target member's
-    /// devices: only the founder, and the founder is never a
-    /// valid target, including by themself.
-    public static func canRevokeDevice(
-        viewerRole: FamilyRole?, viewerMember: String?, target: FamilyMemberRole
-    ) -> Bool {
-        guard viewerRole == .founder else { return false }
-        guard target.role != .founder else { return false }
-        if let viewerMember,
-           target.member.caseInsensitiveCompare(viewerMember) == .orderedSame {
-            return false
-        }
-        return true
-    }
 }

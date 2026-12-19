@@ -41,7 +41,7 @@ public struct NeighborhoodMemberFamily: Codable, Equatable {
     public var household_name: String
 }
 
-public struct NeighborhoodMemberRow: Codable, Equatable, Identifiable {
+public struct NeighborhoodMemberRow: Codable, Equatable, Identifiable, CarriesCapabilities {
     public var household_founder_pubkey: String
     public var household_name: String
     public var neighborhood_founder_pubkey: String
@@ -52,6 +52,7 @@ public struct NeighborhoodMemberRow: Codable, Equatable, Identifiable {
     public var accept_signature: String?
     public var removed_at: UInt64?
     public var removed_signature: String?
+    public var capabilities: Capabilities?
 
     public var id: String { household_founder_pubkey }
 }
@@ -62,13 +63,15 @@ public struct NeighborhoodFoundResponse: Codable, Equatable {
     public var error: String?
 }
 
-public struct NeighborhoodClanResponse: Codable, Equatable {
+public struct NeighborhoodClanResponse: Codable, Equatable, CarriesCapabilities {
     public var clan_config: ClanConfig?
     public var members: [NeighborhoodMemberRow]?
+    public var capabilities: Capabilities?
 }
 
-public struct NeighborhoodMembersResponse: Codable, Equatable {
+public struct NeighborhoodMembersResponse: Codable, Equatable, CarriesCapabilities {
     public var members: [NeighborhoodMemberRow]
+    public var capabilities: Capabilities?
 }
 
 public struct NeighborhoodMemberMutationResponse: Codable, Equatable {
@@ -415,7 +418,7 @@ public struct FoundingInvitePayload: Equatable {
     }
 }
 
-/// UI-facing inbox summary (founders only).
+/// UI-facing inbox summary, for whoever may act for the family.
 public struct FrontDoorInboxViewModel: Equatable {
     public var showsInbox: Bool
     public var incoming: [FrontDoorInvite]
@@ -427,8 +430,8 @@ public struct FrontDoorInboxViewModel: Equatable {
         self.outgoing = outgoing
     }
 
-    public static func make(isFamilyFounder: Bool, inbox: FrontDoorInboxResponse?) -> Self {
-        guard isFamilyFounder, let inbox else {
+    public static func make(representsFamily: Bool, inbox: FrontDoorInboxResponse?) -> Self {
+        guard representsFamily, let inbox else {
             return FrontDoorInboxViewModel(showsInbox: false, incoming: [], outgoing: [])
         }
         return FrontDoorInboxViewModel(

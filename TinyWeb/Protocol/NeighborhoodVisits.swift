@@ -1,7 +1,7 @@
 import Foundation
 
 /// Guest visit row from `neighborhood_guest_visit_json` on the hood dataset.
-public struct NeighborhoodGuestVisit: Codable, Equatable, Identifiable {
+public struct NeighborhoodGuestVisit: Codable, Equatable, Identifiable, CarriesCapabilities {
     public var visit_id: String
     public var visitor_member_pubkey: String
     public var visitor_household_founder_pubkey: String
@@ -15,6 +15,7 @@ public struct NeighborhoodGuestVisit: Codable, Equatable, Identifiable {
     public var admit_signature: String?
     public var closed_by: String?
     public var close_reason: String?
+    public var capabilities: Capabilities?
 
     public var id: String { visit_id }
 }

@@ -687,19 +687,10 @@ final class EnrollmentApprovalTests: XCTestCase {
         XCTAssertEqual(try manager.meta()?.tlsCertSha256, Self.edgeHash)
     }
 
-    func testJoinApprovalSuperUserNotSelectableForNonFounder() {
+    func testEveryRoleIsOfferedWhenLettingSomeoneJoin() {
         XCTAssertEqual(
             FamilyPermissions.joinApprovalOfferedRoles,
             [.user, .superUser, .fledgling])
-        XCTAssertEqual(
-            FamilyPermissions.joinApprovalSelectableRoles(approverIsFounder: true),
-            [.user, .superUser, .fledgling])
-        XCTAssertEqual(
-            FamilyPermissions.joinApprovalSelectableRoles(approverIsFounder: false),
-            [.user, .fledgling])
-        XCTAssertFalse(
-            FamilyPermissions.joinApprovalSelectableRoles(approverIsFounder: false)
-                .contains(.superUser))
     }
 
 }

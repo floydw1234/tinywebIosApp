@@ -781,8 +781,11 @@ public final class EnrollmentManager {
     /// code or a `code_hash`: the node stores only the code's
     /// hash, so list entries identify the pending by hash alone.
     /// Entries with neither cannot be matched to a Bluetooth
-    /// sighting and are skipped.
-    public func lookupPendingJoins(inviteId rawInviteId: String) async throws -> [PendingJoiner] {
+    /// sighting and are skipped. `can` is what this person may do
+    /// about someone joining.
+    public func lookupPendingJoins(
+        inviteId rawInviteId: String
+    ) async throws -> (joiners: [PendingJoiner], can: Capabilities) {
         let inviteId = rawInviteId.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         guard EntryCode.isWellFormedInviteId(inviteId) else {
@@ -790,22 +793,22 @@ public final class EnrollmentManager {
         }
         let approver = try approverIdentity()
         let signed = client.withIdentity(approver)
-        var results: [EnrollPendingResult]
+        let listed: EnrollPendingListResult
         do {
-            results = try await signed.enrollPending(inviteId: inviteId)
+            listed = try await signed.enrollPending(inviteId: inviteId)
         } catch let error as TinyWebClientError {
             // A box that only serves the list shape answers the
             // invite query with a refusal; fall back to listing
             // and filtering here. Other refusals surface.
             guard error.status != nil else { throw error }
-            results = try await signed.enrollPendingList()
+            listed = try await signed.enrollPendingList()
         }
         // No second list call when empty: the fallback above has
         // already listed everything (and its failure surfaces),
         // and filtering below keys strictly on the shown invite,
         // so an empty result here is a genuine "nobody waiting".
         var joiners: [PendingJoiner] = []
-        for result in results where result.status == "pending"
+        for result in listed.entries where result.status == "pending"
             && result.invite_id?.lowercased() == inviteId {
             let rawCode = result.code ?? ""
             let hash = result.code_hash?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -815,7 +818,7 @@ public final class EnrollmentManager {
             joiners.append(try pendingJoiner(
                 from: result, fallbackCode: rawCode.isEmpty ? "" : rawCode))
         }
-        return joiners
+        return (joiners, listed.can)
     }
 
     /// Mints the Bluetooth presence challenge for a pending

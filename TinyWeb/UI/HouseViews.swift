@@ -59,7 +59,7 @@ struct HouseView: View {
             }
             .navigationTitle("House")
             .toolbar {
-                if model.canPostAnnouncement {
+                if model.announcementsCan.may(.post) {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             model.intercomNotice = nil
@@ -664,7 +664,7 @@ struct ChoreChartCard: View {
                 Label("Chore chart", systemImage: "checklist")
                     .font(.subheadline).bold()
                 Spacer()
-                if model.iAmHouseholdParent {
+                if model.choresCan.may(.manage) {
                     Button {
                         showAddChore = true
                     } label: {
@@ -718,7 +718,7 @@ struct ChoreRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(chore.title).font(.subheadline).bold()
                 Spacer()
-                if model.iAmHouseholdParent {
+                if model.choresCan.may(.manage) {
                     Button {
                         Task { await model.deleteChore(chore) }
                     } label: {
@@ -733,14 +733,14 @@ struct ChoreRow: View {
             Text(detailLine)
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 8) {
-                if model.isMyChore(chore), chore.state == "open" {
+                if chore.may(.markDone), chore.state == "open" {
                     Button("Mark done") {
                         Task { await model.markChoreDone(chore) }
                     }
                     .buttonStyle(.glass)
                     .font(.subheadline)
                 }
-                if model.iAmHouseholdParent, chore.state == "awaiting_confirmation" {
+                if model.choresCan.may(.manage), chore.state == "awaiting_confirmation" {
                     Button("Confirm") {
                         Task { await model.confirmChore(chore) }
                     }
@@ -873,6 +873,8 @@ struct FrontDoorView: View {
         }
         .navigationTitle("Front Door")
         .onAppear { model.enterHouseRoom(.frontDoor) }
+        // Again when the box's answer about this person arrives or changes.
+        .task(id: model.houseCan) { await model.loadFrontDoor() }
         .sheet(isPresented: $showEntryScanner) {
             CodeScannerSheet(
                 title: "Scan a code",
@@ -886,19 +888,17 @@ struct FrontDoorView: View {
     private var familyDoorCards: some View {
         familiesCard
         joinOrSetUpCard
-        if model.isFamilyFounder {
+        if model.remoteAddCan.may(.invite) {
             RemoteInviteFounderCard(model: model)
         }
-        if model.isFamilyFounder, !model.hasNeighborhoodMembership {
+        if model.houseCan.may(.representFamily), !model.hasNeighborhoodMembership {
             FoundNeighborhoodCard(model: model)
         }
-        if model.showsNeighborhoodInviteTools {
-            // One card per neighborhood, each sending as that one.
-            ForEach(model.activeFamilyNeighborhoodMemberships) { membership in
-                if let hood = model.neighborhoodModel(
-                    hoodBaseURLString: membership.hoodBaseURLString) {
-                    NeighborhoodInviteCard(model: hood)
-                }
+        // One card per neighborhood, each sending as that one.
+        ForEach(model.activeFamilyNeighborhoodMemberships) { membership in
+            if let hood = model.neighborhoodModel(
+                hoodBaseURLString: membership.hoodBaseURLString) {
+                NeighborhoodInviteIfAllowed(hood: hood)
             }
         }
         if model.frontDoorInboxViewModel.showsInbox {

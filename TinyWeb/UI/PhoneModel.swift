@@ -30,6 +30,8 @@ public final class PhoneModel: ObservableObject {
     /// The one GPS, running while any family is shared with.
     private let locationPublisher: LocationPublisher
     private let locationSharingStore: LocationSharingStore
+    /// From leaving for another app until coming back.
+    private var wasInBackground = false
     /// Injectable for tests.
     var isInBackground: () -> Bool = { UIApplication.shared.applicationState == .background }
     /// Family models by family id, made on first use.
@@ -226,7 +228,15 @@ public final class PhoneModel: ObservableObject {
         }
     }
 
+    /// The app left the screen for another app or the lock screen.
+    public func enteredBackground() { wasInBackground = true }
+
     public func setAppActive(_ active: Bool) {
+        if active, wasInBackground {
+            wasInBackground = false
+            // What this person may do could have changed meanwhile.
+            model.refreshPermissions()
+        }
         model.setAppActive(active)
         for other in models.values where other !== model { other.setAppActive(active) }
     }

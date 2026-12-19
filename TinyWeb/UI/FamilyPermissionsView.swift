@@ -18,8 +18,7 @@ struct PeoplePermissionsCard: View {
                     Text(error)
                         .font(.subheadline).foregroundStyle(.red)
                 }
-                if model.isFamilyFounder, !model.isClanFamily,
-                   let rosterError = model.rosterPushError {
+                if let rosterError = model.rosterPushError {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(rosterError)
                             .font(.subheadline).foregroundStyle(.red)
@@ -38,7 +37,7 @@ struct PeoplePermissionsCard: View {
                         Text("Loading people…")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
-                } else if model.isFamilyAdmin {
+                } else if model.familyMonitoring?.may(.use) == true {
                     membersList
                 } else if let own = model.myFamilyMemberRole {
                     readOnlyCard(own: own)
@@ -79,11 +78,7 @@ struct PeoplePermissionsCard: View {
     private func memberRow(_ entry: FamilyMemberRole) -> some View {
         // While the last load failed the rows are stale: show them,
         // but do not let them be acted on until a load succeeds.
-        let manageable = model.familyPermissionsError == nil
-            && FamilyPermissions.canManage(
-            viewerRole: model.myFamilyRole,
-            viewerMember: model.myPubkeyHex,
-            target: entry)
+        let manageable = model.familyPermissionsError == nil && !entry.can.isEmpty
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayName(for: entry)).font(.subheadline)
@@ -164,11 +159,11 @@ struct PeoplePermissionsCard: View {
                     Spacer()
                     Toggle("Household monitoring", isOn: monitoringBinding)
                         .labelsHidden()
-                        .disabled(!model.isFamilyFounder
+                        .disabled(!monitoring.may(.change)
                             || model.isChangingFamilyMonitoring
                             || model.isLoadingFamilyPermissions)
                 }
-                if !model.isFamilyFounder {
+                if !monitoring.may(.change) {
                     Text("Only the founder can change this.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -243,25 +238,20 @@ struct MemberPermissionsSheet: View {
                                     Text(error)
                                         .font(.subheadline).foregroundStyle(.red)
                                 }
-                                rolePicker
+                                if !assignableRoles.isEmpty { rolePicker }
                                 if assignableRoles.contains(.fledgling) {
                                     sponsorPicker
                                 }
-                                if !model.isClanFamily,
-                                   FamilyPermissions.canChangeVisibility(
-                                    viewerRole: model.myFamilyRole, target: currentTarget) {
+                                if currentTarget.may(.monitor) {
                                     visibilityPicker
                                 }
-                                if model.canRevokeDevice(target: currentTarget) {
+                                if currentTarget.may(.revokeDevices) {
                                     devicesSection
                                 }
-                                if FamilyPermissions.canRemove(
-                                    viewerRole: model.myFamilyRole,
-                                    viewerMember: model.myPubkeyHex,
-                                    target: currentTarget) {
+                                if currentTarget.may(.remove) {
                                     removeButton
                                 }
-                                if currentTarget.role == .user, !model.isClanFamily {
+                                if currentTarget.may(.monitor) {
                                     NavigationLink {
                                         MonitoringMemberView(
                                             model: model, member: currentTarget.member,
@@ -331,7 +321,6 @@ struct MemberPermissionsSheet: View {
                 }
             }
             .pickerStyle(.segmented)
-            .disabled(assignableRoles.isEmpty)
         }
     }
 
@@ -358,8 +347,8 @@ struct MemberPermissionsSheet: View {
         model.visibilityPresentation(for: currentTarget.member)
     }
 
-    /// Monitored switch + visibility level for a kid. Shown only
-    /// for `user` (kid) targets (see `canChangeVisibility`); the
+    /// Monitored switch + visibility level for someone the box says
+    /// this person may monitor; the
     /// controls stay usable while the master is off and the box's
     /// refusal is shown as the plain dormant note, not an error.
     private var visibilityPicker: some View {
@@ -394,11 +383,10 @@ struct MemberPermissionsSheet: View {
         }
     }
 
-    /// Founder-only device list for this member: every active
-    /// device gets a Revoke action; revoked ones are shown as
-    /// revoked with no action. Shown only when
-    /// `model.canRevokeDevice(target:)` is true, so the founder
-    /// themself never appears here as a target.
+    /// Device list for this member: every active device gets a
+    /// Revoke action; revoked ones are shown as revoked with no
+    /// action. Shown only when the box says this person may revoke
+    /// this member's devices.
     @ViewBuilder
     private var devicesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -463,7 +451,7 @@ struct MemberPermissionsSheet: View {
     // MARK: Bindings (server state is the source of truth)
 
     private var assignableRoles: [FamilyRole] {
-        FamilyPermissions.assignableRoles(by: model.myFamilyRole)
+        currentTarget.can.assignableRoles
     }
 
     private var currentTarget: FamilyMemberRole {

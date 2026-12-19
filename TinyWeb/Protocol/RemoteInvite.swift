@@ -329,11 +329,15 @@ public enum RemoteInviteLinkCodec {
 
 // MARK: - Wire shapes for the box endpoints
 
-public struct RemoteAddState: Codable, Equatable {
+public struct RemoteAddState: Codable, Equatable, CarriesCapabilities {
     public var enabled: Bool
-    public init(enabled: Bool) { self.enabled = enabled }
+    public var capabilities: Capabilities?
+    public init(enabled: Bool, capabilities: Capabilities? = nil) {
+        self.enabled = enabled
+        self.capabilities = capabilities
+    }
     private enum CodingKeys: String, CodingKey {
-        case enabled, remote_add_enabled, remoteAddEnabled, remote_add
+        case enabled, remote_add_enabled, remoteAddEnabled, remote_add, capabilities
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -342,10 +346,12 @@ public struct RemoteAddState: Codable, Equatable {
         else if let v = try c.decodeIfPresent(Bool.self, forKey: .remoteAddEnabled) { enabled = v }
         else if let v = try c.decodeIfPresent(Bool.self, forKey: .remote_add) { enabled = v }
         else { enabled = false }
+        capabilities = try c.decodeIfPresent(Capabilities.self, forKey: .capabilities)
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(enabled, forKey: .enabled)
+        try c.encodeIfPresent(capabilities, forKey: .capabilities)
     }
 }
 
