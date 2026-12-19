@@ -828,17 +828,28 @@ struct TVPlayerView: View {
                 Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
                     .font(.caption).foregroundStyle(.white.opacity(0.85))
                 Spacer()
-                Button {
-                    noteInteraction()
-                    Task { await model.askForTVRemote() }
-                } label: {
-                    Label("Ask for the remote", systemImage: "hand.raised")
+                if state.may(.takeRemote) {
+                    Button {
+                        noteInteraction()
+                        Task { await model.takeTVRemote() }
+                    } label: {
+                        Label("Take the remote", systemImage: "arrow.left.arrow.right")
+                    }
+                    .buttonStyle(.glass)
+                    .font(.caption)
+                    Menu {
+                        Button("Ask for the remote") { Task { await model.askForTVRemote() } }
+                    } label: { Image(systemName: "ellipsis.circle").font(.title3) }
+                } else {
+                    Button {
+                        noteInteraction()
+                        Task { await model.askForTVRemote() }
+                    } label: {
+                        Label("Ask for the remote", systemImage: "hand.raised")
+                    }
+                    .buttonStyle(.glass)
+                    .font(.caption)
                 }
-                .buttonStyle(.glass)
-                .font(.caption)
-                Menu {
-                    Button("Take the remote") { Task { await model.takeTVRemote() } }
-                } label: { Image(systemName: "ellipsis.circle").font(.title3) }
             }
             .foregroundStyle(.white)
         }

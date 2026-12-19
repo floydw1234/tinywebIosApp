@@ -39,6 +39,8 @@ final class CapabilitiesTests: XCTestCase {
         /// What the box says now, to everything.
         var yes = false
         var asked: [String] = []
+        /// The TV as the box last had it; a posted state is accepted.
+        var tv: String?
 
         func handle(_ request: URLRequest) -> (Int, String) {
             let path = String((request.url?.path ?? "").dropFirst("/api".count))
@@ -56,6 +58,8 @@ final class CapabilitiesTests: XCTestCase {
             case "/announcements": return (200, #"{"announcements":[],"capabilities":{"can_post":\#(yes)}}"#)
             case "/chores":
                 return (200, #"{"chores":[{"chore_id":"1","title":"Tidy","kid_pubkey":"ab","repeat":"none","state":"open","created_at":1,"creator_pubkey":"cd","capabilities":{"can_mark_done":\#(yes)}}],"capabilities":{"can_manage":\#(yes)}}"#)
+            case "/watch/tv": return tv.map { (200, $0) } ?? (404, #"{"error":"unexpected"}"#)
+            case "/content/submit" where tv != nil: return (200, #"{"ok":true,"blob_id":"ab"}"#)
             case "/content/submit":
                 return (403, #"{"error":"Only a parent may post a house announcement","code":"parent_only"}"#)
             default: return (404, #"{"error":"unexpected"}"#)
@@ -160,6 +164,28 @@ final class CapabilitiesTests: XCTestCase {
         phone.enteredBackground()
         phone.setAppActive(true)
         await eventually("asked again") { everythingIsAllowed(model) }
+    }
+
+    /// Taking the remote puts it on this phone, and what this person
+    /// may do survives until the next poll.
+    @MainActor
+    func testTakingTheRemotePutsItOnThisPhone() async throws {
+        let box = Box()
+        let model = try await makeModel(box)
+        let kid = String(repeating: "ab", count: 32)
+        box.tv = #"{"capabilities":{"can_take_remote":true},"item_id":"\#(String(repeating: "07", count: 16))","status":"paused","position_seconds":42,"playback_rate":1.5,"stamped_at":1,"remote_member_pubkey":"\#(kid)","remote_device_pubkey":"\#(kid)","session_id":"\#(String(repeating: "22", count: 16))","updated_at":1}"#
+        await model.loadTV()
+        XCTAssertEqual(model.tvState?.may(.takeRemote), true)
+        XCTAssertFalse(model.iHoldTVRemote)
+        await model.takeTVRemote()
+        XCTAssertNil(model.tvNotice)
+        XCTAssertEqual(model.tvState?.remote_member_pubkey, box.me)
+        XCTAssertEqual(model.tvState?.remote_device_pubkey, model.meta?.devicePubkey)
+        XCTAssertTrue(model.iHoldTVRemote)
+        XCTAssertEqual(model.tvState?.status, "paused", "playback is left as it was")
+        XCTAssertEqual(model.tvState?.position_seconds, 42)
+        XCTAssertEqual(model.tvState?.playback_rate, 1.5)
+        XCTAssertEqual(model.tvState?.may(.takeRemote), true)
     }
 
     // MARK: No local rules

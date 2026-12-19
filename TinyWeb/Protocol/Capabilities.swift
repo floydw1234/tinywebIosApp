@@ -17,6 +17,7 @@ public enum Capability: String, CaseIterable {
     case approveFamilies = "can_approve_families"
     case withdraw = "can_withdraw"
     case decide = "can_decide"
+    case takeRemote = "can_take_remote"
 }
 
 /// What the box says this person may do, sent with the data each
