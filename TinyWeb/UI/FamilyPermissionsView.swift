@@ -283,7 +283,7 @@ struct MemberPermissionsSheet: View {
                 Button("Revoke access", role: .destructive) {
                     if let device = devicePendingRevoke {
                         Task {
-                            await model.revokeDevice(
+                            await model.deviceList.revokeDevice(
                                 memberPubkey: target.member, device: device)
                         }
                     }
@@ -391,7 +391,7 @@ struct MemberPermissionsSheet: View {
     private var devicesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Devices").font(.subheadline).foregroundStyle(.secondary)
-            if let error = model.deviceRevokeError {
+            if let error = model.deviceList.deviceRevokeError {
                 Text(error)
                     .font(.subheadline).foregroundStyle(.red)
             }

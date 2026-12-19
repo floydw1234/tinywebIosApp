@@ -19,15 +19,15 @@ struct BackupKeyCard: View {
                 Text("Anyone with this file and its passphrase can become you — keep it somewhere safe and offline.")
                     .font(.subheadline).foregroundStyle(.secondary)
 
-                if model.backupFileSavePending {
+                if model.backup.backupFileSavePending {
                     pendingSaveBlock
-                } else if let status = model.backupKeyStatus, status.isRegistered {
+                } else if let status = model.backup.backupKeyStatus, status.isRegistered {
                     registeredBlock(status)
-                } else if model.backupKeyStatus != nil {
+                } else if model.backup.backupKeyStatus != nil {
                     Text("No backup key yet.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     createButton(title: "Create a backup key")
-                } else if model.isBackupKeyBusy {
+                } else if model.backup.isBackupKeyBusy {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text("Checking…").font(.subheadline).foregroundStyle(.secondary)
@@ -36,16 +36,16 @@ struct BackupKeyCard: View {
                     createButton(title: "Create a backup key")
                 }
 
-                if let error = model.backupKeyError {
+                if let error = model.backup.backupKeyError {
                     Text(error).font(.subheadline).foregroundStyle(.red)
                     Button("Try again") {
-                        Task { await model.loadBackupKeyStatus() }
+                        Task { await model.backup.loadBackupKeyStatus() }
                     }
                     .font(.subheadline)
                 }
             }
         }
-        .task { await model.loadBackupKeyStatus() }
+        .task { await model.backup.loadBackupKeyStatus() }
         .sheet(isPresented: $showCreateSheet) {
             CreateBackupSheet(model: model)
         }
@@ -54,7 +54,7 @@ struct BackupKeyCard: View {
             isPresented: $showRemoveConfirm, titleVisibility: .visible
         ) {
             Button("Remove backup key", role: .destructive) {
-                Task { await model.removeBackupKey() }
+                Task { await model.backup.removeBackupKey() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -69,7 +69,7 @@ struct BackupKeyCard: View {
             Label(title, systemImage: "key.fill").frame(maxWidth: .infinity)
         }
         .buttonStyle(.glassProminent)
-        .disabled(model.isBackupKeyBusy)
+        .disabled(model.backup.isBackupKeyBusy)
     }
 
     @ViewBuilder
@@ -91,7 +91,7 @@ struct BackupKeyCard: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.glass)
-        .disabled(model.isBackupKeyBusy)
+        .disabled(model.backup.isBackupKeyBusy)
         Text("Replacing makes a fresh backup key. Your old backup file stops working — save the new file when asked.")
             .font(.caption).foregroundStyle(.secondary)
         if status.may(.clear) {
@@ -101,7 +101,7 @@ struct BackupKeyCard: View {
                 Text("Remove").frame(maxWidth: .infinity)
             }
             .buttonStyle(.glass)
-            .disabled(model.isBackupKeyBusy)
+            .disabled(model.backup.isBackupKeyBusy)
         }
     }
 
@@ -111,7 +111,7 @@ struct BackupKeyCard: View {
             .font(.subheadline).bold()
         Text("Your backup key is not safe until its file is saved. Anyone with this file and its passphrase can become you — keep it somewhere safe and offline.")
             .font(.subheadline).foregroundStyle(.secondary)
-        if let url = model.pendingBackupFileURL {
+        if let url = model.backup.pendingBackupFileURL {
             ShareLink(item: url) {
                 Label("Save backup file", systemImage: "square.and.arrow.down")
                     .frame(maxWidth: .infinity)
@@ -119,13 +119,13 @@ struct BackupKeyCard: View {
             .buttonStyle(.glassProminent)
         }
         Button {
-            Task { await model.confirmBackupFileSaved() }
+            Task { await model.backup.confirmBackupFileSaved() }
         } label: {
             Text("I've saved it").frame(maxWidth: .infinity)
         }
         .buttonStyle(.glass)
         Button {
-            Task { await model.dismissPendingBackupFile() }
+            Task { await model.backup.dismissPendingBackupFile() }
         } label: {
             Text("Save later").frame(maxWidth: .infinity)
         }
@@ -146,17 +146,17 @@ private struct CreateBackupSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if model.backupFileSavePending {
+                if model.backup.backupFileSavePending {
                     Section {
                         Text("Now save your backup file. Anyone with this file and its passphrase can become you — keep it somewhere safe and offline.")
-                        if let url = model.pendingBackupFileURL {
+                        if let url = model.backup.pendingBackupFileURL {
                             ShareLink(item: url) {
                                 Label("Save backup file", systemImage: "square.and.arrow.down")
                             }
                         }
                         Button("I've saved it") {
                             Task {
-                                await model.confirmBackupFileSaved()
+                                await model.backup.confirmBackupFileSaved()
                                 dismiss()
                             }
                         }
@@ -173,7 +173,7 @@ private struct CreateBackupSheet: View {
                     if let localError {
                         Text(localError).foregroundStyle(.red)
                     }
-                    if let error = model.backupKeyError {
+                    if let error = model.backup.backupKeyError {
                         Text(error).foregroundStyle(.red)
                     }
                     Section {
@@ -183,14 +183,14 @@ private struct CreateBackupSheet: View {
                                 localError = "Those passphrases don't match. Type the same one twice."
                                 return
                             }
-                            Task { await model.createBackupKey(passphrase: passphrase) }
+                            Task { await model.backup.createBackupKey(passphrase: passphrase) }
                         } label: {
                             HStack {
-                                if model.isBackupKeyBusy { ProgressView() }
+                                if model.backup.isBackupKeyBusy { ProgressView() }
                                 Text("Make my backup key").frame(maxWidth: .infinity)
                             }
                         }
-                        .disabled(model.isBackupKeyBusy || passphrase.isEmpty)
+                        .disabled(model.backup.isBackupKeyBusy || passphrase.isEmpty)
                     }
                 }
             }
@@ -262,30 +262,30 @@ private struct BackupRecoverySheet: View {
                 } footer: {
                     Text("This phone will get a fresh device key, blessed by your backup key, so your family box trusts it as you.")
                 }
-                if let error = model.backupRecoveryError {
+                if let error = model.backup.backupRecoveryError {
                     Text(error).foregroundStyle(.red)
                 }
                 Section {
                     Button {
                         guard let pickedFileData else { return }
                         Task {
-                            await model.recoverWithBackup(
+                            await model.backup.recoverWithBackup(
                                 fileData: pickedFileData,
                                 passphrase: passphrase,
                                 displayName: displayName
                             )
-                            if model.backupRecoveryError == nil {
+                            if model.backup.backupRecoveryError == nil {
                                 dismiss()
                             }
                         }
                     } label: {
                         HStack {
-                            if model.isRecoveringWithBackup { ProgressView() }
+                            if model.backup.isRecoveringWithBackup { ProgressView() }
                             Text("Recover").frame(maxWidth: .infinity)
                         }
                     }
                     .disabled(
-                        model.isRecoveringWithBackup
+                        model.backup.isRecoveringWithBackup
                         || pickedFileData == nil
                         || passphrase.isEmpty
                         || displayName.trimmingCharacters(in: .whitespaces).isEmpty)

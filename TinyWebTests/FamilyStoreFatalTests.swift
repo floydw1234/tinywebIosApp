@@ -616,7 +616,8 @@ final class FamilyStoreFatalTests: XCTestCase {
             register.contains("guard storeFatalMessage == nil else"),
             "push registration must refuse on the fatal")
 
-        let publish = slice(model, "public func publishCurrentLocation", "public func setLocationSharing")
+        let location = source("TinyWeb/UI/LocationModel.swift")
+        let publish = slice(location, "public func publishCurrentLocation", "public func setLocationSharing")
         let publishGuard = publish.range(of: "guard storeFatalMessage == nil else { return }")
         let tombGuard = publish.range(of: "public func publishLocationTombstone")
         XCTAssertNotNil(publishGuard, "location publish must refuse on the fatal")

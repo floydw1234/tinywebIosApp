@@ -7,7 +7,7 @@ import XCTest
 /// and the founder is never a valid target, including by
 /// themself. `loadMyDevices()` still lists my own devices
 /// read-only through `GET /devices?member=`; revoking goes
-/// through `AppModel.revokeDevice(memberPubkey:device:)`
+/// through `AppModel.deviceList.revokeDevice(memberPubkey:device:)`
 /// (`POST /devices/revoke`, founder mode) and reloads. Both
 /// "revoked" and "already_revoked" are success, and every
 /// refusal — local gating or the box's — is plain words and
@@ -181,13 +181,13 @@ final class DeviceRevokeTests: XCTestCase {
     func testLoadMyDevicesPublishesDevicesForMyMemberPubkey() async {
         let box = StubBox()
         let model = await founderModelWithDevices(box: box)
-        await model.loadMyDevices()
-        XCTAssertNil(model.myDevicesError)
-        XCTAssertFalse(model.isLoadingMyDevices)
-        XCTAssertEqual(model.myDevices.map(\.device_pubkey),
+        await model.deviceList.loadMyDevices()
+        XCTAssertNil(model.deviceList.myDevicesError)
+        XCTAssertFalse(model.deviceList.isLoadingMyDevices)
+        XCTAssertEqual(model.deviceList.myDevices.map(\.device_pubkey),
                        [model.meta?.devicePubkey ?? ""])
         XCTAssertEqual(box.listQueries, ["member=\(model.myPubkeyHex ?? "")"])
-        XCTAssertTrue(model.isThisPhone(model.myDevices[0]))
+        XCTAssertTrue(model.isThisPhone(model.deviceList.myDevices[0]))
     }
 
     @MainActor
@@ -195,21 +195,21 @@ final class DeviceRevokeTests: XCTestCase {
         let box = StubBox()
         let model = await founderModelWithDevices(box: box)
         box.listStatus = 500
-        await model.loadMyDevices()
-        XCTAssertEqual(model.myDevicesError, FriendlyError.boxNotAnswering)
-        XCTAssertFalse(model.isLoadingMyDevices)
+        await model.deviceList.loadMyDevices()
+        XCTAssertEqual(model.deviceList.myDevicesError, FriendlyError.boxNotAnswering)
+        XCTAssertFalse(model.deviceList.isLoadingMyDevices)
     }
 
     @MainActor
     func testLoadMyDevicesFailureKeepsTheLastGoodList() async {
         let box = StubBox()
         let model = await founderModelWithDevices(box: box)
-        await model.loadMyDevices()
-        XCTAssertEqual(model.myDevices.count, 1)
+        await model.deviceList.loadMyDevices()
+        XCTAssertEqual(model.deviceList.myDevices.count, 1)
         box.listStatus = 500
-        await model.loadMyDevices()
-        XCTAssertNotNil(model.myDevicesError)
-        XCTAssertEqual(model.myDevices.count, 1,
+        await model.deviceList.loadMyDevices()
+        XCTAssertNotNil(model.deviceList.myDevicesError)
+        XCTAssertEqual(model.deviceList.myDevices.count, 1,
                        "a failed reload must not masquerade as no devices")
     }
 
@@ -224,9 +224,9 @@ final class DeviceRevokeTests: XCTestCase {
         XCTAssertTrue(target.may(.revokeDevices))
         let device = model.householdDevices(forMember: Self.otherMember)[0]
         let loadsBefore = box.householdLoads
-        let ok = await model.revokeDevice(memberPubkey: Self.otherMember, device: device)
+        let ok = await model.deviceList.revokeDevice(memberPubkey: Self.otherMember, device: device)
         XCTAssertTrue(ok)
-        XCTAssertNil(model.deviceRevokeError)
+        XCTAssertNil(model.deviceList.deviceRevokeError)
         XCTAssertEqual(box.revokeBodies.count, 1)
         XCTAssertEqual(box.revokeBodies.first?["member_pubkey"] as? String, Self.otherMember)
         XCTAssertEqual(box.revokeBodies.first?["device_pubkey"] as? String, Self.otherDevice)
@@ -246,9 +246,9 @@ final class DeviceRevokeTests: XCTestCase {
         box.revokeResultStatus = "already_revoked"
         await model.loadHouseholdMembers()
         let device = model.householdDevices(forMember: Self.otherMember)[0]
-        let ok = await model.revokeDevice(memberPubkey: Self.otherMember, device: device)
+        let ok = await model.deviceList.revokeDevice(memberPubkey: Self.otherMember, device: device)
         XCTAssertTrue(ok)
-        XCTAssertNil(model.deviceRevokeError)
+        XCTAssertNil(model.deviceList.deviceRevokeError)
         XCTAssertNil(model.errorMessage)
     }
 
@@ -260,9 +260,9 @@ final class DeviceRevokeTests: XCTestCase {
         box.revokeStatus = 403
         box.revokeError = "Only the founder can revoke a device"
         let loadsBefore = box.householdLoads
-        let ok = await model.revokeDevice(memberPubkey: Self.otherMember, device: device)
+        let ok = await model.deviceList.revokeDevice(memberPubkey: Self.otherMember, device: device)
         XCTAssertFalse(ok)
-        XCTAssertEqual(model.deviceRevokeError, "Only the founder can revoke a device")
+        XCTAssertEqual(model.deviceList.deviceRevokeError, "Only the founder can revoke a device")
         XCTAssertEqual(model.errorMessage, "Only the founder can revoke a device")
         XCTAssertEqual(box.householdLoads, loadsBefore,
                        "a refused revoke does not reload")

@@ -44,7 +44,7 @@ struct SettingsView: View {
                 .nameStepSheet(model: model)
                 .refreshable {
                     await model.loadUsers()
-                    await model.loadMyDevices()
+                    await model.deviceList.loadMyDevices()
                     await model.loadSyncStatus()
                     await model.loadFamilyPermissions()
                 }
@@ -52,7 +52,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .task {
                 if model.users.isEmpty { await model.loadUsers() }
-                await model.loadMyDevices()
+                await model.deviceList.loadMyDevices()
                 await model.loadSyncStatus()
                 await model.loadFamilyPermissions()
             }
@@ -133,26 +133,26 @@ struct SettingsView: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your devices").font(.title3).bold()
-                if model.isLoadingMyDevices, model.myDevices.isEmpty {
+                if model.deviceList.isLoadingMyDevices, model.deviceList.myDevices.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text("Loading your devices…")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                if let error = model.myDevicesError {
+                if let error = model.deviceList.myDevicesError {
                     Text(error)
                         .font(.subheadline).foregroundStyle(.red)
                     Button("Try again") {
-                        Task { await model.loadMyDevices() }
+                        Task { await model.deviceList.loadMyDevices() }
                     }
                     .font(.subheadline)
                 }
-                if !model.myDevices.isEmpty {
-                    ForEach(model.myDevices, id: \.device_pubkey) { device in
+                if !model.deviceList.myDevices.isEmpty {
+                    ForEach(model.deviceList.myDevices, id: \.device_pubkey) { device in
                         deviceRow(device)
                     }
-                } else if !model.isLoadingMyDevices, model.myDevicesError == nil {
+                } else if !model.deviceList.isLoadingMyDevices, model.deviceList.myDevicesError == nil {
                     Text("No devices found.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }

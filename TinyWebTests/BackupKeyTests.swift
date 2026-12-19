@@ -326,9 +326,9 @@ final class BackupKeyTests: XCTestCase {
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
         let phone = PhoneModel(first: makeModel(client: client))
-        await phone.model.recoverWithBackup(
+        await phone.model.backup.recoverWithBackup(
             fileData: data, passphrase: "open sesame", displayName: "William")
-        XCTAssertNotNil(phone.model.backupRecoveryError)
+        XCTAssertNotNil(phone.model.backup.backupRecoveryError)
         XCTAssertFalse(phone.model.isEnrolled)
         XCTAssertTrue(phone.model.families.isEmpty)
         XCTAssertNil(phone.model.meta)
@@ -340,9 +340,9 @@ final class BackupKeyTests: XCTestCase {
         let (data, _) = try recoveryFixture()
         let client = stubClient { _ in (404, Data(#"{"error":"unexpected"}"#.utf8)) }
         let phone = PhoneModel(first: makeModel(client: client))
-        await phone.model.recoverWithBackup(
+        await phone.model.backup.recoverWithBackup(
             fileData: data, passphrase: "nope", displayName: "William")
-        XCTAssertNotNil(phone.model.backupRecoveryError)
+        XCTAssertNotNil(phone.model.backup.backupRecoveryError)
         XCTAssertFalse(phone.model.isEnrolled)
         XCTAssertTrue(phone.model.families.isEmpty)
     }
@@ -361,9 +361,9 @@ final class BackupKeyTests: XCTestCase {
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
         let phone = PhoneModel(first: makeModel(client: client))
-        await phone.model.recoverWithBackup(
+        await phone.model.backup.recoverWithBackup(
             fileData: data, passphrase: "open sesame", displayName: "William")
-        XCTAssertNil(phone.model.backupRecoveryError)
+        XCTAssertNil(phone.model.backup.backupRecoveryError)
         XCTAssertTrue(phone.model.isEnrolled)
         XCTAssertEqual(phone.model.myPubkeyHex, member.publicKey.twHex)
         XCTAssertEqual(phone.model.shellRoute, .house)

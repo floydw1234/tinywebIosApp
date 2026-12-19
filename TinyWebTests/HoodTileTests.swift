@@ -133,7 +133,7 @@ final class HoodTileTests: XCTestCase {
         // The house-only loaders themselves refuse to run here.
         await hood.loadHouseholdMembers()
         await hood.choreChart.loadChores()
-        await hood.loadLocations()
+        await hood.location.loadLocations()
         XCTAssertFalse(seen.paths.isEmpty)
         XCTAssertEqual(seen.paths.filter { !$0.contains("/d/hood/") }, [])
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/household/config") })
