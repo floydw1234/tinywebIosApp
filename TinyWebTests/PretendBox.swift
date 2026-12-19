@@ -1,0 +1,82 @@
+import Foundation
+import XCTest
+@testable import TinyWeb
+
+/// A box that answers each path with whatever a test gives it and
+/// keeps what the phone sent.
+final class PretendBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _answers: [String: Data] = [:]
+    private var _broken: Set<String> = []
+    private var _sent: [(what: String, body: Data)] = []
+    private var _asked: [String] = []
+
+    private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
+    /// Paths that answer 500.
+    var broken: Set<String> { get { locked { _broken } } set { locked { _broken = newValue } } }
+    /// Everything the phone sent, as "METHOD /path".
+    var sent: [(what: String, body: Data)] { locked { _sent } }
+    /// Every read, with its query.
+    var asked: [String] { locked { _asked } }
+
+    func answer(_ path: String, _ data: Data) { locked { _answers[path] = data } }
+    func answer(_ path: String, _ json: String) { answer(path, Data(json.utf8)) }
+    func answer<Row: Encodable>(_ path: String, _ name: String, _ rows: [Row]) throws {
+        answer(path, try JSONEncoder().encode([name: rows]))
+    }
+
+    private func handle(_ request: URLRequest) -> (Int, Data) {
+        let path = String((request.url?.path ?? "").dropFirst("/api".count))
+        let method = request.httpMethod ?? "GET"
+        return locked {
+            if method == "GET" { _asked.append(path + (request.url?.query.map { "?\($0)" } ?? "")) }
+            if _broken.contains(path) { return (500, Data(#"{"error":"broken"}"#.utf8)) }
+            if method != "GET" {
+                _sent.append(("\(method) \(path)", request.httpBody ?? Data()))
+                return (200, Data(#"{"ok":true}"#.utf8))
+            }
+            if let answer = _answers[path] { return (200, answer) }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+    }
+
+    /// A phone already in one family on this box.
+    @MainActor
+    func phone() async throws -> (model: AppModel, me: String) {
+        SodiumKit.initialize()
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let me = member.publicKey.twHex
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let reply = self.handle(request)
+                return (reply.1, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.0, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api",
+            meta: EnrollmentMeta(
+                displayName: "Me", deviceLabel: "Phone", memberPubkey: me,
+                devicePubkey: device.publicKey.twHex, phase: .enrolled),
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-box-\(UUID().uuidString).json")),
+            configuration: client.configuration, familyStore: families)
+        await model.bootstrap()
+        XCTAssertNotNil(model.signedClient)
+        model.errorMessage = nil
+        return (model, me)
+    }
+}
