@@ -81,8 +81,29 @@ final class BoxRequestTests: XCTestCase {
         XCTAssertFalse(removed)
         await model.setRemoteAdd(enabled: true)
         XCTAssertEqual(model.remoteInviteError, FriendlyError.notConnected)
-        await model.sendFeedComment(blobIdHex: member, text: "nice")
+        // The composer clears on true, so a failure must say false.
+        let commented = await model.sendFeedComment(blobIdHex: member, text: "nice")
+        XCTAssertFalse(commented)
         XCTAssertEqual(model.feedCommentErrors[member], FriendlyError.notConnected)
+    }
+
+    /// Typed text goes only after the box has it (Dec 18, 2026).
+    func testNoComposerClearsItsTextBeforeTheBoxAnswers() throws {
+        let ui = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("TinyWeb/UI")
+        let composers = [
+            ("PhotoWallViews.swift", "sendFeedComment(", "commentText"),
+            ("GameViews.swift", "sendGameChat(", "chatText"),
+            ("PromptGameBoardView.swift", "postPromptGuess(", "guess"),
+            ("TelephoneBoardView.swift", "postTelephonePhrase(", "phrase"),
+            ("WatchViews.swift", "sendCouchChat(", "draft"),
+        ]
+        for (file, call, field) in composers {
+            let source = try String(contentsOf: ui.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(source.contains("if await model.\(call)"), "\(file) must wait for the answer")
+            XCTAssertTrue(source.contains("\(field) == sent"), "\(file) must keep newer typing")
+        }
     }
 
     /// Background loads still stop quietly without a client; they are

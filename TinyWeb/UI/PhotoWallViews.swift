@@ -104,11 +104,12 @@ struct PhotoCommentComposer: View {
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
                 Button(posting ? "Posting…" : "Post") {
-                    let text = commentText
-                    commentText = ""
+                    let sent = commentText
                     posting = true
                     Task {
-                        await model.sendFeedComment(blobIdHex: blobIdHex, text: text)
+                        if await model.sendFeedComment(blobIdHex: blobIdHex, text: sent), commentText == sent {
+                            commentText = ""
+                        }
                         posting = false
                     }
                 }

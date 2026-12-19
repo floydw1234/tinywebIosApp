@@ -12,6 +12,7 @@ struct PromptGameBoardView: View {
 
     @State private var canvasView = PKCanvasView()
     @State private var guess = ""
+    @State private var sending = false
     @State private var drawingImage: UIImage? = nil
 
     private var isPictionary: Bool { game.gameKind == "pictionary" }
@@ -130,12 +131,15 @@ struct PromptGameBoardView: View {
                     TextField("Your guess…", text: $guess)
                         .textFieldStyle(.roundedBorder)
                     Button("Guess") {
-                        let text = guess
-                        guess = ""
-                        Task { await model.postPromptGuess(game: game, text: text) }
+                        let sent = guess
+                        sending = true
+                        Task {
+                            if await model.postPromptGuess(game: game, text: sent), guess == sent { guess = "" }
+                            sending = false
+                        }
                     }
                     .buttonStyle(.glassProminent)
-                    .disabled(guess.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(sending || guess.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             if !pg.turnGuesses.isEmpty {

@@ -5205,14 +5205,15 @@ public final class AppModel: ObservableObject {
     }
 
     /// Posts one couch-chat line ("text" or "remote_request").
-    public func postCouchChat(kind: String, text: String) async {
+    @discardableResult
+    public func postCouchChat(kind: String, text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard kind == "remote_request" || !trimmed.isEmpty else { return }
+        guard kind == "remote_request" || !trimmed.isEmpty else { return false }
         guard let state = tvState, !state.session_id.isEmpty else {
             tvNotice = "Nothing is on the TV right now."
-            return
+            return false
         }
-        await request(failing: surfaceTVError) { client in
+        return await request(failing: surfaceTVError) { client in
             let session = try TinyWebHex.decode(state.session_id)
             let identity = try activeIdentity()
             let messageId = (try? SodiumKit.randomBytes(count: 16)) ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
@@ -5227,7 +5228,8 @@ public final class AppModel: ObservableObject {
     }
 
     public func askForTVRemote() async { await postCouchChat(kind: "remote_request", text: "") }
-    public func sendCouchChat(text: String) async { await postCouchChat(kind: "text", text: text) }
+    @discardableResult
+    public func sendCouchChat(text: String) async -> Bool { await postCouchChat(kind: "text", text: text) }
 
     // MARK: Groups
 
@@ -7099,12 +7101,14 @@ public final class AppModel: ObservableObject {
         feedComments[blobIdHex] = merged
     }
 
-    public func sendFeedComment(blobIdHex: String, text: String) async {
+    /// True once the box has it; the composer clears only then.
+    @discardableResult
+    public func sendFeedComment(blobIdHex: String, text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty, !id.isEmpty else { return }
+        guard !trimmed.isEmpty, !id.isEmpty else { return false }
         feedCommentErrors[id] = nil
-        await request(failing: { feedCommentErrors[id] = FriendlyError.message(for: $0) }) { client in
+        return await request(failing: { feedCommentErrors[id] = FriendlyError.message(for: $0) }) { client in
             let identity = try activeIdentity()
             let bytes = try PhotoComments.buildEnvelope(
                 photoBlobIdHex: id, text: trimmed, identity: identity)
@@ -7620,7 +7624,8 @@ public final class AppModel: ObservableObject {
         } catch { surfaceSetOutError(error, gameName: "Drawing Telephone") }
     }
 
-    public func postTelephonePhrase(game: FoldedGame, text: String) async {
+    @discardableResult
+    public func postTelephonePhrase(game: FoldedGame, text: String) async -> Bool {
         await postGameRecord(
             game: game, kind: "move", payload: Telephone.encodePhrase(text))
     }
@@ -7684,9 +7689,10 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    public func postPromptGuess(game: FoldedGame, text: String) async {
-        guard let pg = game.promptGame, !pg.isOver else { return }
-        await postGameRecord(
+    @discardableResult
+    public func postPromptGuess(game: FoldedGame, text: String) async -> Bool {
+        guard let pg = game.promptGame, !pg.isOver else { return false }
+        return await postGameRecord(
             game: game, kind: "move",
             payload: PromptGame.encodeGuess(turn: pg.turn, text: text))
     }
@@ -7815,7 +7821,8 @@ public final class AppModel: ObservableObject {
         await postGameRecord(game: game, kind: "resign", payload: Data())
     }
 
-    private func postGameRecord(game: FoldedGame, kind: String, payload: Data) async {
+    @discardableResult
+    private func postGameRecord(game: FoldedGame, kind: String, payload: Data) async -> Bool {
         await request { client in
             let identity = try activeIdentity()
             let record = GameRecord(
@@ -7826,10 +7833,11 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    public func sendGameChat(text: String) async {
+    @discardableResult
+    public func sendGameChat(text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !openGameIdHex.isEmpty else { return }
-        await request { client in
+        guard !trimmed.isEmpty, !openGameIdHex.isEmpty else { return false }
+        return await request { client in
             let identity = try activeIdentity()
             let chat = GameChat(
                 gameId: try TinyWebHex.decode(openGameIdHex),
