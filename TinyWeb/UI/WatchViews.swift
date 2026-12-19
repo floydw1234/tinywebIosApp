@@ -182,6 +182,7 @@ struct CouchChatStrip: View {
     @ObservedObject var model: AppModel
     @State private var expanded = true
     @State private var draft = ""
+    @State private var sending = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -217,7 +218,7 @@ struct CouchChatStrip: View {
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { send() }
                     Button { send() } label: { Image(systemName: "paperplane.fill") }
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -226,9 +227,13 @@ struct CouchChatStrip: View {
     }
 
     private func send() {
-        let text = draft
-        draft = ""
-        Task { await model.sendCouchChat(text: text) }
+        guard !sending else { return }
+        let sent = draft
+        sending = true
+        Task {
+            if await model.sendCouchChat(text: sent), draft == sent { draft = "" }
+            sending = false
+        }
     }
 }
 

@@ -13,6 +13,8 @@ public enum FriendlyError {
         "The family box isn't answering right now. Try again in a moment."
     public static let notPartOfFamily =
         "This phone isn't part of the family yet."
+    public static let notConnected =
+        "Not connected to the family box."
     public static let somethingWentWrong =
         "Something went wrong. Try again."
 
@@ -83,6 +85,9 @@ public enum FriendlyError {
     private static func classify(_ error: Error) -> String {
         if error is FamilyStoreOpenException {
             return FamilyStoreOpenException.blockingMessage
+        }
+        if error as? BoxRequestError == .notConnected {
+            return notConnected
         }
         if let clientError = error as? TinyWebClientError {
             return classify(clientError)

@@ -11,6 +11,7 @@ struct TelephoneBoardView: View {
     let game: FoldedGame
 
     @State private var phrase = ""
+    @State private var sending = false
     @State private var canvasView = PKCanvasView()
 
     private var t: TelephoneState? { game.telephone }
@@ -93,15 +94,19 @@ struct TelephoneBoardView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button {
-                    let text = phrase
-                    phrase = ""
-                    Task { await model.postTelephonePhrase(game: game, text: text) }
+                    let sent = phrase
+                    sending = true
+                    Task {
+                        if await model.postTelephonePhrase(game: game, text: sent), phrase == sent { phrase = "" }
+                        sending = false
+                    }
                 } label: {
                     Label("Pass the book", systemImage: "hand.point.right.fill")
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(
-                    phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    sending
+                        || phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || phrase.count > Telephone.maxPhraseLength
                 )
             }

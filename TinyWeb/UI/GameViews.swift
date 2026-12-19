@@ -747,6 +747,7 @@ struct GameMatchView: View {
     @ObservedObject var model: AppModel
     let gameIdHex: String
     @State private var chatText = ""
+    @State private var sending = false
     @State private var confirmResign = false
 
     private var game: FoldedGame? {
@@ -865,12 +866,15 @@ struct GameMatchView: View {
                 TextField("Message", text: $chatText)
                     .textFieldStyle(.roundedBorder)
                 Button("Send") {
-                    let text = chatText
-                    chatText = ""
-                    Task { await model.sendGameChat(text: text) }
+                    let sent = chatText
+                    sending = true
+                    Task {
+                        if await model.sendGameChat(text: sent), chatText == sent { chatText = "" }
+                        sending = false
+                    }
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(sending || chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }
