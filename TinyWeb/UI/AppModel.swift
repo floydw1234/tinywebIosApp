@@ -956,7 +956,7 @@ public final class AppModel: ObservableObject {
             Task { await gameRoomLobbySession.leave() }
         }
         voiceNotePlayer.stop()
-        cancelTVStandbyAutoOff()
+        tv.cancelTVStandbyAutoOff()
     }
 
     /// Graceful goodbyes while this family is still on screen: lobby

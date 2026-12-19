@@ -182,7 +182,7 @@ public final class TVModel: ObservableObject, FeatureModel {
         return TV.standingByText(itemTitle: tvItem?.title)
     }
 
-    private func cancelTVStandbyAutoOff() {
+    func cancelTVStandbyAutoOff() {
         tvAutoOffTask?.cancel()
         tvAutoOffTask = nil
         tvAutoOffKey = nil
