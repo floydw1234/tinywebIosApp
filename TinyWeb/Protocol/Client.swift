@@ -47,7 +47,7 @@ public enum TinyWebContentType {
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
 /// off = empty ids, status "off").
-public struct NodeTVState: Codable, Equatable {
+public struct NodeTVState: Codable, Equatable, CarriesCapabilities {
     public var item_id: String
     public var status: String // "playing" | "paused" | "off"
     public var position_seconds: UInt64
@@ -60,6 +60,7 @@ public struct NodeTVState: Codable, Equatable {
     public var updated_at: UInt64
     public var actor_member_pubkey: String
     public var actor_device_pubkey: String
+    public var capabilities: Capabilities?
 
     public init(
         item_id: String = "", status: String = "off", position_seconds: UInt64 = 0,
@@ -67,7 +68,7 @@ public struct NodeTVState: Codable, Equatable {
         remote_member_pubkey: String = "",
         remote_device_pubkey: String = "", session_id: String = "",
         updated_at: UInt64 = 0, actor_member_pubkey: String = "",
-        actor_device_pubkey: String = ""
+        actor_device_pubkey: String = "", capabilities: Capabilities? = nil
     ) {
         self.item_id = item_id; self.status = status
         self.position_seconds = position_seconds
@@ -78,6 +79,7 @@ public struct NodeTVState: Codable, Equatable {
         self.session_id = session_id; self.updated_at = updated_at
         self.actor_member_pubkey = actor_member_pubkey
         self.actor_device_pubkey = actor_device_pubkey
+        self.capabilities = capabilities
     }
 
     public static let off = NodeTVState()
@@ -85,7 +87,7 @@ public struct NodeTVState: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case item_id, status, position_seconds, playback_rate, stamped_at
         case remote_member_pubkey, remote_device_pubkey, session_id
-        case updated_at, actor_member_pubkey, actor_device_pubkey
+        case updated_at, actor_member_pubkey, actor_device_pubkey, capabilities
     }
 
     public init(from decoder: Decoder) throws {
@@ -103,6 +105,7 @@ public struct NodeTVState: Codable, Equatable {
         updated_at = try c.decodeIfPresent(UInt64.self, forKey: .updated_at) ?? 0
         actor_member_pubkey = try c.decodeIfPresent(String.self, forKey: .actor_member_pubkey) ?? ""
         actor_device_pubkey = try c.decodeIfPresent(String.self, forKey: .actor_device_pubkey) ?? ""
+        capabilities = try c.decodeIfPresent(Capabilities.self, forKey: .capabilities)
     }
 }
 

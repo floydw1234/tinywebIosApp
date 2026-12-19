@@ -5097,7 +5097,8 @@ public final class AppModel: ObservableObject {
                 remote_device_pubkey: record.remoteDevicePubkey.twHex,
                 session_id: record.sessionId.twHex, updated_at: record.updatedAt,
                 actor_member_pubkey: record.actorMemberPubkey.twHex,
-                actor_device_pubkey: record.actorDevicePubkey.twHex
+                actor_device_pubkey: record.actorDevicePubkey.twHex,
+                capabilities: tvState?.capabilities
             )
             if TV.isOff(tvState) { couchChatLines = []; couchChatCursor = 0 }
             reevaluateTVStandbyAutoOff()
