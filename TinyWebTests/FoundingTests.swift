@@ -386,7 +386,7 @@ final class FoundingRecordTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     if let httpBody = request.httpBody {
                         inviteBody = (try? JSONSerialization.jsonObject(with: httpBody)) as? [String: Any]
