@@ -77,7 +77,7 @@ struct HouseView: View {
                 if model.users.isEmpty { await model.refreshAll() }
                 model.refreshHouseBadges()
             }
-            .onAppear { model.refreshHouseBadges(); model.stopGamePolling() }
+            .onAppear { model.refreshHouseBadges(); model.gameRoom.stopGamePolling() }
             .navigationDestination(for: HouseDestination.self) { destination in
                 routedView(destination)
             }
@@ -215,7 +215,7 @@ struct HouseView: View {
         if model.isGameRoomLobbyLive {
             return "Voice lobby is live"
         }
-        let open = model.games.filter { !$0.finished }.count
+        let open = model.gameRoom.games.filter { !$0.finished }.count
         return open > 0
             ? "\(open) game\(open == 1 ? "" : "s") on the table"
             : "Checkers at the table"

@@ -40,7 +40,7 @@ final class GameRoomPickerTests: XCTestCase {
   }
 
   func testNoSetOutReturnsQuietlyWithoutAClient() throws {
-    let text = try appSource("TinyWeb/UI/AppModel.swift")
+    let text = try appSource("TinyWeb/UI/GamesModel.swift")
     for fn in ["func setOutTournament(", "func setOutTrivia(", "func setOutYahtzee(",
                "func setOutPromptGame(", "func setOutTelephone(", "private func setOut(gameKind"] {
       let start = try XCTUnwrap(text.range(of: fn), fn)

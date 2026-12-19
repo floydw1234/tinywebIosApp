@@ -154,7 +154,8 @@ final class HoodTileTests: XCTestCase {
             configuration: TinyWebClientConfiguration(
                 baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
             transport: { request in
-                seen.paths.append(request.url?.path ?? "")
+                // Posts only: the call poll reads on its own clock.
+                if request.httpMethod == "POST" { seen.paths.append(request.url?.path ?? "") }
                 let path = request.url?.path ?? ""
                 if path.hasSuffix("/family/roles") {
                     return (Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8),

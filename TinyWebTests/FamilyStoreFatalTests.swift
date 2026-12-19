@@ -540,7 +540,7 @@ final class FamilyStoreFatalTests: XCTestCase {
             signed.contains("guard storeFatalMessage == nil else { return }"),
             "no wire identity may be built while fatal")
 
-        let surface = slice(model, "func surface(_ error: Error)", "private func surfaceSetOutError")
+        let surface = slice(model, "func surface(_ error: Error)", "private func surfaceMigrationError")
         XCTAssertTrue(
             surface.contains("error as? FamilyStoreOpenException"),
             "surface must route the fatal to the gate, not a banner")

@@ -28,7 +28,7 @@ struct BattleshipBoardView: View {
                 } else if !bs.bothCommitted {
                     Text("Waiting for both captains to commit their fleets…")
                         .font(.callout).foregroundStyle(.secondary)
-                    if let local = model.battleshipLocalFleet(gameIdHex: game.gameIdHex) {
+                    if let local = model.gameRoom.battleshipLocalFleet(gameIdHex: game.gameIdHex) {
                         oceanGrid(fleet: local.fleet, incoming: [])
                     }
                 } else {
@@ -65,7 +65,7 @@ struct BattleshipBoardView: View {
                     Button("Commit this fleet") {
                         if let salt = draftSalt {
                             Task {
-                                await model.commitBattleship(game: game, salt: salt, fleet: fleet)
+                                await model.gameRoom.commitBattleship(game: game, salt: salt, fleet: fleet)
                             }
                         }
                     }
@@ -92,7 +92,7 @@ struct BattleshipBoardView: View {
                 Text("You sank their \(Battleship.shipNames[sunk])!")
                     .font(.callout).fontWeight(.semibold)
             }
-            if let local = model.battleshipLocalFleet(gameIdHex: game.gameIdHex),
+            if let local = model.gameRoom.battleshipLocalFleet(gameIdHex: game.gameIdHex),
                bs.shotsBy.indices.contains(1 - mySeat) {
                 Text("Your fleet").font(.subheadline).fontWeight(.semibold)
                 oceanGrid(fleet: local.fleet, incoming: bs.shotsBy[1 - mySeat])
@@ -178,7 +178,7 @@ struct BattleshipBoardView: View {
             }
         }, onTap: { idx in
             if bs.shooterToMove == mySeat, byCell[idx] == nil {
-                Task { await model.shootBattleship(game: game, cell: idx) }
+                Task { await model.gameRoom.shootBattleship(game: game, cell: idx) }
             }
         })
     }

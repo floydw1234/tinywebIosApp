@@ -45,7 +45,7 @@ struct CrazyEightsBoardView: View {
             Text("Nobody deals this deck. You and your opponent each lock in a secret salt, then the deck is shuffled from both together — neither of you picked it, and neither of you can change yours after seeing theirs.")
                 .font(.subheadline).foregroundStyle(.secondary)
             Button {
-                Task { await model.commitCrazyEights(game: game) }
+                Task { await model.gameRoom.commitCrazyEights(game: game) }
             } label: {
                 Label("Lock in my salt", systemImage: "lock.fill")
                     .frame(maxWidth: .infinity)
@@ -55,7 +55,7 @@ struct CrazyEightsBoardView: View {
             Label("Waiting for them to lock in their salt…", systemImage: "hourglass")
                 .font(.subheadline).foregroundStyle(.secondary)
         } else if let seat = mySeat, ce.salts[seat] == nil,
-                  model.crazySalt(gameIdHex: game.gameIdHex) == nil {
+                  model.gameRoom.crazySalt(gameIdHex: game.gameIdHex) == nil {
             Text("This phone committed a salt but no longer has it — the deck can never be dealt. Resigning is the clean exit.")
                 .font(.subheadline).foregroundStyle(.secondary)
         } else {
@@ -115,7 +115,7 @@ struct CrazyEightsBoardView: View {
                         Button {
                             pendingEight = nil
                             Task {
-                                await model.playCrazyCard(
+                                await model.gameRoom.playCrazyCard(
                                     game: game, card: eight, declaredSuit: suit)
                             }
                         } label: {
@@ -140,7 +140,7 @@ struct CrazyEightsBoardView: View {
                             pendingEight = card
                         } else {
                             Task {
-                                await model.playCrazyCard(
+                                await model.gameRoom.playCrazyCard(
                                     game: game, card: card, declaredSuit: nil)
                             }
                         }
@@ -156,7 +156,7 @@ struct CrazyEightsBoardView: View {
         if ce.turnSeat == seat, ce.playableCards(seat: seat).isEmpty {
             if !ce.stock.isEmpty {
                 Button {
-                    Task { await model.drawCrazyCard(game: game) }
+                    Task { await model.gameRoom.drawCrazyCard(game: game) }
                 } label: {
                     Label("Draw a card", systemImage: "plus.rectangle.on.rectangle")
                         .frame(maxWidth: .infinity)
@@ -164,7 +164,7 @@ struct CrazyEightsBoardView: View {
                 .buttonStyle(.glass)
             } else {
                 Button {
-                    Task { await model.passCrazy(game: game) }
+                    Task { await model.gameRoom.passCrazy(game: game) }
                 } label: {
                     Label("No play — pass", systemImage: "forward.fill")
                         .frame(maxWidth: .infinity)

@@ -80,7 +80,7 @@ struct TriviaBoardView: View {
             let myAnswer = mySeat.map { t.answers[t.round][$0] } ?? -1
             ForEach(Array(question.choices.indices), id: \.self) { i in
                 Button {
-                    Task { await model.postTriviaAnswer(game: game, choice: i) }
+                    Task { await model.gameRoom.postTriviaAnswer(game: game, choice: i) }
                 } label: {
                     HStack {
                         Text(question.choices[i])
@@ -99,7 +99,7 @@ struct TriviaBoardView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Close the round") {
-                    Task { await model.postTriviaClose(game: game) }
+                    Task { await model.gameRoom.postTriviaClose(game: game) }
                 }
                 .font(.caption)
                 .disabled(!closeEnabled)
