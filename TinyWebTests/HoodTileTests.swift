@@ -19,6 +19,9 @@ final class HoodTileTests: XCTestCase {
         try NeighborhoodMembershipStore.migrateLegacyClanRecords(in: families)
         XCTAssertEqual(families.families.count, 1)
         let home = try XCTUnwrap(families.families.first)
+        XCTAssertEqual(home.id, clan.id)
+        XCTAssertEqual(families.activeFamilyId, clan.id)
+        XCTAssertEqual(home.meta, meta, "the phone keeps its sign-in")
         XCTAssertEqual(home.kind, .home)
         XCTAssertEqual(home.nodeURLString, "https://box.test/api")
         XCTAssertEqual(home.neighborhoodMemberships.count, 1)
@@ -118,7 +121,12 @@ final class HoodTileTests: XCTestCase {
                     .appendingPathComponent("tw-hoodtile-refresh-\(UUID().uuidString).json")),
             configuration: client.configuration,
             familyStore: families)
+        // The stub answers most loads with the wrong shape; retry at once.
+        model.refreshStepSleep = { _ in }
         await model.bootstrap()
+        // The family's own call check runs every 2s; only the
+        // neighborhood's requests are counted here.
+        model.stopCallPolling()
         seen.paths.removeAll()
         let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
         await hood.refreshAll()
@@ -127,7 +135,7 @@ final class HoodTileTests: XCTestCase {
         await hood.loadChores()
         await hood.loadLocations()
         XCTAssertFalse(seen.paths.isEmpty)
-        XCTAssertTrue(seen.paths.allSatisfy { $0.contains("/d/hood/") })
+        XCTAssertEqual(seen.paths.filter { !$0.contains("/d/hood/") }, [])
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/household/config") })
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/household/devices") })
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/chores") })

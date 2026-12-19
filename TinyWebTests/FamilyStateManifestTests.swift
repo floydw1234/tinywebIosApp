@@ -170,11 +170,11 @@ final class FamilyStateManifestTests: XCTestCase {
 
     func testTurnCachesAreIsolatedPerFamilyAndEraseCleanly() {
         let caches = FamilyStateManifest.TurnCaches()
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        // Stored now: these caches run on the real clock.
         caches.cacheFor(familyId: "FAM-A").store(
-            [IceServerConfig(urls: ["turn:a.test"])], at: now)
+            [IceServerConfig(urls: ["turn:a.test"])])
         caches.cacheFor(familyId: "FAM-B").store(
-            [IceServerConfig(urls: ["turn:b.test"])], at: now)
+            [IceServerConfig(urls: ["turn:b.test"])])
 
         XCTAssertEqual(
             caches.cacheFor(familyId: "FAM-A").cachedServersIfFresh()?.first?.urls,

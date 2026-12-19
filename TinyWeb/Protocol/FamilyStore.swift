@@ -549,12 +549,15 @@ public final class FamilyStore {
     /// screen: a completed scan switches to the family it just
     /// set up or joined.
     @discardableResult
-    public func addFamily(_ record: FamilyRecord, makeActive: Bool = true) throws -> FamilyRecord {
+    public func addFamily(
+        _ record: FamilyRecord, makeActive: Bool = true, fromLegacyAccounts: Bool = false
+    ) throws -> FamilyRecord {
         lock.lock(); defer { lock.unlock() }
         try ensureOpenLocked()
         state.families.removeAll { $0.id == record.id }
         state.families.append(record)
         if makeActive { state.activeFamilyId = record.id }
+        if fromLegacyAccounts { state.legacyFamilyId = record.id }
         try persistLocked()
         return record
     }
