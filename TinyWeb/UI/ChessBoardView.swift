@@ -73,7 +73,7 @@ struct ChessBoardView: View {
     private func post(_ move: Chess.Move) {
         selected = nil
         pendingPromo = nil
-        Task { await model.makeChessMove(game: game, move: move) }
+        Task { await model.gameRoom.makeChessMove(game: game, move: move) }
     }
 
     var body: some View {

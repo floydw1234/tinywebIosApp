@@ -105,7 +105,7 @@ struct PromptGameBoardView: View {
                             let size = canvasView.bounds.size
                             if size.width > 0, let png = TelephonePNG.png(
                                 from: canvasView.drawing, size: size) {
-                                Task { await model.postPromptDrawing(game: game, png: png) }
+                                Task { await model.gameRoom.postPromptDrawing(game: game, png: png) }
                             }
                         } label: {
                             Label("Show the drawing", systemImage: "eye.fill")
@@ -117,7 +117,7 @@ struct PromptGameBoardView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 Button("Give up this turn") {
-                    Task { await model.postPromptGiveUp(game: game) }
+                    Task { await model.gameRoom.postPromptGiveUp(game: game) }
                 }
                 .font(.subheadline)
             } else {
@@ -134,7 +134,7 @@ struct PromptGameBoardView: View {
                         let sent = guess
                         sending = true
                         Task {
-                            if await model.postPromptGuess(game: game, text: sent), guess == sent { guess = "" }
+                            if await model.gameRoom.postPromptGuess(game: game, text: sent), guess == sent { guess = "" }
                             sending = false
                         }
                     }
@@ -173,7 +173,7 @@ struct PromptGameBoardView: View {
             }
             .task(id: blobId) {
                 drawingImage = nil
-                if let data = await model.fetchPromptDrawing(blobIdHex: blobId) {
+                if let data = await model.gameRoom.fetchPromptDrawing(blobIdHex: blobId) {
                     drawingImage = UIImage(data: data)
                 }
             }

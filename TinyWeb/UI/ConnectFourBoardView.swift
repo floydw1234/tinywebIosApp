@@ -56,7 +56,7 @@ struct ConnectFourBoardView: View {
         .aspectRatio(1, contentMode: .fit)
         .onTapGesture {
             guard myTurn, ConnectFour.legalColumns(board: board).contains(col) else { return }
-            Task { await model.makeConnectFourMove(game: game, column: col) }
+            Task { await model.gameRoom.makeConnectFourMove(game: game, column: col) }
         }
     }
 }

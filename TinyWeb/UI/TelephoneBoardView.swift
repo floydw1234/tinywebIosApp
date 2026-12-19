@@ -73,7 +73,7 @@ struct TelephoneBoardView: View {
                     let size = canvasView.bounds.size
                     if size.width > 0, let png = TelephonePNG.png(
                         from: canvasView.drawing, size: size) {
-                        Task { await model.postTelephoneDrawing(game: game, png: png) }
+                        Task { await model.gameRoom.postTelephoneDrawing(game: game, png: png) }
                     }
                 } label: {
                     Label("Pass the book", systemImage: "hand.point.right.fill")
@@ -97,7 +97,7 @@ struct TelephoneBoardView: View {
                     let sent = phrase
                     sending = true
                     Task {
-                        if await model.postTelephonePhrase(game: game, text: sent), phrase == sent { phrase = "" }
+                        if await model.gameRoom.postTelephonePhrase(game: game, text: sent), phrase == sent { phrase = "" }
                         sending = false
                     }
                 } label: {
@@ -198,7 +198,7 @@ struct TelephoneDrawingView: View {
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .task(id: blobIdHex) {
-            if let data = await model.fetchTelephoneDrawing(blobIdHex: blobIdHex) {
+            if let data = await model.gameRoom.fetchTelephoneDrawing(blobIdHex: blobIdHex) {
                 image = UIImage(data: data)
             }
         }

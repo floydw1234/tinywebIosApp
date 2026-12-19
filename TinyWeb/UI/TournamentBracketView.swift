@@ -24,7 +24,7 @@ struct TournamentBracketView: View {
         if let kind = game.tournamentKind {
             let rounds = Tournament.linkAndAdvance(
                 players: game.players, bracketKind: kind,
-                createdAt: game.createdAt, games: model.games)
+                createdAt: game.createdAt, games: model.gameRoom.games)
             VStack(alignment: .leading, spacing: 14) {
                 Text("A \(gameKindTitle(kind)) cup, single elimination.")
                     .font(.subheadline).foregroundStyle(.secondary)
@@ -122,13 +122,13 @@ struct TournamentBracketView: View {
                   $0.pubkey.caseInsensitiveCompare(game.players[opponentSeed]) == .orderedSame
               }) else { return }
         switch kind {
-        case "chess": await model.setOutChess(opponent: user)
-        case "connectfour": await model.setOutConnectFour(opponent: user)
-        case "dominoes": await model.setOutDominoes(opponent: user)
-        case "backgammon": await model.setOutBackgammon(opponent: user)
-        case "battleship": await model.setOutBattleship(opponent: user)
-        case "crazyeights": await model.setOutCrazyEights(opponent: user)
-        default: await model.setOutCheckers(opponent: user)
+        case "chess": await model.gameRoom.setOutChess(opponent: user)
+        case "connectfour": await model.gameRoom.setOutConnectFour(opponent: user)
+        case "dominoes": await model.gameRoom.setOutDominoes(opponent: user)
+        case "backgammon": await model.gameRoom.setOutBackgammon(opponent: user)
+        case "battleship": await model.gameRoom.setOutBattleship(opponent: user)
+        case "crazyeights": await model.gameRoom.setOutCrazyEights(opponent: user)
+        default: await model.gameRoom.setOutCheckers(opponent: user)
         }
     }
 }

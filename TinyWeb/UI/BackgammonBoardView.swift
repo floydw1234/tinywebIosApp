@@ -99,7 +99,7 @@ struct BackgammonBoardView: View {
         if !Backgammon.canMove(state: s) {
             Button("End turn") {
                 selectedFrom = nil
-                Task { await model.endBackgammonTurn(game: game) }
+                Task { await model.gameRoom.endBackgammonTurn(game: game) }
             }
             .buttonStyle(.glassProminent)
         } else if selectedFrom == nil {
@@ -183,6 +183,6 @@ struct BackgammonBoardView: View {
 
     private func post(_ move: Backgammon.Move) {
         selectedFrom = nil
-        Task { await model.makeBackgammonMove(game: game, move: move) }
+        Task { await model.gameRoom.makeBackgammonMove(game: game, move: move) }
     }
 }

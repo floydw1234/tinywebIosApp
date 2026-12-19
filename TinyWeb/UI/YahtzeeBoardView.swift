@@ -136,7 +136,7 @@ struct YahtzeeBoardView: View {
                 let jokerBlocked = !used && Yahtzee.violatesJokerRule(
                     dice: dice, category: category, card: card)
                 Button {
-                    Task { await model.scoreYahtzee(game: game, category: category) }
+                    Task { await model.gameRoom.scoreYahtzee(game: game, category: category) }
                 } label: {
                     HStack {
                         Text(Yahtzee.categoryNames[category])
@@ -180,7 +180,7 @@ struct YahtzeeBoardView: View {
             return
         }
         holds = []
-        Task { await model.rollYahtzee(game: game, dice: dice, holdMask: holdMask) }
+        Task { await model.gameRoom.rollYahtzee(game: game, dice: dice, holdMask: holdMask) }
     }
 
     private func scorecards(_ y: YahtzeeState) -> some View {

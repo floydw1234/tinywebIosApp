@@ -122,16 +122,16 @@ final class GamesModelTests: XCTestCase {
     func testSettingOutAGamePostsItAndSitsDown() async throws {
         let box = Box()
         let (model, me) = try await makeModel(box)
-        await model.setOutChess(opponent: bea)
+        await model.gameRoom.setOutChess(opponent: bea)
         let record = try XCTUnwrap(box.posted().first)
         XCTAssertEqual(try box.posted().count, 1)
         XCTAssertEqual([record.kind, record.gameKind], ["setout", "chess"])
         XCTAssertEqual(record.seq, 0)
         XCTAssertEqual(record.players.map(\.twHex), [me, other])
-        XCTAssertEqual(model.openGameIdHex, record.gameId.twHex)
+        XCTAssertEqual(model.gameRoom.openGameIdHex, record.gameId.twHex)
         XCTAssertEqual(model.housePath, [.gameRoom, .gameMatch(record.gameId.twHex)])
         XCTAssertNil(model.errorMessage)
-        model.stopGamePolling()
+        model.gameRoom.stopGamePolling()
     }
 
     @MainActor
@@ -140,11 +140,11 @@ final class GamesModelTests: XCTestCase {
         let (model, me) = try await makeModel(box)
         let picks = [bea, cy]
         let outs: [(String, () async -> Void)] = [
-            ("telephone", { await model.setOutTelephone(opponents: picks) }),
-            ("trivia", { await model.setOutTrivia(opponents: picks) }),
-            ("yahtzee", { await model.setOutYahtzee(opponents: picks) }),
-            ("pictionary", { await model.setOutPromptGame(kind: "pictionary", opponents: picks) }),
-            ("tournament", { await model.setOutTournament(bracketKind: "chess", opponents: picks) }),
+            ("telephone", { await model.gameRoom.setOutTelephone(opponents: picks) }),
+            ("trivia", { await model.gameRoom.setOutTrivia(opponents: picks) }),
+            ("yahtzee", { await model.gameRoom.setOutYahtzee(opponents: picks) }),
+            ("pictionary", { await model.gameRoom.setOutPromptGame(kind: "pictionary", opponents: picks) }),
+            ("tournament", { await model.gameRoom.setOutTournament(bracketKind: "chess", opponents: picks) }),
         ]
         for (index, (kind, setOut)) in outs.enumerated() {
             await setOut()
@@ -154,9 +154,9 @@ final class GamesModelTests: XCTestCase {
             XCTAssertEqual(record.gameKind, kind)
             XCTAssertEqual(record.players.map(\.twHex), [me, other, third], kind)
             XCTAssertEqual(record.payload, kind == "tournament" ? Data("chess".utf8) : Data(), kind)
-            XCTAssertEqual(model.openGameIdHex, record.gameId.twHex, kind)
+            XCTAssertEqual(model.gameRoom.openGameIdHex, record.gameId.twHex, kind)
         }
-        model.stopGamePolling()
+        model.gameRoom.stopGamePolling()
     }
 
     @MainActor
@@ -164,11 +164,11 @@ final class GamesModelTests: XCTestCase {
         let box = Box()
         let (model, me) = try await makeModel(box)
         box.records = [row(0, "setout", by: me, game: "chess", players: [me, other])]
-        await model.setOutChess(opponent: bea)
-        XCTAssertEqual(model.openGameIdHex, table)
+        await model.gameRoom.setOutChess(opponent: bea)
+        XCTAssertEqual(model.gameRoom.openGameIdHex, table)
         XCTAssertEqual(model.housePath, [.gameRoom, .gameMatch(table)])
         XCTAssertTrue(try box.posted().isEmpty)
-        model.stopGamePolling()
+        model.gameRoom.stopGamePolling()
     }
 
     @MainActor
@@ -176,9 +176,9 @@ final class GamesModelTests: XCTestCase {
         let box = Box()
         let (model, _) = try await makeModel(box)
         box.refuses = true
-        await model.setOutCheckers(opponent: bea)
+        await model.gameRoom.setOutCheckers(opponent: bea)
         XCTAssertEqual(model.errorMessage?.hasPrefix("Checkers didn't set out — "), true, model.errorMessage ?? "nil")
-        XCTAssertEqual(model.openGameIdHex, "")
+        XCTAssertEqual(model.gameRoom.openGameIdHex, "")
         XCTAssertEqual(model.housePath, [])
     }
 
@@ -188,9 +188,9 @@ final class GamesModelTests: XCTestCase {
         let (model, me) = try await makeModel(box)
         box.records = won(by: me, over: other)
         model.housePath = [.gameRoom, .gameMatch(table)]
-        model.openGame(table.uppercased())
+        model.gameRoom.openGame(table.uppercased())
         try await eventually("finish posted") { try !box.posted().isEmpty }
-        model.stopGamePolling()
+        model.gameRoom.stopGamePolling()
         let finish = try XCTUnwrap(box.posted().first)
         XCTAssertEqual(finish.kind, "finish")
         XCTAssertEqual(finish.seq, 8)
@@ -203,10 +203,10 @@ final class GamesModelTests: XCTestCase {
         let (model, me) = try await makeModel(box)
         box.records = won(by: other, over: me)
         model.housePath = [.gameRoom, .gameMatch(table)]
-        model.openGame(table)
-        await model.refreshGames()
-        model.stopGamePolling()
-        XCTAssertEqual(model.games.first?.decidedWinnerHex, other)
+        model.gameRoom.openGame(table)
+        await model.gameRoom.refreshGames()
+        model.gameRoom.stopGamePolling()
+        XCTAssertEqual(model.gameRoom.games.first?.decidedWinnerHex, other)
         XCTAssertTrue(box.asked.contains("/game-chat"))
         XCTAssertTrue(try box.posted().isEmpty)
     }
@@ -216,8 +216,8 @@ final class GamesModelTests: XCTestCase {
         let box = Box()
         let (model, me) = try await makeModel(box)
         box.records = [row(0, "setout", by: me, game: "connectfour", players: [me, other])]
-        await model.refreshGames()
-        await model.makeConnectFourMove(game: try XCTUnwrap(model.games.first), column: 3)
+        await model.gameRoom.refreshGames()
+        await model.gameRoom.makeConnectFourMove(game: try XCTUnwrap(model.gameRoom.games.first), column: 3)
         let move = try XCTUnwrap(box.posted().first)
         XCTAssertEqual(move.kind, "move")
         XCTAssertEqual(move.seq, 1)
@@ -228,18 +228,18 @@ final class GamesModelTests: XCTestCase {
     func testChatIsTrimmedAndSaysWhetherItWent() async throws {
         let box = Box()
         let (model, _) = try await makeModel(box)
-        model.openGame(table)
-        let sent = await model.sendGameChat(text: "  nice move ")
+        model.gameRoom.openGame(table)
+        let sent = await model.gameRoom.sendGameChat(text: "  nice move ")
         XCTAssertTrue(sent)
         XCTAssertEqual(try GameChat(decoding: XCTUnwrap(box.payloads().first)).text, "nice move")
-        let blank = await model.sendGameChat(text: "   ")
+        let blank = await model.gameRoom.sendGameChat(text: "   ")
         XCTAssertFalse(blank)
         XCTAssertEqual(try box.payloads().count, 1)
         box.refuses = true
-        let refused = await model.sendGameChat(text: "again")
+        let refused = await model.gameRoom.sendGameChat(text: "again")
         XCTAssertFalse(refused)
         XCTAssertNotNil(model.errorMessage)
-        model.stopGamePolling()
+        model.gameRoom.stopGamePolling()
     }
 
     @MainActor
@@ -248,10 +248,10 @@ final class GamesModelTests: XCTestCase {
         let (model, me) = try await makeModel(box)
         let setout = row(0, "setout", by: me, game: "crazyeights", players: [me, other])
         box.records = [setout]
-        await model.refreshGames()
-        XCTAssertNil(model.crazySalt(gameIdHex: table))
-        await model.commitCrazyEights(game: try XCTUnwrap(model.games.first))
-        let salt = try XCTUnwrap(model.crazySalt(gameIdHex: table))
+        await model.gameRoom.refreshGames()
+        XCTAssertNil(model.gameRoom.crazySalt(gameIdHex: table))
+        await model.gameRoom.commitCrazyEights(game: try XCTUnwrap(model.gameRoom.games.first))
+        let salt = try XCTUnwrap(model.gameRoom.crazySalt(gameIdHex: table))
         let gameId = try TinyWebHex.decode(table)
         let mine = CrazyEights.saltCommitment(gameId: gameId, member: try TinyWebHex.decode(me), salt: salt)
         XCTAssertEqual(try box.posted().map(\.payload), [CrazyEights.encodeCommit(mine)])
@@ -263,9 +263,9 @@ final class GamesModelTests: XCTestCase {
             row(1, "move", by: me, payload: CrazyEights.encodeCommit(mine)),
             row(2, "move", by: other, payload: CrazyEights.encodeCommit(theirs)),
         ]
-        model.openGame(table)
+        model.gameRoom.openGame(table)
         try await eventually("revealed") { try box.posted().count > 1 }
-        model.stopGamePolling()
+        model.gameRoom.stopGamePolling()
         XCTAssertEqual(try box.posted()[1].payload, CrazyEights.encodeReveal(salt))
     }
 
@@ -278,8 +278,8 @@ final class GamesModelTests: XCTestCase {
         let listening = model.objectWillChange.sink { heard += 1 }
         defer { listening.cancel() }
         box.records = [row(0, "setout", by: me, game: "chess", players: [me, other])]
-        await model.refreshGames()
-        XCTAssertEqual(model.games.count, 1)
+        await model.gameRoom.refreshGames()
+        XCTAssertEqual(model.gameRoom.games.count, 1)
         XCTAssertGreaterThan(heard, 0)
     }
 
@@ -290,11 +290,11 @@ final class GamesModelTests: XCTestCase {
         let (model, _) = try await makeModel(box)
         func asked() -> Int { box.asked.filter { $0 == "/games" }.count }
         let before = asked()
-        model.startGamePolling()
+        model.gameRoom.startGamePolling()
         await eventually("first") { asked() > before }
         let opened = asked()
         await eventually("again") { asked() > opened }
-        model.stopGamePolling()
+        model.gameRoom.stopGamePolling()
         try await Task.sleep(nanoseconds: 500_000_000)
         let left = asked()
         try await Task.sleep(nanoseconds: 3_500_000_000)

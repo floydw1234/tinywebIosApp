@@ -142,7 +142,7 @@ struct DominoesBoardView: View {
 
     private func play(_ move: Dominoes.Move) {
         selectedTile = nil
-        Task { await model.makeDominoMove(game: game, move: move) }
+        Task { await model.gameRoom.makeDominoMove(game: game, move: move) }
     }
 
     private func tileFace(_ a: Int, _ b: Int, small: Bool) -> some View {

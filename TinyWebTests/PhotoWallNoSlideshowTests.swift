@@ -26,6 +26,7 @@ final class PhotoWallNoSlideshowTests: XCTestCase {
       "TinyWeb/UI/HouseViews.swift",
       "TinyWeb/UI/PhotoWallViews.swift",
       "TinyWeb/UI/AppModel.swift",
+      "TinyWeb/UI/GamesModel.swift",
     ] {
       let text = try appSource(path)
       XCTAssertFalse(

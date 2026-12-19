@@ -109,9 +109,9 @@ final class BoxRequestTests: XCTestCase {
             .appendingPathComponent("TinyWeb/UI")
         let composers = [
             ("PhotoWallViews.swift", "sendFeedComment(", "commentText"),
-            ("GameViews.swift", "sendGameChat(", "chatText"),
-            ("PromptGameBoardView.swift", "postPromptGuess(", "guess"),
-            ("TelephoneBoardView.swift", "postTelephonePhrase(", "phrase"),
+            ("GameViews.swift", "gameRoom.sendGameChat(", "chatText"),
+            ("PromptGameBoardView.swift", "gameRoom.postPromptGuess(", "guess"),
+            ("TelephoneBoardView.swift", "gameRoom.postTelephonePhrase(", "phrase"),
             ("WatchViews.swift", "sendCouchChat(", "draft"),
         ]
         for (file, call, field) in composers {
@@ -143,10 +143,12 @@ final class BoxRequestTests: XCTestCase {
             "rereadPermissions",
             "saveWatchProgress", "setCouchSeat",
         ]
-        let url = URL(fileURLWithPath: #filePath)
+        let ui = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("TinyWeb/UI/AppModel.swift")
-        let lines = try String(contentsOf: url, encoding: .utf8).components(separatedBy: "\n")
+            .appendingPathComponent("TinyWeb/UI")
+        let lines = try ["AppModel.swift", "GamesModel.swift"].flatMap {
+            try String(contentsOf: ui.appendingPathComponent($0), encoding: .utf8).components(separatedBy: "\n")
+        }
         let name = try NSRegularExpression(pattern: #"\bfunc (\w+)"#)
         var function = ""
         var quiet: Set<String> = []

@@ -53,8 +53,8 @@ struct GameRoomView: View {
             .presentationDetents([.medium, .large])
         }
         .task {
-            model.startGamePolling()
-            await model.refreshGames()
+            model.gameRoom.startGamePolling()
+            await model.gameRoom.refreshGames()
             await model.refreshGameRoomLobbyPresence()
         }
     }
@@ -99,7 +99,7 @@ struct GameRoomView: View {
             // Finished games put themselves away (William,
             // Nov 20, 2026): the table holds only games still
             // being played; finished ones live on the shelf.
-            let onTable = model.games.filter { !$0.finished }
+            let onTable = model.gameRoom.games.filter { !$0.finished }
             if onTable.isEmpty {
                 Text("No games on the table right now. Set one out and someone will wander over.")
                     .font(.subheadline).foregroundStyle(.secondary)
@@ -297,7 +297,7 @@ struct GameRoomView: View {
                         let chosen = model.users.filter { tournamentPicks.contains($0.pubkey) }
                         pickingFor = nil
                         tournamentPicks = []
-                        Task { await model.setOutTournament(bracketKind: tournamentBracketKind, opponents: chosen) }
+                        Task { await model.gameRoom.setOutTournament(bracketKind: tournamentBracketKind, opponents: chosen) }
                     } label: {
                         Label("Start the cup", systemImage: "trophy")
                             .frame(maxWidth: .infinity)
@@ -328,7 +328,7 @@ struct GameRoomView: View {
                         let chosen = model.users.filter { triviaPicks.contains($0.pubkey) }
                         pickingFor = nil
                         triviaPicks = []
-                        Task { await model.setOutTrivia(opponents: chosen) }
+                        Task { await model.gameRoom.setOutTrivia(opponents: chosen) }
                     } label: {
                         Label("Start trivia night", systemImage: "questionmark.circle")
                             .frame(maxWidth: .infinity)
@@ -359,7 +359,7 @@ struct GameRoomView: View {
                         let chosen = model.users.filter { yahtzeePicks.contains($0.pubkey) }
                         pickingFor = nil
                         yahtzeePicks = []
-                        Task { await model.setOutYahtzee(opponents: chosen) }
+                        Task { await model.gameRoom.setOutYahtzee(opponents: chosen) }
                     } label: {
                         Label("Start Yahtzee", systemImage: "dice.fill")
                             .frame(maxWidth: .infinity)
@@ -393,7 +393,7 @@ struct GameRoomView: View {
                         let theKind = kind
                         pickingFor = nil
                         promptPicks = []
-                        Task { await model.setOutPromptGame(kind: theKind, opponents: chosen) }
+                        Task { await model.gameRoom.setOutPromptGame(kind: theKind, opponents: chosen) }
                     } label: {
                         Label(kind == "pictionary" ? "Start pictionary" : "Start charades",
                               systemImage: kind == "pictionary" ? "pencil.and.scribble" : "theatermasks")
@@ -425,7 +425,7 @@ struct GameRoomView: View {
                         let chosen = model.users.filter { telephonePicks.contains($0.pubkey) }
                         pickingFor = nil
                         telephonePicks = []
-                        Task { await model.setOutTelephone(opponents: chosen) }
+                        Task { await model.gameRoom.setOutTelephone(opponents: chosen) }
                     } label: {
                         Label("Pass out the books", systemImage: "book.pages")
                             .frame(maxWidth: .infinity)
@@ -441,19 +441,19 @@ struct GameRoomView: View {
                             Task {
                                 switch kind {
                                 case "chess":
-                                    await model.setOutChess(opponent: user)
+                                    await model.gameRoom.setOutChess(opponent: user)
                                 case "connectfour":
-                                    await model.setOutConnectFour(opponent: user)
+                                    await model.gameRoom.setOutConnectFour(opponent: user)
                                 case "dominoes":
-                                    await model.setOutDominoes(opponent: user)
+                                    await model.gameRoom.setOutDominoes(opponent: user)
                                 case "backgammon":
-                                    await model.setOutBackgammon(opponent: user)
+                                    await model.gameRoom.setOutBackgammon(opponent: user)
                                 case "battleship":
-                                    await model.setOutBattleship(opponent: user)
+                                    await model.gameRoom.setOutBattleship(opponent: user)
                                 case "crazyeights":
-                                    await model.setOutCrazyEights(opponent: user)
+                                    await model.gameRoom.setOutCrazyEights(opponent: user)
                                 default:
-                                    await model.setOutCheckers(opponent: user)
+                                    await model.gameRoom.setOutCheckers(opponent: user)
                                 }
                             }
                         } label: {
@@ -476,7 +476,7 @@ struct GameRoomView: View {
     /// history — no records of its own, the games are the
     /// truth. Telephone books crown nobody.
     private var trophySection: some View {
-        let finished = model.games.filter { $0.finished && $0.gameKind != "telephone" }
+        let finished = model.gameRoom.games.filter { $0.finished && $0.gameKind != "telephone" }
         return Group {
             if !finished.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -504,7 +504,7 @@ struct GameRoomView: View {
 
     private var cupLeader: String? {
         var totals: [String: Int] = [:]
-        for g in model.games where g.finished && g.gameKind != "telephone" {
+        for g in model.gameRoom.games where g.finished && g.gameKind != "telephone" {
             if let w = g.winnerHex { totals[w, default: 0] += 1 }
         }
         guard let best = totals.max(by: { $0.value < $1.value }), best.value > 0 else {
@@ -515,7 +515,7 @@ struct GameRoomView: View {
 
     private var trophyLines: [(kind: String, text: String)] {
         var wins: [String: [String: Int]] = [:]
-        for g in model.games where g.finished && g.gameKind != "telephone" {
+        for g in model.gameRoom.games where g.finished && g.gameKind != "telephone" {
             if let w = g.winnerHex { wins[g.gameKind, default: [:]][w, default: 0] += 1 }
         }
         return wins.keys.sorted().map { kind in
@@ -528,7 +528,7 @@ struct GameRoomView: View {
     }
 
     private var recentResults: [String] {
-        model.games
+        model.gameRoom.games
             .filter { $0.finished && $0.gameKind != "telephone" }
             .prefix(3)
             .map { g in
@@ -751,7 +751,7 @@ struct GameMatchView: View {
     @State private var confirmResign = false
 
     private var game: FoldedGame? {
-        model.games.first { $0.gameIdHex == gameIdHex }
+        model.gameRoom.games.first { $0.gameIdHex == gameIdHex }
     }
 
     var body: some View {
@@ -803,7 +803,7 @@ struct GameMatchView: View {
         }
         .background(AppBackground())
         .navigationTitle(gameKindTitle(game?.gameKind ?? "checkers"))
-        .task { model.openGame(gameIdHex) }
+        .task { model.gameRoom.openGame(gameIdHex) }
     }
 
     private func iPlay(_ game: FoldedGame) -> Bool {
@@ -819,7 +819,7 @@ struct GameMatchView: View {
         HStack(spacing: 8) {
             ForEach(["👏", "😮", "😂", "🔥"], id: \.self) { emoji in
                 Button {
-                    Task { await model.sendGameChat(text: emoji) }
+                    Task { await model.gameRoom.sendGameChat(text: emoji) }
                 } label: {
                     Text(emoji).font(.title3).frame(maxWidth: .infinity)
                 }
@@ -833,7 +833,7 @@ struct GameMatchView: View {
             if confirmResign {
                 Button("Yes, resign", role: .destructive) {
                     confirmResign = false
-                    Task { await model.resignGame(game: game) }
+                    Task { await model.gameRoom.resignGame(game: game) }
                 }
                 .buttonStyle(.glassProminent)
                 Button("Keep playing") { confirmResign = false }
@@ -849,11 +849,11 @@ struct GameMatchView: View {
     private func chatSection(_ game: FoldedGame) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Talk at the table").font(.title3).bold()
-            if model.gameChatLines.isEmpty {
+            if model.gameRoom.gameChatLines.isEmpty {
                 Text("Nothing yet — say good game.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(model.gameChatLines, id: \.chat_id) { line in
+            ForEach(model.gameRoom.gameChatLines, id: \.chat_id) { line in
                 HStack(alignment: .top, spacing: 6) {
                     Text(line.member_pubkey.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame
                         ? "You"
@@ -869,7 +869,7 @@ struct GameMatchView: View {
                     let sent = chatText
                     sending = true
                     Task {
-                        if await model.sendGameChat(text: sent), chatText == sent { chatText = "" }
+                        if await model.gameRoom.sendGameChat(text: sent), chatText == sent { chatText = "" }
                         sending = false
                     }
                 }
@@ -939,7 +939,7 @@ struct CheckersBoardView: View {
         if isComplete {
             let move = path
             path = []
-            Task { await model.makeGameMove(game: game, path: move) }
+            Task { await model.gameRoom.makeGameMove(game: game, path: move) }
         }
     }
 
