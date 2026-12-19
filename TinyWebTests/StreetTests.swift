@@ -232,6 +232,13 @@ final class StreetNavigationTests: XCTestCase {
                     reply = (200, Data("""
                     {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}
                     """.utf8))
+                } else if path.hasSuffix("/family/roles") {
+                    // "Your house" is found by the family's founder.
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
                 } else {
                     reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
                 }
@@ -302,6 +309,13 @@ final class StreetNavigationTests: XCTestCase {
                     reply = (200, Data("""
                     {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}
                     """.utf8))
+                } else if path.hasSuffix("/family/roles") {
+                    // "Your house" is found by the family's founder.
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
                 } else {
                     reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
                 }
