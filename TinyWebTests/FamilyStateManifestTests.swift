@@ -321,8 +321,8 @@ final class FamilyStateManifestTests: XCTestCase {
         phone.model.errorMessage = "junk-A"
         phone.model.warningMessage = "junk-A"
         phone.model.tvNotice = "junk-A"
-        phone.model.intercomNotice = "junk-A"
-        phone.model.choreNotice = "junk-A"
+        phone.model.intercom.intercomNotice = "junk-A"
+        phone.model.choreChart.choreNotice = "junk-A"
         phone.model.voiceNoteOffer = VoiceNoteOffer(callIdHex: "aa", partnerHex: "bb")
         phone.model.remoteInviteWords = ["w1"]
         phone.model.displayNameDraft = "Draft Name"
@@ -333,8 +333,8 @@ final class FamilyStateManifestTests: XCTestCase {
         XCTAssertEqual(phone.model.meta?.displayName, "Bee Name")
         XCTAssertEqual(phone.model.users.map(\.username), ["Bee Person"])
         XCTAssertNil(phone.model.tvNotice)
-        XCTAssertNil(phone.model.intercomNotice)
-        XCTAssertNil(phone.model.choreNotice)
+        XCTAssertNil(phone.model.intercom.intercomNotice)
+        XCTAssertNil(phone.model.choreChart.choreNotice)
         XCTAssertNil(phone.model.voiceNoteOffer)
         XCTAssertNil(phone.model.remoteInviteWords)
         XCTAssertFalse(phone.model.callPhase.isActive)

@@ -10,7 +10,7 @@ struct EventsView: View {
     @State private var showNewEvent = false
 
     private var sortedEvents: [NodeEvent] {
-        model.events.sorted { $0.start_unix < $1.start_unix }
+        model.calendar.events.sorted { $0.start_unix < $1.start_unix }
     }
 
     struct DaySection: Identifiable {
@@ -103,8 +103,8 @@ struct EventsView: View {
             }
         }
         .sheet(isPresented: $showNewEvent) { NewEventSheet(model: model) }
-        .refreshable { await model.loadEvents() }
-        .task { if model.events.isEmpty { await model.loadEvents() } }
+        .refreshable { await model.calendar.loadEvents() }
+        .task { if model.calendar.events.isEmpty { await model.calendar.loadEvents() } }
     }
 }
 
@@ -115,14 +115,14 @@ private struct EventRsvpSection: View {
     @ObservedObject var model: AppModel
     var event: NodeEvent
 
-    private var rsvps: [NodeEventRsvp] { model.rsvps(forEventId: event.event_id) }
+    private var rsvps: [NodeEventRsvp] { model.calendar.rsvps(forEventId: event.event_id) }
     private var going: [NodeEventRsvp] { EventRsvps.going(in: rsvps) }
     private var notGoing: [NodeEventRsvp] { EventRsvps.notGoing(in: rsvps) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Divider()
-            if let error = model.rsvpError(forEventId: event.event_id) {
+            if let error = model.calendar.rsvpError(forEventId: event.event_id) {
                 Text("Answers aren't available right now. \(error)")
                     .font(.footnote).foregroundStyle(.red)
             }
@@ -130,8 +130,8 @@ private struct EventRsvpSection: View {
                 answerButton(title: "Going", status: EventRsvps.goingStatus)
                 answerButton(title: "Not going", status: EventRsvps.notGoingStatus)
             }
-            .disabled(model.isPostingRsvp(forEventId: event.event_id))
-            if rsvps.isEmpty && model.rsvpError(forEventId: event.event_id) == nil {
+            .disabled(model.calendar.isPostingRsvp(forEventId: event.event_id))
+            if rsvps.isEmpty && model.calendar.rsvpError(forEventId: event.event_id) == nil {
                 Text("No answers yet.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
@@ -142,14 +142,14 @@ private struct EventRsvpSection: View {
 
     @ViewBuilder
     private func answerButton(title: String, status: String) -> some View {
-        if model.myRsvpStatus(forEventId: event.event_id) == status {
+        if model.calendar.myRsvpStatus(forEventId: event.event_id) == status {
             Button(title) {
-                Task { await model.postRsvp(eventIdHex: event.event_id, status: status) }
+                Task { await model.calendar.postRsvp(eventIdHex: event.event_id, status: status) }
             }
             .buttonStyle(.borderedProminent)
         } else {
             Button(title) {
-                Task { await model.postRsvp(eventIdHex: event.event_id, status: status) }
+                Task { await model.calendar.postRsvp(eventIdHex: event.event_id, status: status) }
             }
             .buttonStyle(.bordered)
         }
@@ -184,7 +184,7 @@ struct EventDetailView: View {
     /// The loaded copy, so an edit saved from here shows at
     /// once; falls back to the copy we were opened with.
     private var currentEvent: NodeEvent {
-        model.events.first { $0.event_id == event.event_id } ?? event
+        model.calendar.events.first { $0.event_id == event.event_id } ?? event
     }
 
     private var isCreator: Bool {
@@ -250,7 +250,7 @@ struct EventDetailView: View {
             Button("Delete", role: .destructive) {
                 Task {
                     model.dismissError()
-                    await model.deleteEvent(event: currentEvent)
+                    await model.calendar.deleteEvent(event: currentEvent)
                     if model.errorMessage == nil { dismiss() }
                 }
             }
@@ -338,7 +338,7 @@ struct NewEventSheet: View {
                             allDay: allDay, rrule: ""
                         )
                         Task {
-                            await model.createEvent(fields: fields)
+                            await model.calendar.createEvent(fields: fields)
                             if model.errorMessage == nil { dismiss() }
                         }
                     }
@@ -401,7 +401,7 @@ struct EditEventSheet: View {
                         )
                         Task {
                             model.dismissError()
-                            await model.updateEvent(event: event, fields: fields)
+                            await model.calendar.updateEvent(event: event, fields: fields)
                             if model.errorMessage == nil { dismiss() }
                         }
                     }

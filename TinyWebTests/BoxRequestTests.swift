@@ -81,14 +81,14 @@ final class BoxRequestTests: XCTestCase {
         XCTAssertFalse(removed)
         await model.setRemoteAdd(enabled: true)
         XCTAssertEqual(model.remoteInviteError, FriendlyError.notConnected)
-        await model.postAnnouncement(text: "dinner")
-        XCTAssertEqual(model.intercomNotice, FriendlyError.notConnected)
-        await model.createChore(title: "Tidy", kidPubkeyHex: member, repeatKind: .none)
-        XCTAssertEqual(model.choreNotice, FriendlyError.notConnected)
-        model.choreNotice = nil
-        await model.markChoreDone(NodeChore(
+        await model.intercom.postAnnouncement(text: "dinner")
+        XCTAssertEqual(model.intercom.intercomNotice, FriendlyError.notConnected)
+        await model.choreChart.createChore(title: "Tidy", kidPubkeyHex: member, repeatKind: .none)
+        XCTAssertEqual(model.choreChart.choreNotice, FriendlyError.notConnected)
+        model.choreChart.choreNotice = nil
+        await model.choreChart.markChoreDone(NodeChore(
             chore_id: "1", title: "Tidy", kid_pubkey: member, repeatValue: "none", state: "open"))
-        XCTAssertEqual(model.choreNotice, FriendlyError.notConnected)
+        XCTAssertEqual(model.choreChart.choreNotice, FriendlyError.notConnected)
         let revoked = await model.revokeDevice(memberPubkey: member, device: NodeDevice(
             device_pubkey: member, label: "Phone", status: "active",
             issued_at: 1, expires_at: 0, revoked_at: nil))
@@ -146,8 +146,11 @@ final class BoxRequestTests: XCTestCase {
         let ui = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("TinyWeb/UI")
-        let lines = try ["AppModel.swift", "GamesModel.swift"].flatMap {
-            try String(contentsOf: ui.appendingPathComponent($0), encoding: .utf8).components(separatedBy: "\n")
+        let models = try FileManager.default.contentsOfDirectory(at: ui, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix("Model.swift") }
+        XCTAssertGreaterThan(models.count, 4)
+        let lines = try models.flatMap {
+            try String(contentsOf: $0, encoding: .utf8).components(separatedBy: "\n")
         }
         let name = try NSRegularExpression(pattern: #"\bfunc (\w+)"#)
         var function = ""

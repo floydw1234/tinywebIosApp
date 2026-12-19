@@ -233,7 +233,7 @@ final class P5NeighborhoodTests: XCTestCase {
 
         XCTAssertTrue(hood.isClanFamily)
         XCTAssertEqual(hood.myFamilyRole, .user)
-        XCTAssertFalse(hood.announcementsCan.may(.post))
+        XCTAssertFalse(hood.intercom.announcementsCan.may(.post))
         XCTAssertFalse(hood.showsBedroomRooms)
         XCTAssertTrue(hood.houseLayout.bedrooms.isEmpty)
         // Clan permissions load fetched roles only — no
@@ -244,8 +244,8 @@ final class P5NeighborhoodTests: XCTestCase {
         XCTAssertNil(hood.familyMonitoring)
 
         // The box refuses, and its words are shown.
-        await hood.postAnnouncement(text: "Hello neighborhood")
-        XCTAssertEqual(hood.intercomNotice, "Only a family's founder can post announcements in the neighborhood")
+        await hood.intercom.postAnnouncement(text: "Hello neighborhood")
+        XCTAssertEqual(hood.intercom.intercomNotice, "Only a family's founder can post announcements in the neighborhood")
     }
 
     @MainActor
@@ -306,9 +306,9 @@ final class P5NeighborhoodTests: XCTestCase {
         let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
         await hood.refreshAll()
         XCTAssertEqual(hood.myFamilyRole, .founder)
-        XCTAssertTrue(hood.announcementsCan.may(.post))
-        await hood.postAnnouncement(text: "Block party Saturday")
-        XCTAssertNil(hood.intercomNotice)
+        XCTAssertTrue(hood.intercom.announcementsCan.may(.post))
+        await hood.intercom.postAnnouncement(text: "Block party Saturday")
+        XCTAssertNil(hood.intercom.intercomNotice)
     }
 
     @MainActor

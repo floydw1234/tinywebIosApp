@@ -108,13 +108,13 @@ final class HouseFeaturesModelTests: XCTestCase {
     func testAChoreWithSomethingMissingIsNotSent() async throws {
         let box = Box()
         let (model, _) = try await makeModel(box)
-        await model.createChore(title: "  ", kidPubkeyHex: kid, repeatKind: .none)
-        XCTAssertEqual(model.choreNotice, "Give the chore a name first.")
-        await model.createChore(title: "Dishes", kidPubkeyHex: "", repeatKind: .none)
-        XCTAssertEqual(model.choreNotice, "Choose who the chore is for.")
-        await model.createChore(
+        await model.choreChart.createChore(title: "  ", kidPubkeyHex: kid, repeatKind: .none)
+        XCTAssertEqual(model.choreChart.choreNotice, "Give the chore a name first.")
+        await model.choreChart.createChore(title: "Dishes", kidPubkeyHex: "", repeatKind: .none)
+        XCTAssertEqual(model.choreChart.choreNotice, "Choose who the chore is for.")
+        await model.choreChart.createChore(
             title: String(repeating: "x", count: 513), kidPubkeyHex: kid, repeatKind: .none)
-        XCTAssertEqual(model.choreNotice, "That chore name is too long.")
+        XCTAssertEqual(model.choreChart.choreNotice, "That chore name is too long.")
         XCTAssertTrue(box.sent.filter { $0.what == "POST /content/submit" }.isEmpty)
     }
 
@@ -123,22 +123,22 @@ final class HouseFeaturesModelTests: XCTestCase {
         let box = Box()
         let (model, _) = try await makeModel(box)
         box.chores = [chore("open")]
-        await model.createChore(title: " Dishes ", kidPubkeyHex: kid, repeatKind: .daily)
+        await model.choreChart.createChore(title: " Dishes ", kidPubkeyHex: kid, repeatKind: .daily)
         let body = try XCTUnwrap(box.sent.last { $0.what == "POST /content/submit" }?.body)
         let definition = try Chores.definitionPayload(inEnvelopeBytes: body)
         XCTAssertEqual(definition.title, "Dishes")
-        XCTAssertNil(model.choreNotice)
-        XCTAssertEqual(model.chores.map(\.title), ["Dishes"])
+        XCTAssertNil(model.choreChart.choreNotice)
+        XCTAssertEqual(model.choreChart.chores.map(\.title), ["Dishes"])
     }
 
     @MainActor
     func testEachChoreActionSendsItsOwnUpdate() async throws {
         let box = Box()
         let (model, _) = try await makeModel(box)
-        await model.markChoreDone(chore("open"))
-        await model.confirmChore(chore("awaiting_confirmation"))
-        await model.reopenChore(chore("done"))
-        await model.deleteChore(chore("open"))
+        await model.choreChart.markChoreDone(chore("open"))
+        await model.choreChart.confirmChore(chore("awaiting_confirmation"))
+        await model.choreChart.reopenChore(chore("done"))
+        await model.choreChart.deleteChore(chore("open"))
         let actions = try box.sent.filter { $0.what == "POST /content/submit" }
             .map { try Chores.updatePayload(inEnvelopeBytes: $0.body).action }
         XCTAssertEqual(actions, ["mark_done", "confirm", "reopen", "delete"])
@@ -149,12 +149,12 @@ final class HouseFeaturesModelTests: XCTestCase {
         let box = Box()
         let (model, _) = try await makeModel(box)
         box.chores = [chore("open")]
-        await model.loadChores()
-        XCTAssertNil(model.choresError)
+        await model.choreChart.loadChores()
+        XCTAssertNil(model.choreChart.choresError)
         box.broken = ["/chores"]
-        await model.loadChores()
-        XCTAssertNotNil(model.choresError)
-        XCTAssertEqual(model.chores.count, 1)
+        await model.choreChart.loadChores()
+        XCTAssertNotNil(model.choreChart.choresError)
+        XCTAssertEqual(model.choreChart.chores.count, 1)
     }
 
     @MainActor
@@ -165,10 +165,10 @@ final class HouseFeaturesModelTests: XCTestCase {
         box.events = [mine]
         let fields = Messaging.EventFields(
             title: "Dinner", startUnix: 1_800_000_000, endUnix: 1_800_003_600)
-        await model.createEvent(fields: fields)
-        XCTAssertEqual(model.events.map(\.event_id), [eventId])
-        await model.updateEvent(event: mine, fields: fields)
-        await model.deleteEvent(event: mine)
+        await model.calendar.createEvent(fields: fields)
+        XCTAssertEqual(model.calendar.events.map(\.event_id), [eventId])
+        await model.calendar.updateEvent(event: mine, fields: fields)
+        await model.calendar.deleteEvent(event: mine)
         let about = box.sent.map(\.what).filter { $0.contains("/events") }
         XCTAssertEqual(about, ["POST /events", "PUT /events/\(eventId)", "DELETE /events/\(eventId)"])
         XCTAssertNil(model.errorMessage)
@@ -179,18 +179,18 @@ final class HouseFeaturesModelTests: XCTestCase {
         let box = Box()
         let (model, me) = try await makeModel(box)
         box.events = [event(by: me)]
-        await model.loadEvents()
-        XCTAssertNil(model.myRsvpStatus(forEventId: eventId))
+        await model.calendar.loadEvents()
+        XCTAssertNil(model.calendar.myRsvpStatus(forEventId: eventId))
         box.rsvps = [NodeEventRsvp(
             event: eventId, status: "yes", member_pubkey: me, device_pubkey: "dd", updated_at: 5)]
-        await model.postRsvp(eventIdHex: eventId.uppercased(), status: "yes")
-        XCTAssertEqual(model.myRsvpStatus(forEventId: eventId), "yes")
-        XCTAssertFalse(model.isPostingRsvp(forEventId: eventId))
-        await model.postRsvp(eventIdHex: eventId, status: "yes")
+        await model.calendar.postRsvp(eventIdHex: eventId.uppercased(), status: "yes")
+        XCTAssertEqual(model.calendar.myRsvpStatus(forEventId: eventId), "yes")
+        XCTAssertFalse(model.calendar.isPostingRsvp(forEventId: eventId))
+        await model.calendar.postRsvp(eventIdHex: eventId, status: "yes")
         XCTAssertEqual(box.sent.filter { $0.what == "POST /content/submit" }.count, 1)
-        await model.postRsvp(eventIdHex: eventId, status: "perhaps")
+        await model.calendar.postRsvp(eventIdHex: eventId, status: "perhaps")
         XCTAssertEqual(
-            model.rsvpError(forEventId: eventId), "That answer could not be sent. Please try again.")
+            model.calendar.rsvpError(forEventId: eventId), "That answer could not be sent. Please try again.")
     }
 
     @MainActor
@@ -198,24 +198,24 @@ final class HouseFeaturesModelTests: XCTestCase {
         let box = Box()
         let (model, _) = try await makeModel(box)
         box.broken = ["/content/submit"]
-        await model.postRsvp(eventIdHex: eventId, status: "no")
-        XCTAssertNotNil(model.rsvpError(forEventId: eventId))
+        await model.calendar.postRsvp(eventIdHex: eventId, status: "no")
+        XCTAssertNotNil(model.calendar.rsvpError(forEventId: eventId))
         XCTAssertNil(model.errorMessage)
-        XCTAssertFalse(model.isPostingRsvp(forEventId: eventId))
+        XCTAssertFalse(model.calendar.isPostingRsvp(forEventId: eventId))
     }
 
     @MainActor
     func testTheIntercomSendsOnlyWhatFits() async throws {
         let box = Box()
         let (model, _) = try await makeModel(box)
-        await model.postAnnouncement(text: "  ")
-        XCTAssertEqual(model.intercomNotice, "Write something to announce.")
-        await model.postAnnouncement(
+        await model.intercom.postAnnouncement(text: "  ")
+        XCTAssertEqual(model.intercom.intercomNotice, "Write something to announce.")
+        await model.intercom.postAnnouncement(
             text: String(repeating: "x", count: Announcements.maxTextLength + 1))
-        XCTAssertEqual(model.intercomNotice, "That announcement is too long.")
+        XCTAssertEqual(model.intercom.intercomNotice, "That announcement is too long.")
         XCTAssertTrue(box.sent.filter { $0.what == "POST /content/submit" }.isEmpty)
-        await model.postAnnouncement(text: " Dinner ")
-        XCTAssertNil(model.intercomNotice)
+        await model.intercom.postAnnouncement(text: " Dinner ")
+        XCTAssertNil(model.intercom.intercomNotice)
         XCTAssertEqual(box.sent.filter { $0.what == "POST /content/submit" }.count, 1)
     }
 }

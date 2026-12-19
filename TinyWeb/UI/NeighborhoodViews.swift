@@ -34,11 +34,11 @@ struct NeighborhoodHomeView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     ErrorBanner(model: model)
-                    if let banner = model.houseAnnouncementBanner {
+                    if let banner = model.intercom.houseAnnouncementBanner {
                         AnnouncementBanner(
                             announcement: banner,
                             authorName: model.userName(forPubkeyHex: banner.member_pubkey),
-                            onDismiss: { model.dismissHouseAnnouncement(banner) }
+                            onDismiss: { model.intercom.dismissHouseAnnouncement(banner) }
                         )
                     }
                     if FeatureRegistry.isLivingRoomVisible(
@@ -76,10 +76,10 @@ struct NeighborhoodHomeView: View {
         }
         .navigationTitle(model.neighborhood?.displayLabel ?? "Neighborhood")
         .toolbar {
-            if model.announcementsCan.may(.post) {
+            if model.intercom.announcementsCan.may(.post) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        model.intercomNotice = nil
+                        model.intercom.intercomNotice = nil
                         showIntercom = true
                     } label: {
                         Label("Intercom", systemImage: "megaphone.fill")

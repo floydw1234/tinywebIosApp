@@ -240,11 +240,15 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var familyRoles: [FamilyMemberRole] = []
     @Published public private(set) var familyVisibility: [FamilyVisibilitySetting] = []
     @Published public private(set) var familyMonitoring: FamilyMonitoring?
+    // Each feature keeps its own state; its changes pass through here.
+    public let choreChart = ChoresModel()
+    public let calendar = CalendarModel()
+    public let intercom = IntercomModel()
+    private var featureCancellables = Set<AnyCancellable>()
+
     // What this phone's person may do, as the box last said (people,
     // chores, knocks, member families and monitoring carry their
     // own). Nothing until it has; never saved on the phone.
-    @Published public private(set) var announcementsCan = Capabilities.nothing
-    @Published public private(set) var choresCan = Capabilities.nothing
     @Published public private(set) var houseCan = Capabilities.nothing
     @Published public private(set) var remoteAddCan = Capabilities.nothing
     @Published public private(set) var approvalsCan = Capabilities.nothing
@@ -315,14 +319,6 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var users: [NodeUser] = []
     @Published public private(set) var conversations: [ConversationSummary] = []
     @Published public private(set) var groups: [NodeGroup] = []
-    @Published public private(set) var events: [NodeEvent] = []
-    /// Latest RSVP per member for each event, by event id hex.
-    @Published public private(set) var rsvpsByEvent: [String: [NodeEventRsvp]] = [:]
-    /// Plain-words failure loading or posting RSVPs for one
-    /// event, by event id hex; nil when that event last loaded fine.
-    @Published public private(set) var rsvpErrorsByEvent: [String: String] = [:]
-    /// Event ids whose own RSVP answer is currently being posted.
-    @Published public private(set) var rsvpPostingEventIds: Set<String> = []
     @Published public private(set) var directThread: [DecodedDirectMessage] = []
     @Published public private(set) var groupThread: [GroupThreadItem] = []
     /// Resolved reactions for the open thread, by target id.
@@ -719,22 +715,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var backupRecoveryError: String?
     /// True while a recovery attempt is in flight.
     @Published public private(set) var isRecoveringWithBackup: Bool = false
-    @Published public private(set) var announcements: [NodeAnnouncement] = []
-    /// Plain failure for the intercom composer (post refused, etc.).
-    @Published public var intercomNotice: String?
     public let announcementDismissStore: AnnouncementDismissStore
-
-    // Chore chart (Kitchen fridge; definitions 181, updates 182)
-    /// The folded chart from `GET /chores`, in the box's order.
-    @Published public private(set) var chores: [NodeChore] = []
-    /// Last chore-chart fetch failure, shown on the chart itself;
-    /// known-good chores are kept on failure so a transient outage
-    /// never renders as an empty chart.
-    @Published public private(set) var choresError: String?
-    /// Plain failure for the last chore action (add, mark done,
-    /// confirm, send back, delete), shown on the chart; nil when
-    /// the last action the person took went through.
-    @Published public var choreNotice: String?
 
     // Group calls (mesh v1): rosters folded from group-session
     // notes, plus my per-pair engines while I am in a call.
@@ -861,8 +842,14 @@ public final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &locationCancellables)
         gameRoom.host = self
-        gameRoomCancellable = gameRoom.objectWillChange
+        choreChart.featureHost = self
+        calendar.featureHost = self
+        intercom.featureHost = self
+        Publishers.MergeMany(
+            gameRoom.objectWillChange, choreChart.objectWillChange,
+            calendar.objectWillChange, intercom.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &featureCancellables)
         gameRoomLobbySession = LobbySession(
             client: { [weak self] in self?.signedClient },
             identity: { [weak self] in
@@ -1436,15 +1423,6 @@ public final class AppModel: ObservableObject {
             includeBedrooms: !isHelperMembership && !isClanFamily)
     }
 
-    /// Newest announcement to show on the house home screen, or nil
-    /// when there is none or the user dismissed the current one.
-    public var houseAnnouncementBanner: NodeAnnouncement? {
-        guard let familyId = houseFamilyId else { return nil }
-        let dismissed = announcementDismissStore.dismissedAnnouncementId(familyId: familyId)
-        return HouseAnnouncements.bannerCandidate(
-            announcements: announcements, dismissedId: dismissed)
-    }
-
     /// Every room that can carry a badge for the active family.
     public var allHouseRooms: [HouseRoomID] {
         [.livingRoom, .kitchen, .frontDoor, .utilityRoom, .gameRoom]
@@ -1483,7 +1461,7 @@ public final class AppModel: ObservableObject {
         }
         badges[.livingRoom] = HouseBadges.countNew(timestamps: livingTimestamps, since: livingSince)
         let kitchenSince = houseBadgeStore.lastEntered(familyId: familyId, room: .kitchen)
-        badges[.kitchen] = HouseBadges.countNew(events: events, since: kitchenSince)
+        badges[.kitchen] = HouseBadges.countNew(events: calendar.events, since: kitchenSince)
         badges[.frontDoor] = 0
         badges[.utilityRoom] = 0
         badges[.gameRoom] = 0
@@ -2854,13 +2832,13 @@ public final class AppModel: ObservableObject {
         let familyStep: RefreshStepWork? = inNeighborhoodView ? nil : RefreshStepWork(name: "Family settings", idempotent: true, run: { await self.refreshFamilyConfig() })
         let householdStep: RefreshStepWork? = inNeighborhoodView ? nil : RefreshStepWork(name: "Household members", idempotent: true, run: { await self.loadHouseholdMembers() })
         let announcementsStep = RefreshStepWork(name: "Announcements", idempotent: true) {
-            await self.loadAnnouncements()
+            await self.intercom.loadAnnouncements()
         }
         var parallelSteps: [RefreshStepWork] = [
             RefreshStepWork(name: "People", idempotent: true) { await self.loadUsers() },
             RefreshStepWork(name: "Conversations", idempotent: true) { await self.loadConversations() },
             RefreshStepWork(name: "Groups", idempotent: true) { await self.loadGroups() },
-            RefreshStepWork(name: "Events", idempotent: true) { await self.loadEvents() },
+            RefreshStepWork(name: "Events", idempotent: true) { await self.calendar.loadEvents() },
             RefreshStepWork(name: "New messages", idempotent: true) { await self.loadHouseRecentMessages() },
         ]
         if let householdStep { parallelSteps.append(householdStep) }
@@ -2871,7 +2849,7 @@ public final class AppModel: ObservableObject {
             // Household operations stay home (Dec 3): no chores,
             // games or locations refresh against the clan dataset.
             parallelSteps.append(RefreshStepWork(name: "Locations", idempotent: true) { await self.loadLocations() })
-            parallelSteps.append(RefreshStepWork(name: "Chores", idempotent: true) { await self.loadChores() })
+            parallelSteps.append(RefreshStepWork(name: "Chores", idempotent: true) { await self.choreChart.loadChores() })
             parallelSteps.append(RefreshStepWork(name: "Games", idempotent: false) { await self.gameRoom.refreshGames() })
         }
         // Family settings runs alone first (home context only):
@@ -3293,7 +3271,7 @@ public final class AppModel: ObservableObject {
 
     private func rereadPermissions(with client: TinyWebClient) async {
         if let read = await reread("announcements", client, { try await $0.getAnnouncements() }) {
-            announcementsCan = read.can
+            intercom.boxSays(read.can)
         }
         if isClanFamily {
             if let read = await reread("member families", client, { try await $0.getNeighborhoodMembers() }) {
@@ -3307,8 +3285,7 @@ public final class AppModel: ObservableObject {
             familyRoles = read
         }
         if let read = await reread("chores", client, { try await $0.getChores() }) {
-            chores = read.rows
-            choresCan = read.can
+            choreChart.take(read)
         }
         if let read = await reread("house settings", client, { try await $0.fetchFamilyConfig() }) {
             houseCan = read.can
@@ -4575,70 +4552,6 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// Loads [now, now+30d].
-    public func loadEvents() async {
-        guard let client = signedClient else { return }
-        let now = Int64(Date().timeIntervalSince1970)
-        do {
-            let fetched = try await client.getEvents(from: now, to: now + 30 * 86_400)
-            guard client === signedClient else { return }
-            events = fetched
-        } catch {
-            guard client === signedClient else { return }
-            surface(error)
-            return
-        }
-        await loadRsvpsForLoadedEvents()
-    }
-
-    private static func rsvpKey(forEventId eventIdHex: String) -> String {
-        eventIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    /// Resolved RSVPs (latest per member) already loaded for one event.
-    public func rsvps(forEventId eventIdHex: String) -> [NodeEventRsvp] {
-        rsvpsByEvent[Self.rsvpKey(forEventId: eventIdHex)] ?? []
-    }
-
-    /// Plain-words RSVP failure for one event, if the last load
-    /// or post for it failed.
-    public func rsvpError(forEventId eventIdHex: String) -> String? {
-        rsvpErrorsByEvent[Self.rsvpKey(forEventId: eventIdHex)]
-    }
-
-    /// This phone's current answer for one event: "yes", "no",
-    /// or nil when there is no response yet.
-    public func myRsvpStatus(forEventId eventIdHex: String) -> String? {
-        EventRsvps.myStatus(in: rsvps(forEventId: eventIdHex), myMemberHex: myPubkeyHex)
-    }
-
-    public func isPostingRsvp(forEventId eventIdHex: String) -> Bool {
-        rsvpPostingEventIds.contains(Self.rsvpKey(forEventId: eventIdHex))
-    }
-
-    /// Fetches RSVPs for one event and folds them latest-per-member.
-    /// A failure is recorded per event, never shown as an empty list.
-    public func loadRsvps(forEventId eventIdHex: String) async {
-        guard let client = signedClient else { return }
-        let key = Self.rsvpKey(forEventId: eventIdHex)
-        do {
-            let fetched = try await client.getEventRsvps(eventIdHex: key)
-            guard client === signedClient else { return }
-            rsvpsByEvent[key] = EventRsvps.resolve(fetched)
-            rsvpErrorsByEvent[key] = nil
-        } catch {
-            guard client === signedClient else { return }
-            rsvpErrorsByEvent[key] = FriendlyError.message(for: error)
-        }
-    }
-
-    /// Refreshes RSVPs for every loaded event, one event at a time.
-    public func loadRsvpsForLoadedEvents() async {
-        for event in events {
-            await loadRsvps(forEventId: event.event_id)
-        }
-    }
-
     // MARK: People / direct messages
 
     public func selectPerson(_ user: NodeUser) async {
@@ -4979,7 +4892,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func nextStamp() -> UInt64 {
+    func nextStamp() -> UInt64 {
         monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
     }
 
@@ -5835,163 +5748,6 @@ public final class AppModel: ObservableObject {
             }
         } catch {
             backupRecoveryError = Self.backupPlainMessage(for: error)
-        }
-    }
-
-    public func loadAnnouncements() async {
-        guard let client = signedClient else { return }
-        var firstError: Error?
-        var fromEndpoint: [NodeAnnouncement] = []
-        do {
-            let listed = try await client.getAnnouncements()
-            guard client === signedClient else { return }
-            announcementsCan = listed.can
-            fromEndpoint = listed.rows.sorted { $0.created_at > $1.created_at }
-        } catch { firstError = error }
-        var fromRecent: [NodeAnnouncement] = []
-        if let deviceHex = meta?.devicePubkey {
-            do {
-                let envelopes = try await client.getContentRecent(
-                    forHex: deviceHex,
-                    contentType: TinyWebContentType.announcement,
-                    limit: 20
-                )
-                for fetched in envelopes where fetched.content_type == TinyWebContentType.announcement {
-                    guard let bytes = try? TinyWebHex.decode(fetched.envelope),
-                          var node = Announcements.nodeAnnouncement(inEnvelopeBytes: bytes)
-                    else { continue }
-                    // The envelope names only the authoring device;
-                    // the member comes from the household roster.
-                    if node.member_pubkey.isEmpty,
-                       let member = PhotoComments.memberHex(
-                        forDeviceHex: node.device_pubkey, in: householdMembers) {
-                        node.member_pubkey = member
-                    }
-                    fromRecent.append(node)
-                }
-            } catch { if firstError == nil { firstError = error } }
-        }
-        guard client === signedClient else { return }
-        if let firstError {
-            // Keep the last good list: a failed load must not
-            // masquerade as "no announcements".
-            warningMessage = "Could not load announcements. \(FriendlyError.message(for: firstError))"
-            RefreshStepContext.record(error: firstError, message: warningMessage)
-            return
-        }
-        announcements = Announcements.merge(fromEndpoint, with: fromRecent)
-    }
-
-    /// Posts one house-wide announcement. The box says who may.
-    public func postAnnouncement(text: String) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            intercomNotice = "Write something to announce."
-            return
-        }
-        guard trimmed.count <= Announcements.maxTextLength else {
-            intercomNotice = "That announcement is too long."
-            return
-        }
-        intercomNotice = nil
-        await request(failing: { intercomNotice = FriendlyError.message(for: $0) }) { client in
-            let identity = try activeIdentity()
-            let bytes = try Announcements.buildEnvelope(
-                text: trimmed,
-                identity: identity, now: nextStamp()
-            )
-            try await client.submitContent(bytes)
-            if let familyId = houseFamilyId {
-                announcementDismissStore.clearDismissed(familyId: familyId)
-            }
-            await loadAnnouncements()
-        }
-    }
-
-    public func dismissHouseAnnouncement(_ announcement: NodeAnnouncement) {
-        guard let familyId = houseFamilyId else { return }
-        announcementDismissStore.dismiss(
-            familyId: familyId, announcementId: announcement.id)
-    }
-
-    // MARK: Chore chart
-
-    /// Fetches `GET /chores`. A failure keeps the last-good chart
-    /// and records `choresError` — the chart must show itself
-    /// unavailable in plain words, never as "no chores".
-    public func loadChores() async {
-        guard !isClanFamily else { return } // house-only route
-        guard let client = signedClient else { return }
-        do {
-            let fetched = try await client.getChores()
-            guard client === signedClient else { return }
-            chores = fetched.rows
-            choresCan = fetched.can
-            choresError = nil
-        } catch {
-            guard client === signedClient else { return }
-            choresError = FriendlyError.message(for: error)
-            RefreshStepContext.record(error: error, message: nil)
-        }
-    }
-
-    /// Adds a chore for one kid. The box says who may; a refusal
-    /// lands in `choreNotice` in plain words.
-    public func createChore(title: String, kidPubkeyHex: String, repeatKind: ChoreRepeat) async {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            choreNotice = "Give the chore a name first."
-            return
-        }
-        guard trimmed.utf8.count <= 512 else {
-            choreNotice = "That chore name is too long."
-            return
-        }
-        guard !kidPubkeyHex.isEmpty else {
-            choreNotice = "Choose who the chore is for."
-            return
-        }
-        choreNotice = nil
-        await request(failing: { choreNotice = FriendlyError.message(for: $0) }) { client in
-            let identity = try activeIdentity()
-            let bytes = try Chores.buildDefinitionEnvelope(
-                title: trimmed, kidPubkeyHex: kidPubkeyHex,
-                repeatKind: repeatKind, identity: identity)
-            try await client.submitChoreDefinition(bytes)
-            await loadChores()
-        }
-    }
-
-    /// The assigned kid says the chore is done; a parent checks it.
-    public func markChoreDone(_ chore: NodeChore) async {
-        await postChoreUpdate(chore, action: .markDone)
-    }
-
-    /// A parent confirms a chore that is waiting to be checked.
-    public func confirmChore(_ chore: NodeChore) async {
-        await postChoreUpdate(chore, action: .confirm)
-    }
-
-    /// A parent sends a chore back to "to do".
-    public func reopenChore(_ chore: NodeChore) async {
-        await postChoreUpdate(chore, action: .reopen)
-    }
-
-    /// A parent takes a chore off the chart.
-    public func deleteChore(_ chore: NodeChore) async {
-        await postChoreUpdate(chore, action: .delete)
-    }
-
-    /// Posts one type-182 update and refreshes the chart. Any
-    /// refusal surfaces here in the box's words.
-    private func postChoreUpdate(_ chore: NodeChore, action: ChoreUpdateAction) async {
-        choreNotice = nil
-        await request(failing: { choreNotice = FriendlyError.message(for: $0) }) { client in
-            let identity = try activeIdentity()
-            let bytes = try Chores.buildUpdateEnvelope(
-                choreId: chore.chore_id, action: action, identity: identity)
-            try await client.submitChoreUpdate(bytes)
-            await loadChores()
         }
     }
 
@@ -7082,7 +6838,6 @@ public final class AppModel: ObservableObject {
     /// The game room's tables. What changes there changes this model,
     /// so screens that watch the model see it.
     public let gameRoom = GamesModel()
-    private var gameRoomCancellable: AnyCancellable?
 
     // MARK: Voice lobby beside the games
 
@@ -7742,76 +7497,6 @@ public final class AppModel: ObservableObject {
             }
             await loadGroupThread(group: group)
         }
-    }
-
-    // MARK: Events
-
-    public func createEvent(fields: Messaging.EventFields) async {
-        await request { client in
-            let identity = try activeIdentity()
-            let bytes = try Messaging.buildEventEnvelope(fields: fields, identity: identity)
-            try await client.submitEvent(bytes)
-            await loadEvents()
-        }
-    }
-
-    /// Saves a new version of an existing event: same id,
-    /// creator and creation time, `updatedAt` strictly later
-    /// than the stored version. A box refusal (e.g. this phone
-    /// is not the creator / a recorded parent of the creator)
-    /// surfaces in plain words, never silently.
-    public func updateEvent(event: NodeEvent, fields: Messaging.EventFields) async {
-        await request { client in
-            let identity = try activeIdentity()
-            let bytes = try Messaging.buildEventEnvelope(
-                fields: fields, existing: try event.existingRecord,
-                deleted: false, identity: identity
-            )
-            try await client.updateEvent(eventIdHex: event.event_id, envelopeBytes: bytes)
-            await loadEvents()
-        }
-    }
-
-    /// Deletes an event by sending its signed tombstone
-    /// version (the box rejects a body-less DELETE and one
-    /// whose payload is not a tombstone). RSVPs are separate
-    /// records keyed by event id, so there is no RSVP cleanup
-    /// here. A box refusal surfaces in plain words.
-    public func deleteEvent(event: NodeEvent) async {
-        await request { client in
-            let identity = try activeIdentity()
-            let bytes = try Messaging.buildEventEnvelope(
-                fields: event.eventFields, existing: try event.existingRecord,
-                deleted: true, identity: identity
-            )
-            try await client.deleteEvent(eventIdHex: event.event_id, envelopeBytes: bytes)
-            await loadEvents()
-        }
-    }
-
-    /// Posts this phone's answer for one event ("yes" or "no")
-    /// as a newer type-180 RSVP, then reloads that event's RSVPs
-    /// so the screen shows the box's answer, not just the tap.
-    /// A failure is recorded on that event's RSVP section.
-    public func postRsvp(eventIdHex: String, status: String) async {
-        let key = Self.rsvpKey(forEventId: eventIdHex)
-        guard status == EventRsvps.goingStatus || status == EventRsvps.notGoingStatus else {
-            rsvpErrorsByEvent[key] = "That answer could not be sent. Please try again."
-            return
-        }
-        guard !rsvpPostingEventIds.contains(key) else { return }
-        // Tapping your current answer again posts nothing new.
-        guard myRsvpStatus(forEventId: key) != status else { return }
-        rsvpPostingEventIds.insert(key)
-        defer { rsvpPostingEventIds.remove(key) }
-        let saved = await request(failing: { rsvpErrorsByEvent[key] = FriendlyError.message(for: $0) }) { client in
-            let identity = try activeIdentity()
-            let bytes = try EventRsvps.buildEnvelope(
-                eventIdHex: key, status: status, identity: identity)
-            try await client.submitEventRsvp(bytes)
-        }
-        guard saved else { return }
-        await loadRsvps(forEventId: key)
     }
 
     // MARK: Formatting helpers
