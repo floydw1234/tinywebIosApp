@@ -173,7 +173,7 @@ final class CapabilitiesTests: XCTestCase {
         let box = Box()
         let model = try await makeModel(box)
         let kid = String(repeating: "ab", count: 32)
-        box.tv = #"{"capabilities":{"can_take_remote":true},"item_id":"\#(kid)","status":"paused","position_seconds":42,"playback_rate":1.5,"stamped_at":1,"remote_member_pubkey":"\#(kid)","remote_device_pubkey":"\#(kid)","session_id":"\#(String(repeating: "22", count: 16))","updated_at":1}"#
+        box.tv = #"{"capabilities":{"can_take_remote":true},"item_id":"\#(String(repeating: "07", count: 16))","status":"paused","position_seconds":42,"playback_rate":1.5,"stamped_at":1,"remote_member_pubkey":"\#(kid)","remote_device_pubkey":"\#(kid)","session_id":"\#(String(repeating: "22", count: 16))","updated_at":1}"#
         await model.loadTV()
         XCTAssertEqual(model.tvState?.may(.takeRemote), true)
         XCTAssertFalse(model.iHoldTVRemote)
