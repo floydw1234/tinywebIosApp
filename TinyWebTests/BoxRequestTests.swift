@@ -57,7 +57,7 @@ final class BoxRequestTests: XCTestCase {
     @MainActor
     func testSendingAMessageWithoutAConnectionSaysSo() async {
         let model = unconnectedModel()
-        await model.sendDirectMessage(to: String(repeating: "ab", count: 32), text: "hello")
+        await model.messages.sendDirectMessage(to: String(repeating: "ab", count: 32), text: "hello")
         XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
     }
 
@@ -66,13 +66,13 @@ final class BoxRequestTests: XCTestCase {
         let member = String(repeating: "ab", count: 32)
         let model = unconnectedModel()
 
-        await model.createGroup(name: "Cousins", memberPubkeys: [member])
+        await model.messages.createGroup(name: "Cousins", memberPubkeys: [member])
         XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
         model.errorMessage = nil
-        await model.addGroupMember(groupId: "g", memberPubkey: member)
+        await model.messages.addGroupMember(groupId: "g", memberPubkey: member)
         XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
         model.errorMessage = nil
-        await model.toggleReaction(targetId: "t", context: "c", emoji: "👍")
+        await model.messages.toggleReaction(targetId: "t", context: "c", emoji: "👍")
         XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
 
         await model.people.setFamilyRole(member: member, role: .user)

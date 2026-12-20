@@ -549,7 +549,7 @@ struct PeopleView: View {
                             personRow(user, showChevron: false)
                         } else {
                             Button {
-                                Task { await model.selectPerson(user) }
+                                Task { await model.messages.selectPerson(user) }
                             } label: {
                                 personRow(user, showChevron: true)
                             }

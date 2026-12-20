@@ -302,7 +302,7 @@ struct HouseRoomView: View {
         case .neighborhoodList:
             NeighborhoodListView(model: model)
         case .group(let groupId):
-            if let group = model.groups.first(where: { $0.group_id == groupId }) {
+            if let group = model.messages.groups.first(where: { $0.group_id == groupId }) {
                 GroupThreadView(model: model, group: group)
             } else {
                 ContentUnavailableView(

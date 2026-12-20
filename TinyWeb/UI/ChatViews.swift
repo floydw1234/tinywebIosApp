@@ -12,7 +12,7 @@ struct ChatView: View {
             AppBackground()
             VStack(spacing: 0) {
                 ErrorBanner(model: model).padding(.top, 8)
-                if model.conversations.isEmpty && model.groups.isEmpty {
+                if model.messages.conversations.isEmpty && model.messages.groups.isEmpty {
                     ContentUnavailableView(
                         "No Conversations", systemImage: "bubble.left.and.bubble.right.slash",
                         description: Text("Message someone from People, or create a group.")
@@ -20,7 +20,7 @@ struct ChatView: View {
                 } else {
                     List {
                         Section("Direct") {
-                            ForEach(model.conversations, id: \.partnerPubkeyHex) { summary in
+                            ForEach(model.messages.conversations, id: \.partnerPubkeyHex) { summary in
                                 NavigationLink(value: ChatDestination.direct(summary.partnerPubkeyHex)) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(model.userName(forPubkeyHex: summary.partnerPubkeyHex))
@@ -31,7 +31,7 @@ struct ChatView: View {
                             }
                         }
                         Section("Groups") {
-                            ForEach(model.groups, id: \.group_id) { group in
+                            ForEach(model.messages.groups, id: \.group_id) { group in
                                 NavigationLink(value: ChatDestination.group(group.group_id)) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(group.name)
@@ -55,17 +55,17 @@ struct ChatView: View {
             }
         }
         .sheet(isPresented: $showNewGroup) { NewGroupSheet(model: model) }
-        .refreshable { await model.loadConversations(); await model.loadGroups() }
+        .refreshable { await model.messages.loadConversations(); await model.messages.loadGroups() }
         .task {
-            if model.conversations.isEmpty { await model.loadConversations() }
-            if model.groups.isEmpty { await model.loadGroups() }
+            if model.messages.conversations.isEmpty { await model.messages.loadConversations() }
+            if model.messages.groups.isEmpty { await model.messages.loadGroups() }
         }
         .navigationDestination(for: ChatDestination.self) { destination in
             switch destination {
             case .direct(let partnerHex):
                 DirectThreadView(model: model, partnerHex: partnerHex)
             case .group(let groupId):
-                if let group = model.groups.first(where: { $0.group_id == groupId }) {
+                if let group = model.messages.groups.first(where: { $0.group_id == groupId }) {
                     GroupThreadView(model: model, group: group)
                 } else {
                     ContentUnavailableView(
@@ -90,13 +90,13 @@ struct DirectThreadView: View {
     @State private var bubbleFrames: [String: CGRect] = [:]
 
     private var textById: [String: String] {
-        Dictionary(model.directThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        Dictionary(model.messages.directThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ErrorBanner(model: model).padding(.top, 8)
-            if model.directThread.isEmpty {
+            if model.messages.directThread.isEmpty {
                 ContentUnavailableView(
                     "No Messages", systemImage: "bubble.left.slash",
                     description: Text("Send the first encrypted message.")
@@ -110,7 +110,7 @@ struct DirectThreadView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 VStack(spacing: 8) {
-                                    ForEach(model.directThread) { item in
+                                    ForEach(model.messages.directThread) { item in
                                         ThreadMessageRow(
                                             messageId: item.id,
                                             text: item.text,
@@ -118,7 +118,7 @@ struct DirectThreadView: View {
                                             isMine: item.isMine,
                                             timeLabel: AppModel.formatTime(item.message.header.timestamp),
                                             quotedText: item.replyTo.flatMap { textById[$0] },
-                                            badges: model.badges(for: item.id),
+                                            badges: model.messages.badges(for: item.id),
                                             revealTimestamp: revealTimestamps,
                                             isFocused: focusedMessageId == item.id,
                                             isDimmed: focusedMessageId != nil && focusedMessageId != item.id,
@@ -128,7 +128,7 @@ struct DirectThreadView: View {
                                                 }
                                             },
                                             onBadgeTap: { emoji in
-                                                Task { await model.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
+                                                Task { await model.messages.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
                                             },
                                             onReply: {
                                                 replyState.beginReply(to: item.id, preview: item.text)
@@ -158,28 +158,28 @@ struct DirectThreadView: View {
                             } action: { _, nowAtBottom in
                                 atBottom = nowAtBottom
                             }
-                            .onChange(of: model.directThread.count) { _, _ in
+                            .onChange(of: model.messages.directThread.count) { _, _ in
                                 // Follow the newest message
                                 // (William, Nov 20, 2026): pinned
                                 // to the bottom, new arrivals keep
                                 // you there; your own sends always
                                 // land in view.
-                                guard let last = model.directThread.last, atBottom || last.isMine else { return }
+                                guard let last = model.messages.directThread.last, atBottom || last.isMine else { return }
                                 withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                             }
                         }
                         if let focusedId = focusedMessageId,
-                           let item = model.directThread.first(where: { $0.id == focusedId }),
+                           let item = model.messages.directThread.first(where: { $0.id == focusedId }),
                            let frame = bubbleFrames[focusedId] {
                             ReactionPickerOverlay(
                                 bubbleFrame: frame,
                                 containerSize: container.size,
                                 isMine: item.isMine,
-                                myEmoji: model.myReactionEmoji(for: item.id),
+                                myEmoji: model.messages.myReactionEmoji(for: item.id),
                                 canCopy: item.text != nil,
                                 onPick: { emoji in
                                     focusedMessageId = nil
-                                    Task { await model.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
+                                    Task { await model.messages.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
                                 },
                                 onReply: {
                                     focusedMessageId = nil
@@ -227,22 +227,22 @@ struct DirectThreadView: View {
                 let text = draft
                 let replyTo = replyState.replyToId
                 Task {
-                    await model.sendDirectMessage(to: partnerHex, text: text, replyTo: replyTo)
+                    await model.messages.sendDirectMessage(to: partnerHex, text: text, replyTo: replyTo)
                     if model.errorMessage == nil { draft = ""; replyState.clearAfterSend() }
                 }
             }
         }
-        .refreshable { await model.loadDirectThread(partnerHex: partnerHex) }
+        .refreshable { await model.messages.loadDirectThread(partnerHex: partnerHex) }
         .task {
             // Chat auto-refresh (William, Nov 20, 2026):
             // while the thread is on screen, reload every
             // five seconds so new messages just appear -
             // no leaving and coming back.
-            await model.loadDirectThread(partnerHex: partnerHex)
+            await model.messages.loadDirectThread(partnerHex: partnerHex)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if Task.isCancelled { break }
-                await model.loadDirectThread(partnerHex: partnerHex)
+                await model.messages.loadDirectThread(partnerHex: partnerHex)
             }
         }
     }
@@ -451,11 +451,11 @@ struct GroupThreadView: View {
     /// here (member count, and the roster a send encrypts for)
     /// without leaving and reopening the thread.
     private var currentGroup: NodeGroup {
-        model.groups.first(where: { $0.group_id == group.group_id }) ?? group
+        model.messages.groups.first(where: { $0.group_id == group.group_id }) ?? group
     }
 
     private var textById: [String: String] {
-        Dictionary(model.groupThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        Dictionary(model.messages.groupThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Summary line for an ended call's note, from its folded
@@ -473,7 +473,7 @@ struct GroupThreadView: View {
             // No voice lobby in the living room (William,
             // Nov 20, 2026): the banner lives in the game
             // room and on the match screen only.
-            if model.groupThread.isEmpty {
+            if model.messages.groupThread.isEmpty {
                 ContentUnavailableView(
                     "No Group Messages", systemImage: "person.3.slash",
                     description: Text("Send the first group message.")
@@ -487,7 +487,7 @@ struct GroupThreadView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 VStack(spacing: 8) {
-                                    ForEach(model.groupThread) { item in
+                                    ForEach(model.messages.groupThread) { item in
                                         Group {
                                         if let note = GroupCallNote.parse(item.text) {
                                             GroupCallNoteRow(
@@ -507,7 +507,7 @@ struct GroupThreadView: View {
                                                 isMine: item.isMine,
                                                 timeLabel: AppModel.formatTime(item.timestamp),
                                                 quotedText: item.replyTo.flatMap { textById[$0] },
-                                                badges: model.badges(for: item.id),
+                                                badges: model.messages.badges(for: item.id),
                                                 revealTimestamp: revealTimestamps,
                                                 isFocused: focusedMessageId == item.id,
                                                 isDimmed: focusedMessageId != nil && focusedMessageId != item.id,
@@ -517,7 +517,7 @@ struct GroupThreadView: View {
                                                     }
                                                 },
                                                 onBadgeTap: { emoji in
-                                                    Task { await model.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
+                                                    Task { await model.messages.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
                                                 },
                                                 onReply: {
                                                     replyState.beginReply(to: item.id, preview: item.text)
@@ -550,28 +550,28 @@ struct GroupThreadView: View {
                             } action: { _, nowAtBottom in
                                 atBottom = nowAtBottom
                             }
-                            .onChange(of: model.groupThread.count) { _, _ in
+                            .onChange(of: model.messages.groupThread.count) { _, _ in
                                 // Follow the newest message
                                 // (William, Nov 20, 2026): pinned
                                 // to the bottom, new arrivals keep
                                 // you there; your own sends always
                                 // land in view.
-                                guard let last = model.groupThread.last, atBottom || last.isMine else { return }
+                                guard let last = model.messages.groupThread.last, atBottom || last.isMine else { return }
                                 withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                             }
                         }
                         if let focusedId = focusedMessageId,
-                           let item = model.groupThread.first(where: { $0.id == focusedId }),
+                           let item = model.messages.groupThread.first(where: { $0.id == focusedId }),
                            let frame = bubbleFrames[focusedId] {
                             ReactionPickerOverlay(
                                 bubbleFrame: frame,
                                 containerSize: container.size,
                                 isMine: item.isMine,
-                                myEmoji: model.myReactionEmoji(for: item.id),
+                                myEmoji: model.messages.myReactionEmoji(for: item.id),
                                 canCopy: item.text != nil,
                                 onPick: { emoji in
                                     focusedMessageId = nil
-                                    Task { await model.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
+                                    Task { await model.messages.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
                                 },
                                 onReply: {
                                     focusedMessageId = nil
@@ -615,19 +615,19 @@ struct GroupThreadView: View {
                 Task {
                     // On "group keys rotated" errorMessage is set and
                     // the draft is kept so the user presses Send again.
-                    await model.sendGroupMessage(group: currentGroup, text: text, replyTo: replyTo)
+                    await model.messages.sendGroupMessage(group: currentGroup, text: text, replyTo: replyTo)
                     if model.errorMessage == nil { draft = ""; replyState.clearAfterSend() }
                 }
             }
         }
-        .refreshable { await model.loadGroupThread(group: currentGroup) }
+        .refreshable { await model.messages.loadGroupThread(group: currentGroup) }
         .task {
             // Same auto-refresh as the direct thread.
-            await model.loadGroupThread(group: currentGroup)
+            await model.messages.loadGroupThread(group: currentGroup)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if Task.isCancelled { break }
-                await model.loadGroupThread(group: currentGroup)
+                await model.messages.loadGroupThread(group: currentGroup)
             }
         }
     }
@@ -642,7 +642,7 @@ struct GroupMembersView: View {
     @State private var showLeaveConfirmation = false
 
     private var currentGroup: NodeGroup {
-        model.groups.first(where: { $0.group_id == group.group_id }) ?? group
+        model.messages.groups.first(where: { $0.group_id == group.group_id }) ?? group
     }
 
     var body: some View {
@@ -718,7 +718,7 @@ struct GroupMembersView: View {
                 Button("Remove", role: .destructive) {
                     if let memberHex = memberToRemove {
                         Task {
-                            await model.removeGroupMember(
+                            await model.messages.removeGroupMember(
                                 groupId: currentGroup.group_id, memberPubkey: memberHex)
                         }
                     }
@@ -734,7 +734,7 @@ struct GroupMembersView: View {
                 Button("Leave group", role: .destructive) {
                     if let myPubkeyHex = model.myPubkeyHex {
                         Task {
-                            await model.removeGroupMember(
+                            await model.messages.removeGroupMember(
                                 groupId: currentGroup.group_id, memberPubkey: myPubkeyHex)
                             if model.errorMessage == nil { dismiss() }
                         }
@@ -752,7 +752,7 @@ struct AddGroupMembersView: View {
     @Environment(\.dismiss) private var dismiss
 
     private var currentGroup: NodeGroup {
-        model.groups.first(where: { $0.group_id == group.group_id }) ?? group
+        model.messages.groups.first(where: { $0.group_id == group.group_id }) ?? group
     }
     private var candidates: [NodeUser] {
         model.users.filter { !currentGroup.members.contains($0.pubkey) }
@@ -767,9 +767,9 @@ struct AddGroupMembersView: View {
                 ForEach(candidates, id: \.pubkey) { user in
                     Button {
                         Task {
-                            await model.addGroupMember(
+                            await model.messages.addGroupMember(
                                 groupId: currentGroup.group_id, memberPubkey: user.pubkey)
-                            if model.groups.first(where: { $0.group_id == currentGroup.group_id })?
+                            if model.messages.groups.first(where: { $0.group_id == currentGroup.group_id })?
                                 .members.contains(user.pubkey) == true {
                                 dismiss()
                             }
@@ -845,7 +845,7 @@ struct NewGroupSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
                         Task {
-                            await model.createGroup(name: name, memberPubkeys: Array(selected))
+                            await model.messages.createGroup(name: name, memberPubkeys: Array(selected))
                             if model.errorMessage == nil { dismiss() }
                         }
                     }

@@ -28,28 +28,28 @@ final class MessagesModelTests: XCTestCase {
     func testAMessageGoesOutAndTheThreadIsReadBack() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
-        await model.sendDirectMessage(to: friend, text: "   ")
+        await model.messages.sendDirectMessage(to: friend, text: "   ")
         XCTAssertTrue(box.sent.isEmpty)
 
-        await model.sendDirectMessage(to: friend, text: " hello ", replyTo: "earlier")
+        await model.messages.sendDirectMessage(to: friend, text: " hello ", replyTo: "earlier")
         let message = try XCTUnwrap(submitted(box).first)
         XCTAssertEqual(message.header.recipientsPubkey.map(\.twHex), [friend])
         box.answer("/messages/conversation", MessageList(messages: [message]).encoded())
         box.answer("/reactions", #"{"context":"c","reactions":[]}"#)
         model.errorMessage = nil
-        await model.loadDirectThread(partnerHex: friend)
+        await model.messages.loadDirectThread(partnerHex: friend)
         XCTAssertNil(model.errorMessage)
-        XCTAssertEqual(model.selectedPartnerHex, friend)
-        XCTAssertEqual(model.directThread.map(\.text), ["hello"])
-        XCTAssertEqual(model.directThread.first?.replyTo, "earlier")
-        XCTAssertEqual(model.directThread.first?.isMine, true)
+        XCTAssertEqual(model.messages.selectedPartnerHex, friend)
+        XCTAssertEqual(model.messages.directThread.map(\.text), ["hello"])
+        XCTAssertEqual(model.messages.directThread.first?.replyTo, "earlier")
+        XCTAssertEqual(model.messages.directThread.first?.isMine, true)
 
         // A thread that fails to load never shows under another name.
         box.broken = ["/messages/conversation"]
-        await model.loadDirectThread(partnerHex: String(repeating: "cc", count: 32))
+        await model.messages.loadDirectThread(partnerHex: String(repeating: "cc", count: 32))
         XCTAssertNotNil(model.errorMessage)
-        XCTAssertEqual(model.selectedPartnerHex, friend)
-        XCTAssertEqual(model.directThread.count, 1)
+        XCTAssertEqual(model.messages.selectedPartnerHex, friend)
+        XCTAssertEqual(model.messages.directThread.count, 1)
     }
 
     @MainActor
@@ -60,17 +60,17 @@ final class MessagesModelTests: XCTestCase {
             ConversationSummary(partnerPubkey: try TinyWebHex.decode(me), lastMessageTimestamp: 2),
             ConversationSummary(partnerPubkey: try TinyWebHex.decode(friend), lastMessageTimestamp: 1),
         ], totalCount: 2).encoded())
-        await model.loadConversations()
-        XCTAssertEqual(model.conversations.map(\.partnerPubkeyHex), [friend])
+        await model.messages.loadConversations()
+        XCTAssertEqual(model.messages.conversations.map(\.partnerPubkeyHex), [friend])
     }
 
     @MainActor
     func testOpeningAPersonGoesToTheirRoomButNeverYourOwn() async throws {
         let box = PretendBox()
         let (model, me) = try await box.phone()
-        await model.selectPerson(try user(me))
+        await model.messages.selectPerson(try user(me))
         XCTAssertTrue(model.housePath.isEmpty)
-        await model.selectPerson(try user(friend))
+        await model.messages.selectPerson(try user(friend))
         XCTAssertEqual(model.housePath, [.bedroom(friend)])
         XCTAssertEqual(model.chatPath, [.direct(friend)])
     }
@@ -96,23 +96,23 @@ final class MessagesModelTests: XCTestCase {
         box.answer("/groups/\(groupId)/share-recipients", #"""
         {"group_id":"\#(groupId)","devices":[],"metadata_parents":[],"full_parents":[]}
         """#)
-        await model.loadGroups()
+        await model.messages.loadGroups()
         model.errorMessage = nil
-        return (model, me, try XCTUnwrap(model.groups.first))
+        return (model, me, try XCTUnwrap(model.messages.groups.first))
     }
 
     @MainActor
     func testAGroupNeedsANameAndSomeoneInIt() async throws {
         let box = PretendBox()
         let (model, me, _) = try await inAGroup(box)
-        await model.createGroup(name: " ", memberPubkeys: [friend])
-        await model.createGroup(name: "Cousins", memberPubkeys: [])
+        await model.messages.createGroup(name: " ", memberPubkeys: [friend])
+        await model.messages.createGroup(name: "Cousins", memberPubkeys: [])
         XCTAssertTrue(box.sent.isEmpty)
         box.reply(to: "POST /groups", 200, #"""
         {"group_id":"\#(groupId)","name":"Cousins","creator":"\#(me)","created_at":1,"members":["\#(me)"]}
         """#)
         let before = box.asked.filter { $0 == "/groups" }.count
-        await model.createGroup(name: " Cousins ", memberPubkeys: [friend])
+        await model.messages.createGroup(name: " Cousins ", memberPubkeys: [friend])
         let body = try XCTUnwrap(
             JSONSerialization.jsonObject(with: XCTUnwrap(box.sent.first).body) as? [String: Any])
         XCTAssertEqual(body["name"] as? String, "Cousins")
@@ -125,18 +125,18 @@ final class MessagesModelTests: XCTestCase {
     func testAGroupMessageIsSealedSentAndReadBack() async throws {
         let box = PretendBox()
         let (model, me, group) = try await inAGroup(box)
-        await model.sendGroupMessage(group: group, text: " dinner? ")
+        await model.messages.sendGroupMessage(group: group, text: " dinner? ")
         XCTAssertNil(model.errorMessage)
         let message = try XCTUnwrap(submitted(box).first)
         XCTAssertEqual(message.header.groupId?.twHex, groupId)
         XCTAssertNil(message.encoded().range(of: Data("dinner?".utf8)), "the words go out sealed")
 
         box.answer("/messages/recent", MessageList(messages: [message]).encoded())
-        await model.loadGroupThread(group: group)
-        XCTAssertEqual(model.selectedGroupId, groupId)
-        XCTAssertEqual(model.groupThread.map(\.text), ["dinner?"])
-        XCTAssertEqual(model.groupThread.map(\.senderHex), [me])
-        XCTAssertEqual(model.groupThread.first?.isMine, true)
+        await model.messages.loadGroupThread(group: group)
+        XCTAssertEqual(model.messages.selectedGroupId, groupId)
+        XCTAssertEqual(model.messages.groupThread.map(\.text), ["dinner?"])
+        XCTAssertEqual(model.messages.groupThread.map(\.senderHex), [me])
+        XCTAssertEqual(model.messages.groupThread.first?.isMine, true)
     }
 
     @MainActor
@@ -146,7 +146,7 @@ final class MessagesModelTests: XCTestCase {
         box.reply(to: "POST /messages/submit", 403, #"""
         {"error":"Session retired by a membership change; rotate the session"}
         """#)
-        await model.sendGroupMessage(group: group, text: "hi")
+        await model.messages.sendGroupMessage(group: group, text: "hi")
         XCTAssertEqual(model.errorMessage, "group keys rotated — press Send again")
         XCTAssertEqual(try submitted(box).count, 1, "never sent again by itself")
     }
@@ -155,8 +155,8 @@ final class MessagesModelTests: XCTestCase {
     func testLeavingAGroupClosesItsRoom() async throws {
         let box = PretendBox()
         let (model, me, group) = try await inAGroup(box)
-        await model.selectGroup(group)
-        XCTAssertEqual(model.selectedGroupId, groupId)
+        await model.messages.selectGroup(group)
+        XCTAssertEqual(model.messages.selectedGroupId, groupId)
         model.housePath = [.livingRoom, .group(groupId)]
         model.chatPath = [.group(groupId)]
         for member in [friend, me] {
@@ -164,12 +164,12 @@ final class MessagesModelTests: XCTestCase {
             {"group_id":"\#(groupId)","name":"Cousins","creator":"\#(me)","created_at":1,"members":[]}
             """#)
         }
-        await model.removeGroupMember(groupId: groupId, memberPubkey: friend)
+        await model.messages.removeGroupMember(groupId: groupId, memberPubkey: friend)
         XCTAssertEqual(model.housePath.count, 2, "someone else leaving keeps it open")
-        XCTAssertEqual(model.selectedGroupId, groupId)
-        await model.removeGroupMember(groupId: groupId, memberPubkey: me)
-        XCTAssertNil(model.selectedGroupId)
-        XCTAssertTrue(model.groupThread.isEmpty)
+        XCTAssertEqual(model.messages.selectedGroupId, groupId)
+        await model.messages.removeGroupMember(groupId: groupId, memberPubkey: me)
+        XCTAssertNil(model.messages.selectedGroupId)
+        XCTAssertTrue(model.messages.groupThread.isEmpty)
         XCTAssertEqual(model.housePath, [.livingRoom])
         XCTAssertTrue(model.chatPath.isEmpty)
     }
@@ -181,7 +181,7 @@ final class MessagesModelTests: XCTestCase {
         let box = PretendBox()
         let (model, me) = try await box.phone()
         box.answer("/reactions", #"{"context":"c","reactions":[]}"#)
-        await model.toggleReaction(targetId: "t1", context: friend, emoji: "👍")
+        await model.messages.toggleReaction(targetId: "t1", context: friend, emoji: "👍")
         let first = try XCTUnwrap(reactions(box).first)
         XCTAssertEqual(first.emoji, "👍")
         XCTAssertFalse(first.removed)
@@ -191,11 +191,11 @@ final class MessagesModelTests: XCTestCase {
         {"context":"c","reactions":[{"target_id":"t1","context":"c","emoji":"👍","removed":false,
         "actor_member_pubkey":"\#(me)","updated_at":\#(first.updatedAt)}]}
         """#)
-        await model.loadReactions(context: friend)
-        XCTAssertEqual(model.myReactionEmoji(for: "t1"), "👍")
-        XCTAssertEqual(model.badges(for: "t1").map(\.count), [1])
-        XCTAssertTrue(model.badges(for: "t2").isEmpty)
-        await model.toggleReaction(targetId: "t1", context: friend, emoji: "👍")
+        await model.messages.loadReactions(context: friend)
+        XCTAssertEqual(model.messages.myReactionEmoji(for: "t1"), "👍")
+        XCTAssertEqual(model.messages.badges(for: "t1").map(\.count), [1])
+        XCTAssertTrue(model.messages.badges(for: "t2").isEmpty)
+        await model.messages.toggleReaction(targetId: "t1", context: friend, emoji: "👍")
         let second = try XCTUnwrap(reactions(box).last)
         XCTAssertTrue(second.removed)
         XCTAssertGreaterThan(second.updatedAt, first.updatedAt)
