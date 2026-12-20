@@ -147,6 +147,17 @@ public enum Locations {
         )
     }
 
+    /// Accuracy to submit for one fix. A snapped approximate fix
+    /// never claims tighter than the grid it was snapped to:
+    /// `max(reported, approximateGridMeters)`. Precise fixes and
+    /// sharing-off tombstones pass accuracy through unchanged.
+    public static func submittedAccuracy(
+        _ accuracy: Double, precise: Bool, sharingOff: Bool = false
+    ) -> Double {
+        guard !sharingOff, !precise else { return accuracy }
+        return max(accuracy, approximateGridMeters)
+    }
+
     // MARK: Freshness
 
     /// "just now", "5 min ago", "2 h ago" (then days). A fix
@@ -224,7 +235,8 @@ public enum Locations {
     /// /content/submit, exactly like the reaction envelope: the
     /// MemberLocation record is signed by the DEVICE key over
     /// TWLOC and carried in the clear (content type 164).
-    /// Approximate coordinates are rounded here, before signing.
+    /// Approximate coordinates are rounded here, before signing,
+    /// and their accuracy widened to at least the grid.
     public static func buildLocationEnvelope(
         latitude: Double,
         longitude: Double,
@@ -240,7 +252,7 @@ public enum Locations {
         var record = MemberLocation(
             latitude: fix.latitude,
             longitude: fix.longitude,
-            accuracy: accuracy,
+            accuracy: submittedAccuracy(accuracy, precise: precise, sharingOff: sharingOff),
             updatedAt: now,
             actorMemberPubkey: identity.member.publicKey,
             actorDevicePubkey: identity.device.publicKey,
