@@ -160,11 +160,11 @@ final class TVTests: XCTestCase {
         let chat = try TV.chat(inEnvelopeBytes: chatBytes)
         XCTAssertEqual(chat.text, "hi")
         XCTAssertTrue(SodiumKit.verifyDetached(signature: chat.signature, message: try Digests.couchChatDigest(chat: chat), publicKey: device.publicKey))
-        // 500-char cap
+        // Sent whole: the box says what is too long.
         let long = try TV.chat(inEnvelopeBytes: TV.buildChatEnvelope(
             sessionId: twFill(0x22, 16), messageId: twFill(0x33, 16), kind: "text",
             text: String(repeating: "a", count: 600), identity: identity, createdAt: 1004))
-        XCTAssertEqual(long.text.count, 500)
+        XCTAssertEqual(long.text.count, 600)
     }
 
     // MARK: Live position

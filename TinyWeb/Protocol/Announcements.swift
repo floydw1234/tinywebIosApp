@@ -70,9 +70,6 @@ public struct AnnouncementPayload: Codable, Equatable {
 /// key; there is no record-internal signature. The box says who
 /// may publish: `can_post` in the `GET /announcements` reply.
 public enum Announcements {
-    /// Matches couch-chat limits.
-    public static let maxTextLength = TV.maxChatTextLength
-
     /// Canonical JSON bytes for an announcement payload: exactly
     /// `{"text":"<text>"}` (sorted keys, no slash escaping), the
     /// box's `house_announcement_payload_json` contract.
@@ -82,16 +79,15 @@ public enum Announcements {
         return try encoder.encode(AnnouncementPayload(text: text))
     }
 
-    /// Parses payload bytes with the box's strictness: one JSON
-    /// object with only the `text` field, non-empty, at most 4096
-    /// UTF-8 bytes. Throws on anything else.
+    /// Parses payload bytes: one JSON object with only the `text`
+    /// field, non-empty. Throws on anything else.
     public static func decodePayload(_ data: Data) throws -> AnnouncementPayload {
         let payload = try JSONDecoder().decode(AnnouncementPayload.self, from: data)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               object.count == 1, object["text"] != nil else {
             throw AnnouncementPayloadError.malformedPayload
         }
-        guard !payload.text.isEmpty, payload.text.utf8.count <= 4096 else {
+        guard !payload.text.isEmpty else {
             throw AnnouncementPayloadError.malformedPayload
         }
         return payload

@@ -74,10 +74,6 @@ public final class IntercomModel: ObservableObject, FeatureModel {
             intercomNotice = "Write something to announce."
             return
         }
-        guard trimmed.count <= Announcements.maxTextLength else {
-            intercomNotice = "That announcement is too long."
-            return
-        }
         intercomNotice = nil
         await request(failing: { intercomNotice = FriendlyError.message(for: $0) }) { client in
             let identity = try activeIdentity()

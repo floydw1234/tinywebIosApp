@@ -12,8 +12,6 @@ public enum TV {
     public static let driftToleranceSeconds: Double = 2
     /// Seats fresher than this are "on the couch" on the node.
     public static let seatFreshnessSeconds: UInt64 = 120
-    /// Max couch-chat text length (server contract).
-    public static let maxChatTextLength = 500
     /// Seconds after the end of an item before standby turns the TV off.
     public static let standbyAutoOffDelaySeconds: UInt64 = 60
     /// Inclusive playback-rate bounds for TvState field 12.
@@ -244,14 +242,13 @@ public enum TV {
     }
 
     /// Signed CouchChat envelope; header timestamp = created_at.
-    /// Text is truncated to the server's 500-character cap.
     public static func buildChatEnvelope(
         sessionId: Data, messageId: Data, kind: String, text: String,
         identity: TinyWebIdentity, createdAt: UInt64
     ) throws -> Data {
         var record = CouchChat(
             sessionId: sessionId, messageId: messageId, kind: kind,
-            text: String(text.prefix(maxChatTextLength)), createdAt: createdAt,
+            text: text, createdAt: createdAt,
             actorMemberPubkey: identity.member.publicKey,
             actorDevicePubkey: identity.device.publicKey
         )
