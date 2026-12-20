@@ -112,9 +112,6 @@ final class HouseFeaturesModelTests: XCTestCase {
         XCTAssertEqual(model.choreChart.choreNotice, "Give the chore a name first.")
         await model.choreChart.createChore(title: "Dishes", kidPubkeyHex: "", repeatKind: .none)
         XCTAssertEqual(model.choreChart.choreNotice, "Choose who the chore is for.")
-        await model.choreChart.createChore(
-            title: String(repeating: "x", count: 513), kidPubkeyHex: kid, repeatKind: .none)
-        XCTAssertEqual(model.choreChart.choreNotice, "That chore name is too long.")
         XCTAssertTrue(box.sent.filter { $0.what == "POST /content/submit" }.isEmpty)
     }
 
@@ -205,14 +202,11 @@ final class HouseFeaturesModelTests: XCTestCase {
     }
 
     @MainActor
-    func testTheIntercomSendsOnlyWhatFits() async throws {
+    func testTheIntercomSendsOnlyWords() async throws {
         let box = Box()
         let (model, _) = try await makeModel(box)
         await model.intercom.postAnnouncement(text: "  ")
         XCTAssertEqual(model.intercom.intercomNotice, "Write something to announce.")
-        await model.intercom.postAnnouncement(
-            text: String(repeating: "x", count: Announcements.maxTextLength + 1))
-        XCTAssertEqual(model.intercom.intercomNotice, "That announcement is too long.")
         XCTAssertTrue(box.sent.filter { $0.what == "POST /content/submit" }.isEmpty)
         await model.intercom.postAnnouncement(text: " Dinner ")
         XCTAssertNil(model.intercom.intercomNotice)

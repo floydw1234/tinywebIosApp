@@ -177,9 +177,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         case .refuseEmptyFamilyName:
             foundingError = "Give your family a name below, then found the neighborhood."
             return
-        case .refuseFamilyNameTooLong:
-            foundingError = "That family name is too long. Keep it to \(HouseholdNameRules.maxLength) characters or fewer."
-            return
         }
         isFoundingBusy = true
         defer { isFoundingBusy = false }

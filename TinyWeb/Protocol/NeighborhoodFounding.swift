@@ -747,23 +747,12 @@ public enum NeighborhoodInviteBuilder {
 
 // MARK: - Founding next build: inline family naming
 
-/// The box's household-name rules, mirrored from the server parser
-/// (`POST /household/config`): trimmed, non-empty, at most 80
-/// characters.
+/// Whether a family has a name. How long one may be is the box's to say.
 public enum HouseholdNameRules {
-    public static let maxLength = 80
-
-    public enum Problem: Error, Equatable {
-        case empty
-        case tooLong
-    }
-
-    /// The trimmed name, or the reason it cannot be used.
-    public static func validated(_ raw: String) -> Result<String, Problem> {
+    /// The name without the spaces around it, or nil with nothing typed.
+    public static func typed(_ raw: String) -> String? {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty { return .failure(.empty) }
-        if name.count > maxLength { return .failure(.tooLong) }
-        return .success(name)
+        return name.isEmpty ? nil : name
     }
 
     /// True when the family still needs a name before founding.
@@ -781,7 +770,6 @@ public enum FoundingNamePlan: Equatable {
     case foundWithSavedName(String)
     case saveThenFound(String)
     case refuseEmptyFamilyName
-    case refuseFamilyNameTooLong
 
     public static func plan(
         currentHouseholdName: String?, inlineFamilyName: String?
@@ -791,10 +779,9 @@ public enum FoundingNamePlan: Equatable {
                 currentHouseholdName!
                     .trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        switch HouseholdNameRules.validated(inlineFamilyName ?? "") {
-        case .success(let name): return .saveThenFound(name)
-        case .failure(.empty): return .refuseEmptyFamilyName
-        case .failure(.tooLong): return .refuseFamilyNameTooLong
+        guard let name = HouseholdNameRules.typed(inlineFamilyName ?? "") else {
+            return .refuseEmptyFamilyName
         }
+        return .saveThenFound(name)
     }
 }

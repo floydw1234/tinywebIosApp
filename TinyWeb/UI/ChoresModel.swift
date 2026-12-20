@@ -51,10 +51,6 @@ public final class ChoresModel: ObservableObject, FeatureModel {
             choreNotice = "Give the chore a name first."
             return
         }
-        guard trimmed.utf8.count <= 512 else {
-            choreNotice = "That chore name is too long."
-            return
-        }
         guard !kidPubkeyHex.isEmpty else {
             choreNotice = "Choose who the chore is for."
             return

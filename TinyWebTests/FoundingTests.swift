@@ -869,17 +869,10 @@ final class RosterPushTriggerTests: XCTestCase {
 final class HouseholdNameRulesTests: XCTestCase {
     override func setUp() { super.setUp(); SodiumKit.initialize() }
 
-    func testNameValidationMatchesBoxRules() {
-        XCTAssertEqual(HouseholdNameRules.validated("  The Smiths  "),
-                       .success("The Smiths"))
-        XCTAssertEqual(HouseholdNameRules.validated(""), .failure(.empty))
-        XCTAssertEqual(HouseholdNameRules.validated("   "), .failure(.empty))
-        XCTAssertEqual(
-            HouseholdNameRules.validated(String(repeating: "a", count: 80)),
-            .success(String(repeating: "a", count: 80)))
-        XCTAssertEqual(
-            HouseholdNameRules.validated(String(repeating: "a", count: 81)),
-            .failure(.tooLong))
+    func testWhetherAFamilyHasAName() {
+        XCTAssertEqual(HouseholdNameRules.typed("  The Smiths  "), "The Smiths")
+        XCTAssertNil(HouseholdNameRules.typed(""))
+        XCTAssertNil(HouseholdNameRules.typed("   "))
         XCTAssertTrue(HouseholdNameRules.needsName(currentName: nil))
         XCTAssertTrue(HouseholdNameRules.needsName(currentName: "  "))
         XCTAssertFalse(HouseholdNameRules.needsName(currentName: "The Smiths"))
@@ -898,11 +891,6 @@ final class HouseholdNameRulesTests: XCTestCase {
             FoundingNamePlan.plan(currentHouseholdName: "",
                                   inlineFamilyName: "  "),
             .refuseEmptyFamilyName)
-        XCTAssertEqual(
-            FoundingNamePlan.plan(
-                currentHouseholdName: nil,
-                inlineFamilyName: String(repeating: "a", count: 81)),
-            .refuseFamilyNameTooLong)
     }
 
     func testSetHouseholdNameRequestShape() async throws {
