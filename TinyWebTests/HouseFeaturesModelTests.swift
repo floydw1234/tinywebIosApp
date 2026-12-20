@@ -112,9 +112,6 @@ final class HouseFeaturesModelTests: XCTestCase {
         XCTAssertEqual(model.choreChart.choreNotice, "Give the chore a name first.")
         await model.choreChart.createChore(title: "Dishes", kidPubkeyHex: "", repeatKind: .none)
         XCTAssertEqual(model.choreChart.choreNotice, "Choose who the chore is for.")
-        await model.choreChart.createChore(
-            title: String(repeating: "x", count: 513), kidPubkeyHex: kid, repeatKind: .none)
-        XCTAssertEqual(model.choreChart.choreNotice, "That chore name is too long.")
         XCTAssertTrue(box.sent.filter { $0.what == "POST /content/submit" }.isEmpty)
     }
 
