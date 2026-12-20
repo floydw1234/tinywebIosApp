@@ -90,7 +90,7 @@ struct TelephoneBoardView: View {
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2)
             HStack {
-                Text("\(phrase.count)/\(Telephone.maxPhraseLength)")
+                Text("\(Telephone.phraseLength(phrase))/\(Telephone.maxPhraseLength)")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button {
@@ -107,7 +107,7 @@ struct TelephoneBoardView: View {
                 .disabled(
                     sending
                         || phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || phrase.count > Telephone.maxPhraseLength
+                        || Telephone.phraseLength(phrase) > Telephone.maxPhraseLength
                 )
             }
         }

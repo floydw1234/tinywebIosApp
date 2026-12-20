@@ -11,6 +11,10 @@ public enum Telephone {
     public static let maxPlayers = 6
     public static let maxPhraseLength = 140
 
+    /// A phrase's length as every phone counts it: an emoji
+    /// joined from several characters counts as all of them.
+    public static func phraseLength(_ text: String) -> Int { text.unicodeScalars.count }
+
     // Payloads (every entry is a "move" record):
     //   [1] + UTF-8 phrase        a phrase entry
     //   [2] + 32-byte blob id     a drawing (PNG in the blob store)
@@ -97,7 +101,7 @@ public struct TelephoneState: Equatable {
             let textData = payload.subdata(in: 1..<payload.count)
             guard let text = String(data: textData, encoding: .utf8),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  text.count <= Telephone.maxPhraseLength else { return false }
+                  Telephone.phraseLength(text) <= Telephone.maxPhraseLength else { return false }
             books[book].append(TelephoneEntry(
                 seat: seat, isDrawing: false, text: text, blobIdHex: nil))
             return true

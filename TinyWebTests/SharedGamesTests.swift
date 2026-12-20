@@ -6,7 +6,7 @@ import XCTest
 /// byte: both phones must replay each one to the same state. The file's
 /// own heading says how to read it and how to add a game.
 final class SharedGamesTests: XCTestCase {
-    private static let sharedGamesSHA256 = "8bd44c40c0c3e57ed534f30209e183ac12609e3972b519ab3806ae610f3244dd"
+    private static let sharedGamesSHA256 = "c33ab90d9dcd04f93ad757ac6d252044211e6990e1b9ae706c93765c33fd7f55"
 
     /// One "=" line: the state after every record above it in its game.
     private struct Expected {
