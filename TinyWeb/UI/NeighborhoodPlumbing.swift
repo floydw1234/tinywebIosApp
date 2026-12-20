@@ -58,6 +58,7 @@ extension AppModel {
 }
 
 extension FriendlyError {
+    @MainActor
     static func foundingBoxMessage(for error: Error) -> String {
         if let clientError = error as? TinyWebClientError {
             return RemoteInvitesModel.remoteBoxMessage(for: clientError)
