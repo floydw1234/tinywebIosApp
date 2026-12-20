@@ -25,7 +25,7 @@ struct TVLibraryPicker: View {
 
     var body: some View {
         NavigationStack {
-            List(model.watchItems) { item in
+            List(model.tv.watchItems) { item in
                 Button {
                     onPick(item)
                     dismiss()
@@ -36,7 +36,7 @@ struct TVLibraryPicker: View {
             }
             .navigationTitle(title)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .task { if model.watchItems.isEmpty { await model.loadWatch() } }
+            .task { if model.tv.watchItems.isEmpty { await model.tv.loadWatch() } }
         }
     }
 }
@@ -50,7 +50,7 @@ private struct TVLibraryRow: View {
     @State private var posterData: Data?
 
     var body: some View {
-        let progress = model.watchProgress(for: item)
+        let progress = model.tv.watchProgress(for: item)
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 6)
                 .fill(Color.secondary.opacity(0.15))
@@ -80,7 +80,7 @@ private struct TVLibraryRow: View {
             Spacer()
             Image(systemName: "play.circle")
         }
-        .task(id: item.poster_blob_id) { posterData = await model.posterData(for: item) }
+        .task(id: item.poster_blob_id) { posterData = await model.tv.posterData(for: item) }
     }
 }
 
@@ -98,14 +98,14 @@ struct TVCardView: View {
                 Image(systemName: "tv").font(.title3)
                 Text("Living Room TV").font(.headline)
                 Spacer()
-                if model.tvIsOn {
+                if model.tv.tvIsOn {
                     TimelineView(.periodic(from: Date(), by: 1)) { context in
-                        Text(model.tvIsStandingBy(now: context.date) ? "Standing by" : (model.tvState?.status == "playing" ? "Playing" : "Paused"))
+                        Text(model.tv.tvIsStandingBy(now: context.date) ? "Standing by" : (model.tv.tvState?.status == "playing" ? "Playing" : "Paused"))
                             .font(.caption).bold().foregroundStyle(.secondary)
                     }
                 }
             }
-            if model.tvIsOn, let state = model.tvState {
+            if model.tv.tvIsOn, let state = model.tv.tvState {
                 Button { showPlayer = true } label: {
                     HStack(spacing: 12) {
                         RoundedRectangle(cornerRadius: 10)
@@ -120,20 +120,20 @@ struct TVCardView: View {
                             }
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(model.tvItem?.title ?? "On TV").font(.subheadline).bold().lineLimit(2)
+                            Text(model.tv.tvItem?.title ?? "On TV").font(.subheadline).bold().lineLimit(2)
                             TimelineView(.periodic(from: Date(), by: 1)) { context in
                                 VStack(alignment: .leading, spacing: 3) {
-                                    if let standby = model.tvStandingByText(now: context.date) {
+                                    if let standby = model.tv.tvStandingByText(now: context.date) {
                                         Text(standby).font(.caption).bold().foregroundStyle(.secondary)
                                     }
-                                    Text(formatTVPosition(model.tvDisplayPosition(now: context.date)))
+                                    Text(formatTVPosition(model.tv.tvDisplayPosition(now: context.date)))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
                                 .font(.caption).foregroundStyle(.secondary)
-                            if !model.couchSeats.isEmpty {
-                                Text("On the couch: \(model.couchMemberNames().joined(separator: ", "))")
+                            if !model.tv.couchSeats.isEmpty {
+                                Text("On the couch: \(model.tv.couchMemberNames().joined(separator: ", "))")
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }
@@ -151,22 +151,22 @@ struct TVCardView: View {
                 }
                 .buttonStyle(.glassProminent)
             }
-            if let notice = model.tvNotice {
+            if let notice = model.tv.tvNotice {
                 Text(notice).font(.caption).foregroundStyle(.orange)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-        .task { await model.loadTV() }
-        .task(id: model.tvItem?.poster_blob_id) {
-            if let item = model.tvItem { posterData = await model.posterData(for: item) }
+        .task { await model.tv.loadTV() }
+        .task(id: model.tv.tvItem?.poster_blob_id) {
+            if let item = model.tv.tvItem { posterData = await model.tv.posterData(for: item) }
         }
         .sheet(isPresented: $showPicker) {
             TVLibraryPicker(model: model, title: "Put on the TV") { item in
                 Task {
-                    await model.turnOnTV(item: item)
-                    if model.tvIsOn { showPlayer = true }
+                    await model.tv.turnOnTV(item: item)
+                    if model.tv.tvIsOn { showPlayer = true }
                 }
             }
         }
@@ -195,12 +195,12 @@ struct CouchChatStrip: View {
             }
             .buttonStyle(.plain)
             if expanded {
-                if model.couchChatLines.isEmpty {
+                if model.tv.couchChatLines.isEmpty {
                     Text("Nothing said yet.").font(.caption).foregroundStyle(.white.opacity(0.6))
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
-                            ForEach(model.couchChatLines) { line in
+                            ForEach(model.tv.couchChatLines) { line in
                                 HStack(alignment: .top, spacing: 6) {
                                     Text(model.userName(forPubkeyHex: line.member_pubkey)).font(.caption).bold().foregroundStyle(.white)
                                     Text(TV.chatDisplayText(kind: line.kind, text: line.text,
@@ -231,7 +231,7 @@ struct CouchChatStrip: View {
         let sent = draft
         sending = true
         Task {
-            if await model.sendCouchChat(text: sent), draft == sent { draft = "" }
+            if await model.tv.sendCouchChat(text: sent), draft == sent { draft = "" }
             sending = false
         }
     }
@@ -421,9 +421,9 @@ struct TVPlayerView: View {
     private struct SkipFlash: Equatable { var forward: Bool; var text: String }
     private struct LevelIndicator: Equatable { var label: String; var value: Double }
 
-    private var item: NodeWatchItem? { model.tvItem }
+    private var item: NodeWatchItem? { model.tv.tvItem }
     private var runtimeSeconds: Double { Double(max(item?.runtime_seconds ?? 3600, 1)) }
-    private var isStandingBy: Bool { model.tvIsStandingBy() }
+    private var isStandingBy: Bool { model.tv.tvIsStandingBy() }
 
     var body: some View {
         ZStack {
@@ -446,17 +446,17 @@ struct TVPlayerView: View {
         .task { await pollLoop() }
         .task { await seatHeartbeatLoop() }
         .task(id: autoHideKey) { await autoHideLoop() }
-        .onChange(of: model.tvState?.updated_at) { _, _ in resync() }
-        .onChange(of: model.tvState?.session_id) { _, _ in Task { await reloadIfItemChanged() } }
-        .onChange(of: model.tvState?.item_id) { _, _ in Task { await reloadIfItemChanged() } }
+        .onChange(of: model.tv.tvState?.updated_at) { _, _ in resync() }
+        .onChange(of: model.tv.tvState?.session_id) { _, _ in Task { await reloadIfItemChanged() } }
+        .onChange(of: model.tv.tvState?.item_id) { _, _ in Task { await reloadIfItemChanged() } }
         .onDisappear {
             saveNow()
             tearDown()
-            Task { await model.setCouchSeat(seated: false) }
+            Task { await model.tv.setCouchSeat(seated: false) }
         }
         .sheet(isPresented: $showPicker) {
             TVLibraryPicker(model: model, title: "Change what's on") { picked in
-                Task { await model.changeTVItem(item: picked) }
+                Task { await model.tv.changeTVItem(item: picked) }
             }
         }
     }
@@ -464,12 +464,12 @@ struct TVPlayerView: View {
     /// Restarts whenever an interaction or state change must
     /// restart the 4s auto-hide clock.
     private var autoHideKey: String {
-        "\(chrome.isChromeVisible)|\(chrome.isLocked)|\(chrome.isChatOpen)|\(isSeeking)|\(isScrubbing)|\(model.tvState?.status ?? "")|\(isStandingBy)|\(chrome.lastInteraction.timeIntervalSince1970)"
+        "\(chrome.isChromeVisible)|\(chrome.isLocked)|\(chrome.isChatOpen)|\(isSeeking)|\(isScrubbing)|\(model.tv.tvState?.status ?? "")|\(isStandingBy)|\(chrome.lastInteraction.timeIntervalSince1970)"
     }
 
     private func autoHideLoop() async {
         while !Task.isCancelled {
-            let playing = model.tvState?.status == "playing" && !isStandingBy
+            let playing = model.tv.tvState?.status == "playing" && !isStandingBy
             if chrome.shouldAutoHide(isPlaying: playing, isSeeking: isSeeking || isScrubbing, now: Date()) {
                 withAnimation(.easeOut(duration: 0.3)) { chrome.isChromeVisible = false }
                 return
@@ -527,9 +527,9 @@ struct TVPlayerView: View {
             onTwoFingerTap: {
                 guard !chrome.isLocked else { return }
                 noteInteraction()
-                guard model.iHoldTVRemote, let state = model.tvState else { return }
+                guard model.tv.iHoldTVRemote, let state = model.tv.tvState else { return }
                 let playing = state.status != "playing"
-                Task { await model.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tvLivePosition()), 0))) }
+                Task { await model.tv.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tv.tvLivePosition()), 0))) }
             },
             onLongPress: {
                 guard chrome.isLocked else { return }
@@ -548,7 +548,7 @@ struct TVPlayerView: View {
 
     private func handleScrub(phase: TVGesturePhase, target: Double) {
         noteInteraction()
-        guard model.iHoldTVRemote else { return }
+        guard model.tv.iHoldTVRemote else { return }
         switch phase {
         case .began:
             isScrubbing = true
@@ -559,7 +559,7 @@ struct TVPlayerView: View {
             isScrubbing = false
             seekValue = target
             player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
-            Task { await model.seekTV(to: UInt64(target)) }
+            Task { await model.tv.seekTV(to: UInt64(target)) }
         case .cancelled:
             isScrubbing = false
         }
@@ -588,9 +588,9 @@ struct TVPlayerView: View {
     }
 
     private func skipBy(delta: Double, flashForward: Bool) {
-        guard model.iHoldTVRemote else {
+        guard model.tv.iHoldTVRemote else {
             // One-shot toast via the existing notice channel.
-            model.tvNotice = "Ask for the remote to control playback."
+            model.tv.tvNotice = "Ask for the remote to control playback."
             return
         }
         let current = player?.currentTime().seconds ?? seekValue
@@ -598,7 +598,7 @@ struct TVPlayerView: View {
         player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
         seekValue = target
         skipFlash = SkipFlash(forward: flashForward, text: flashForward ? "+30s" : "−10s")
-        Task { await model.seekTV(to: UInt64(target)) }
+        Task { await model.tv.seekTV(to: UInt64(target)) }
         Task {
             try? await Task.sleep(nanoseconds: 700_000_000)
             skipFlash = nil
@@ -612,7 +612,7 @@ struct TVPlayerView: View {
         if chrome.isChromeVisible, !chrome.isLocked {
             VStack(spacing: 0) {
                 topBar
-                if let request = model.pendingRemoteRequest {
+                if let request = model.tv.pendingRemoteRequest {
                     pendingBanner(request)
                         .padding(.horizontal, 14).padding(.top, 8)
                 }
@@ -642,10 +642,10 @@ struct TVPlayerView: View {
                         .font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
                 }
                 TimelineView(.periodic(from: Date(), by: 1)) { context in
-                    if let standby = model.tvStandingByText(now: context.date) {
+                    if let standby = model.tv.tvStandingByText(now: context.date) {
                         Text(standby).font(.caption).bold().foregroundStyle(.white.opacity(0.7)).lineLimit(1)
                     } else {
-                        Text(model.tvState?.status == "playing" ? "Playing" : "Paused")
+                        Text(model.tv.tvState?.status == "playing" ? "Playing" : "Paused")
                             .font(.caption).foregroundStyle(.white.opacity(0.7))
                     }
                 }
@@ -684,7 +684,7 @@ struct TVPlayerView: View {
             Spacer()
             Button("Pass") {
                 noteInteraction()
-                Task { await model.passTVRemote(toMemberHex: request.member_pubkey) }
+                Task { await model.tv.passTVRemote(toMemberHex: request.member_pubkey) }
             }
             .buttonStyle(.glassProminent)
             .font(.caption)
@@ -696,14 +696,14 @@ struct TVPlayerView: View {
     @ViewBuilder
     private var bottomChrome: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let notice = model.tvNotice {
+            if let notice = model.tv.tvNotice {
                 Text(notice).font(.caption).foregroundStyle(.orange)
                     .task(id: notice) {
                         try? await Task.sleep(nanoseconds: 4_000_000_000)
-                        if model.tvNotice == notice { model.tvNotice = nil }
+                        if model.tv.tvNotice == notice { model.tv.tvNotice = nil }
                     }
             }
-            if let state = model.tvState, model.tvIsOn {
+            if let state = model.tv.tvState, model.tv.tvIsOn {
                 if isStandingBy {
                     standbyRow
                 }
@@ -718,10 +718,10 @@ struct TVPlayerView: View {
 
     private var standbyRow: some View {
         HStack(spacing: 10) {
-            Text(model.tvStandingByText() ?? "Standing by")
+            Text(model.tv.tvStandingByText() ?? "Standing by")
                 .font(.subheadline).bold().foregroundStyle(.white).lineLimit(2)
             Spacer()
-            if model.iHoldTVRemote {
+            if model.tv.iHoldTVRemote {
                 Button {
                     noteInteraction()
                     // Replay: local seek to 0 and publish playing at 0.
@@ -729,7 +729,7 @@ struct TVPlayerView: View {
                     // runtime, so standby (and its auto-off) clears.
                     player?.seek(to: CMTime(seconds: 0, preferredTimescale: 600))
                     seekValue = 0
-                    Task { await model.setTVPlaying(true, positionSeconds: 0) }
+                    Task { await model.tv.setTVPlaying(true, positionSeconds: 0) }
                 } label: {
                     Label("Replay", systemImage: "arrow.counterclockwise")
                 }
@@ -773,11 +773,11 @@ struct TVPlayerView: View {
                         isSeeking = editing
                         if !editing {
                             player?.seek(to: CMTime(seconds: seekValue, preferredTimescale: 600))
-                            Task { await model.seekTV(to: UInt64(seekValue)) }
+                            Task { await model.tv.seekTV(to: UInt64(seekValue)) }
                         }
                     })
                     .tint(.white)
-                    .disabled(!model.iHoldTVRemote)
+                    .disabled(!model.tv.iHoldTVRemote)
                 }
                 Text("-\(formatTVPosition(UInt64(max(runtimeSeconds - seekValue, 0))))")
                     .font(.caption).foregroundStyle(.white).monospacedDigit()
@@ -788,7 +788,7 @@ struct TVPlayerView: View {
 
     @ViewBuilder
     private func transportRow(state: NodeTVState) -> some View {
-        if model.iHoldTVRemote {
+        if model.tv.iHoldTVRemote {
             HStack(spacing: 18) {
                 Button {
                     noteInteraction()
@@ -797,7 +797,7 @@ struct TVPlayerView: View {
                 Button {
                     noteInteraction()
                     let playing = state.status != "playing"
-                    Task { await model.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tvLivePosition()), 0))) }
+                    Task { await model.tv.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tv.tvLivePosition()), 0))) }
                 } label: {
                     Image(systemName: state.status == "playing" ? "pause.fill" : "play.fill").font(.title)
                         .frame(width: 52, height: 52)
@@ -818,7 +818,7 @@ struct TVPlayerView: View {
                 Menu {
                     Button("Change what's on") { showPicker = true }
                     Button("Turn TV off", role: .destructive) {
-                        Task { await model.turnOffTV(); dismiss() }
+                        Task { await model.tv.turnOffTV(); dismiss() }
                     }
                 } label: { Image(systemName: "ellipsis.circle").font(.title3) }
             }
@@ -831,19 +831,19 @@ struct TVPlayerView: View {
                 if state.may(.takeRemote) {
                     Button {
                         noteInteraction()
-                        Task { await model.takeTVRemote() }
+                        Task { await model.tv.takeTVRemote() }
                     } label: {
                         Label("Take the remote", systemImage: "arrow.left.arrow.right")
                     }
                     .buttonStyle(.glass)
                     .font(.caption)
                     Menu {
-                        Button("Ask for the remote") { Task { await model.askForTVRemote() } }
+                        Button("Ask for the remote") { Task { await model.tv.askForTVRemote() } }
                     } label: { Image(systemName: "ellipsis.circle").font(.title3) }
                 } else {
                     Button {
                         noteInteraction()
-                        Task { await model.askForTVRemote() }
+                        Task { await model.tv.askForTVRemote() }
                     } label: {
                         Label("Ask for the remote", systemImage: "hand.raised")
                     }
@@ -859,10 +859,10 @@ struct TVPlayerView: View {
     /// Pass remote per seated member for the holder.
     @ViewBuilder
     private func couchRow(state: NodeTVState) -> some View {
-        if !model.couchSeats.isEmpty {
+        if !model.tv.couchSeats.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(model.couchSeats) { seat in
+                    ForEach(model.tv.couchSeats) { seat in
                         HStack(spacing: 5) {
                             Text(model.userName(forPubkeyHex: seat.member_pubkey))
                                 .font(.caption).foregroundStyle(.white)
@@ -872,10 +872,10 @@ struct TVPlayerView: View {
                                     .accessibilityLabel("holds the remote")
                                 Text("remote").font(.caption2).foregroundStyle(.white.opacity(0.6))
                             }
-                            if model.iHoldTVRemote && seat.member_pubkey != model.myPubkeyHex {
+                            if model.tv.iHoldTVRemote && seat.member_pubkey != model.myPubkeyHex {
                                 Button("Pass") {
                                     noteInteraction()
-                                    Task { await model.passTVRemote(toMemberHex: seat.member_pubkey) }
+                                    Task { await model.tv.passTVRemote(toMemberHex: seat.member_pubkey) }
                                 }
                                 .font(.caption2).bold()
                             }
@@ -973,7 +973,7 @@ struct TVPlayerView: View {
             ForEach(TV.playbackRates, id: \.self) { rate in
                 Button {
                     noteInteraction()
-                    Task { await model.setTVPlaybackRate(rate) }
+                    Task { await model.tv.setTVPlaybackRate(rate) }
                 } label: {
                     if rate == current {
                         Label("\(formatPlaybackRate(rate))×", systemImage: "checkmark")
@@ -1038,11 +1038,11 @@ struct TVPlayerView: View {
     // MARK: Playback sync
 
     private func setUp() async {
-        if model.watchItems.isEmpty { await model.loadWatch() }
-        await model.loadTV()
-        await model.setCouchSeat(seated: true)
-        await model.loadCouchChat(reset: true)
-        guard model.tvIsOn else { errorText = "The TV is off."; return }
+        if model.tv.watchItems.isEmpty { await model.tv.loadWatch() }
+        await model.tv.loadTV()
+        await model.tv.setCouchSeat(seated: true)
+        await model.tv.loadCouchChat(reset: true)
+        guard model.tv.tvIsOn else { errorText = "The TV is off."; return }
         await startPlayerForCurrentItem()
     }
 
@@ -1072,7 +1072,7 @@ struct TVPlayerView: View {
             didSeek = false
             errorText = nil
             currentItemId = current.item_id
-            let url = try await model.playbackURL(for: current)
+            let url = try await model.tv.playbackURL(for: current)
             let playerItem = AVPlayerItem(url: url)
             let newPlayer = AVPlayer(playerItem: playerItem)
             player = newPlayer
@@ -1081,7 +1081,7 @@ struct TVPlayerView: View {
             ) { _ in
                 Task { @MainActor in
                     newPlayer.pause()
-                    model.reevaluateTVStandbyAutoOff()
+                    model.tv.reevaluateTVStandbyAutoOff()
                 }
             }
             statusObserver = playerItem.publisher(for: \.status)
@@ -1142,7 +1142,7 @@ struct TVPlayerView: View {
     }
 
     private func reloadIfItemChanged() async {
-        guard model.tvIsOn else {
+        guard model.tv.tvIsOn else {
             player?.pause()
             dismiss()
             return
@@ -1152,14 +1152,14 @@ struct TVPlayerView: View {
     }
 
     private func seekToLiveAndMatch() {
-        guard let player, let state = model.tvState else { return }
-        let live = model.tvDisplayPosition()
+        guard let player, let state = model.tv.tvState else { return }
+        let live = model.tv.tvDisplayPosition()
         didSeek = true
         applyPlayerPlaybackRate(from: state)
         player.seek(to: CMTime(seconds: Double(live), preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             Task { @MainActor in
-                if model.tvIsStandingBy() { player.pause() }
+                if model.tv.tvIsStandingBy() { player.pause() }
                 else if state.status == "playing" { player.play() } else { player.pause() }
             }
         }
@@ -1173,12 +1173,12 @@ struct TVPlayerView: View {
 
     /// Poll-driven resync: match play/pause, seek when drifted.
     private func resync() {
-        guard let player, let state = model.tvState, didSeek else { return }
-        guard model.tvIsOn else { player.pause(); return }
+        guard let player, let state = model.tv.tvState, didSeek else { return }
+        guard model.tv.tvIsOn else { player.pause(); return }
         guard state.item_id == currentItemId else { return }
-        if model.tvIsStandingBy() { player.pause(); return }
+        if model.tv.tvIsStandingBy() { player.pause(); return }
         applyPlayerPlaybackRate(from: state)
-        let live = Double(model.tvLivePosition())
+        let live = Double(model.tv.tvLivePosition())
         let current = player.currentTime().seconds
         if TV.driftExceedsTolerance(playerSeconds: current, liveSeconds: UInt64(live)) {
             player.seek(to: CMTime(seconds: live, preferredTimescale: 600))
@@ -1194,11 +1194,11 @@ struct TVPlayerView: View {
         while !Task.isCancelled {
             do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
             if Task.isCancelled { return }
-            let before = model.tvState?.updated_at
-            await model.loadTV()
-            await model.loadCouchChat()
-            if model.tvState?.updated_at != before { resync() } else { resync() }
-            if !model.tvIsOn && currentItemId != nil { dismiss(); return }
+            let before = model.tv.tvState?.updated_at
+            await model.tv.loadTV()
+            await model.tv.loadCouchChat()
+            if model.tv.tvState?.updated_at != before { resync() } else { resync() }
+            if !model.tv.tvIsOn && currentItemId != nil { dismiss(); return }
         }
     }
 
@@ -1206,7 +1206,7 @@ struct TVPlayerView: View {
         while !Task.isCancelled {
             do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
             if Task.isCancelled { return }
-            await model.setCouchSeat(seated: true)
+            await model.tv.setCouchSeat(seated: true)
         }
     }
 
@@ -1220,7 +1220,7 @@ struct TVPlayerView: View {
         lastSavedAt = Date()
         let position = currentPositionSeconds()
         let duration = player?.currentItem?.duration.seconds
-        Task { await model.saveWatchProgress(item: current, positionSeconds: position,
+        Task { await model.tv.saveWatchProgress(item: current, positionSeconds: position,
                                              playerDurationSeconds: (duration?.isFinite == true && (duration ?? 0) > 0) ? duration : nil) }
     }
 

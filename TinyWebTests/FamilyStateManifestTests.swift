@@ -320,7 +320,7 @@ final class FamilyStateManifestTests: XCTestCase {
         let modelA = phone.model
         phone.model.errorMessage = "junk-A"
         phone.model.warningMessage = "junk-A"
-        phone.model.tvNotice = "junk-A"
+        phone.model.tv.tvNotice = "junk-A"
         phone.model.intercom.intercomNotice = "junk-A"
         phone.model.choreChart.choreNotice = "junk-A"
         phone.model.voiceNoteOffer = VoiceNoteOffer(callIdHex: "aa", partnerHex: "bb")
@@ -332,7 +332,7 @@ final class FamilyStateManifestTests: XCTestCase {
         // Re-derived from B's record; B's data loaded.
         XCTAssertEqual(phone.model.meta?.displayName, "Bee Name")
         XCTAssertEqual(phone.model.users.map(\.username), ["Bee Person"])
-        XCTAssertNil(phone.model.tvNotice)
+        XCTAssertNil(phone.model.tv.tvNotice)
         XCTAssertNil(phone.model.intercom.intercomNotice)
         XCTAssertNil(phone.model.choreChart.choreNotice)
         XCTAssertNil(phone.model.voiceNoteOffer)

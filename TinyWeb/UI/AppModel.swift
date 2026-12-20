@@ -244,6 +244,8 @@ public final class AppModel: ObservableObject {
     public let choreChart = ChoresModel()
     public let calendar = CalendarModel()
     public let intercom = IntercomModel()
+    public let tv = TVModel()
+    public let photoWall = PhotoWallModel()
     private var featureCancellables = Set<AnyCancellable>()
 
     // What this phone's person may do, as the box last said (people,
@@ -550,32 +552,11 @@ public final class AppModel: ObservableObject {
     public let locationPublisher: LocationPublisher
     private var locationCancellables: Set<AnyCancellable> = []
 
-    // Watch (living-room TV: browse + play + progress)
-    @Published public private(set) var watchItems: [NodeWatchItem] = []
-    @Published public private(set) var watchProgress: [NodeWatchProgress] = []
-    /// Poster bytes fetched whole from /blobs, cached in memory.
-    private var posterCache: [String: Data] = [:]
     /// Stamps every timestamp-versioned submission from this
     /// device (progress, TV state, seats, chat) with a strictly
     /// increasing stamp (see MonotonicStamper).
     private var monotonicStamper = MonotonicStamper()
 
-    // Watch Together (the one living-room TV)
-    @Published public private(set) var tvState: NodeTVState?
-    @Published public private(set) var couchSeats: [NodeCouchSeat] = []
-    @Published public private(set) var couchChatLines: [NodeCouchChatLine] = []
-    /// Brief, plain server answer for a TV action (e.g. a 403
-    /// refusal); shown once in the TV UI, never during playback
-    /// as raw noise. Poll failures never touch it.
-    @Published public var tvNotice: String?
-    private var couchChatCursor: UInt64 = 0
-    /// Pending standby auto-off, keyed to the TV state it was scheduled for.
-    private var tvAutoOffTask: Task<Void, Never>?
-    private var tvAutoOffKey: String?
-    /// Progress saves are best-effort: failures are logged here,
-    /// never shown in the user-facing banner.
-    private static let watchProgressLog = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "WatchProgress")
     private static let presenceLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Presence")
     private static let permissionsLog = Logger(
@@ -845,9 +826,12 @@ public final class AppModel: ObservableObject {
         choreChart.featureHost = self
         calendar.featureHost = self
         intercom.featureHost = self
+        tv.host = self
+        photoWall.host = self
         Publishers.MergeMany(
             gameRoom.objectWillChange, choreChart.objectWillChange,
-            calendar.objectWillChange, intercom.objectWillChange)
+            calendar.objectWillChange, intercom.objectWillChange,
+            tv.objectWillChange, photoWall.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
         gameRoomLobbySession = LobbySession(
@@ -1005,7 +989,7 @@ public final class AppModel: ObservableObject {
             Task { await gameRoomLobbySession.leave() }
         }
         voiceNotePlayer.stop()
-        cancelTVStandbyAutoOff()
+        tv.cancelTVStandbyAutoOff()
     }
 
     /// Graceful goodbyes while this family is still on screen: lobby
@@ -1224,7 +1208,7 @@ public final class AppModel: ObservableObject {
             configuration: activeConfiguration, familyStore: families)
     }
 
-    deinit { pollTask?.cancel(); tvAutoOffTask?.cancel() }
+    deinit { pollTask?.cancel() }
 
     // MARK: Active-family accessor (stale-manager rebind)
 
@@ -2844,7 +2828,7 @@ public final class AppModel: ObservableObject {
         if let householdStep { parallelSteps.append(householdStep) }
         parallelSteps.append(announcementsStep)
         parallelSteps.append(RefreshStepWork(name: "People & permissions", idempotent: true) { await self.loadFamilyPermissions() })
-        parallelSteps.append(RefreshStepWork(name: "Photo wall", idempotent: true) { await self.refreshPhotoPosts() })
+        parallelSteps.append(RefreshStepWork(name: "Photo wall", idempotent: true) { await self.photoWall.refreshPhotoPosts() })
         if !inNeighborhoodView {
             // Household operations stay home (Dec 3): no chores,
             // games or locations refresh against the clan dataset.
@@ -4707,455 +4691,9 @@ public final class AppModel: ObservableObject {
         if !mode.isOn { await publishLocationTombstone() }
     }
 
-    // MARK: Watch
-
-    public func watchProgress(for item: NodeWatchItem) -> NodeWatchProgress? {
-        Watch.progress(forItemId: item.item_id, in: watchProgress)
-    }
-
-    /// Fetches `GET /watch/items` + `GET /watch/progress`.
-    public func loadWatch() async {
-        guard let client = signedClient else { return }
-        do {
-            watchItems = try await client.getWatchItems()
-            watchProgress = try await client.getWatchProgress()
-            reevaluateTVStandbyAutoOff()
-        } catch {
-            warningMessage = "Could not load Watch. \(FriendlyError.message(for: error))"
-        }
-    }
-
-    /// Poster bytes for one item, cached in memory; nil when
-    /// the item has no poster or the fetch fails.
-    public func posterData(for item: NodeWatchItem) async -> Data? {
-        guard !item.poster_blob_id.isEmpty,
-              let familyId = activeFamilyId else { return nil }
-        let key = FamilyStateManifest.blobCacheKey(
-            familyId: familyId, blobId: item.poster_blob_id)
-        if let cached = posterCache[key] { return cached }
-        guard let client = signedClient else { return nil }
-        do {
-            let data = try await client.fetchBlob(blobId: item.poster_blob_id)
-            // A fetch that lands after a switch belongs to the old
-            // family: drop it instead of caching/returning it here.
-            guard client === signedClient else { return nil }
-            posterCache[key] = data
-            return data
-        } catch {
-            Self.watchProgressLog.error("Poster fetch failed: \(error.localizedDescription, privacy: .public)")
-            return nil
-        }
-    }
-
-    /// Cached poster without fetching (for synchronous views).
-    public func cachedPosterData(for item: NodeWatchItem) -> Data? {
-        guard !item.poster_blob_id.isEmpty,
-              let familyId = activeFamilyId else { return nil }
-        return posterCache[FamilyStateManifest.blobCacheKey(
-            familyId: familyId, blobId: item.poster_blob_id)]
-    }
-
-    /// Mints a stream token and returns the playback URL.
-    public func playbackURL(for item: NodeWatchItem) async throws -> URL {
-        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
-        let result = try await client.requestStreamToken(blobId: item.media_blob_id)
-        guard let url = client.playbackURL(mediaBlobId: item.media_blob_id, streamToken: result.stream_token) else {
-            throw TinyWebClientError.invalidBaseURL(client.baseURLString ?? "")
-        }
-        return url
-    }
-
-    /// Signs + submits one progress record and mirrors it
-    /// locally so Continue Watching updates at once.
-    public func saveWatchProgress(item: NodeWatchItem, positionSeconds: UInt64, playerDurationSeconds: Double? = nil) async {
-        guard let client = signedClient else { return }
-        let watched = Watch.isWatched(
-            positionSeconds: positionSeconds,
-            runtimeSeconds: item.runtime_seconds,
-            playerDurationSeconds: playerDurationSeconds
-        )
-        do {
-            let identity = try activeIdentity()
-            let stamp = monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
-            let bytes = try Watch.buildProgressEnvelope(
-                itemIdHex: item.item_id,
-                positionSeconds: positionSeconds,
-                watched: watched,
-                identity: identity,
-                now: stamp
-            )
-            try await client.submitWatchProgress(bytes)
-            let row = NodeWatchProgress(
-                item_id: item.item_id,
-                member_pubkey: identity.memberPubkeyHex,
-                position_seconds: positionSeconds,
-                watched: watched,
-                updated_at: stamp
-            )
-            watchProgress.removeAll { $0.item_id == item.item_id }
-            watchProgress.append(row)
-        } catch {
-            // Best-effort: a stale rejection, a lost connection, or
-            // any other save failure is logged, never bannered. The
-            // next periodic/pause/close save retries with a newer stamp.
-            Self.watchProgressLog.error(
-                "Could not save watching progress: \(FriendlyError.detail(for: error), privacy: .public)")
-        }
-    }
-
-    // MARK: Watch Together (TV + couch + chat)
-
-    public var tvItem: NodeWatchItem? {
-        guard let tvState, !tvState.item_id.isEmpty else { return nil }
-        return watchItems.first { $0.item_id == tvState.item_id }
-    }
-
-    public var tvIsOn: Bool { !TV.isOff(tvState) }
-
-    public var iHoldTVRemote: Bool {
-        TV.holdsRemote(state: tvState, memberHex: myPubkeyHex, deviceHex: meta?.devicePubkey)
-    }
-
-    public func tvLivePosition(now: Date = Date()) -> UInt64 {
-        guard let tvState else { return 0 }
-        return TV.livePositionSeconds(state: tvState, now: now)
-    }
-
-    public var tvRuntimeSeconds: UInt64 { tvItem?.runtime_seconds ?? 0 }
-
-    public func tvIsStandingBy(now: Date = Date()) -> Bool {
-        guard let tvState else { return false }
-        return TV.isStandingBy(state: tvState, runtimeSeconds: tvRuntimeSeconds, now: now)
-    }
-
-    /// Display position clamped at the runtime while standing by.
-    public func tvDisplayPosition(now: Date = Date()) -> UInt64 {
-        guard let tvState else { return 0 }
-        return TV.displayPositionSeconds(state: tvState, runtimeSeconds: tvRuntimeSeconds, now: now)
-    }
-
-    public func tvStandingByText(now: Date = Date()) -> String? {
-        guard tvIsStandingBy(now: now) else { return nil }
-        return TV.standingByText(itemTitle: tvItem?.title)
-    }
-
-    private func cancelTVStandbyAutoOff() {
-        tvAutoOffTask?.cancel()
-        tvAutoOffTask = nil
-        tvAutoOffKey = nil
-    }
-
-    /// Schedules (or cancels) the standby auto-off for the current
-    /// TV state. Only the remote holder publishes the off state.
-    /// Re-evaluated on every TV state change and poll; a state whose
-    /// live position is back under the runtime cancels the pending off.
-    public func reevaluateTVStandbyAutoOff(now: Date = Date()) {
-        guard isOnScreen, let state = tvState, let item = tvItem, iHoldTVRemote,
-              let deadline = TV.autoOffDeadlineSeconds(state: state, runtimeSeconds: item.runtime_seconds)
-        else {
-            cancelTVStandbyAutoOff()
-            return
-        }
-        let key = "\(state.session_id)|\(state.updated_at)|\(deadline)"
-        if tvAutoOffKey == key, tvAutoOffTask != nil { return }
-        tvAutoOffTask?.cancel()
-        tvAutoOffKey = key
-        let deadlineDate = Date(timeIntervalSince1970: TimeInterval(deadline))
-        let delay = deadlineDate.timeIntervalSince(now)
-        tvAutoOffTask = Task { [weak self] in
-            if delay > 0 {
-                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            await self?.fireTVStandbyAutoOff(key: key)
-        }
-    }
-
-    private func fireTVStandbyAutoOff(key: String) async {
-        guard tvAutoOffKey == key, let state = tvState, let item = tvItem, iHoldTVRemote,
-              TV.isStandingBy(state: state, runtimeSeconds: item.runtime_seconds)
-        else { return }
-        tvAutoOffTask = nil
-        tvAutoOffKey = nil
-        await turnOffTV()
-    }
-
-    public func couchMemberNames() -> [String] {
-        couchSeats.map { userName(forPubkeyHex: $0.member_pubkey) }
-    }
-
-    /// Latest remote_request from someone else, if I hold the remote.
-    public var pendingRemoteRequest: NodeCouchChatLine? {
-        guard iHoldTVRemote else { return nil }
-        return couchChatLines.last {
-            $0.kind == "remote_request" && $0.member_pubkey != myPubkeyHex
-        }
-    }
-
     func nextStamp() -> UInt64 {
         monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
     }
-
-    private func hexData(_ hex: String) -> Data {
-        (try? TinyWebHex.decode(hex)) ?? Data()
-    }
-
-    private func surfaceTVError(_ error: Error) {
-        // The server's own plain words (e.g. "not the remote
-        // holder") via FriendlyError; nothing raw or technical.
-        tvNotice = FriendlyError.message(for: error)
-    }
-
-    /// Fetches TV + couch. Quiet in the UI on failure (a poll
-    /// must never banner during playback) but never silent:
-    /// failures are logged and last-good state is kept, so a
-    /// box outage does not present stale state as fresh truth
-    /// or an empty couch as real. The next poll retries.
-    public func loadTV() async {
-        guard let client = signedClient else { return }
-        do {
-            tvState = try await client.getTVState()
-        } catch {
-            Self.watchProgressLog.error("TV state fetch failed; keeping last known state: \(error.localizedDescription, privacy: .public)")
-        }
-        do {
-            couchSeats = try await client.getCouch()
-        } catch {
-            Self.watchProgressLog.error("Couch fetch failed; keeping last known seats: \(error.localizedDescription, privacy: .public)")
-        }
-        reevaluateTVStandbyAutoOff()
-    }
-
-    public func loadCouchChat(reset: Bool = false) async {
-        guard let client = signedClient, let session = tvState?.session_id, !session.isEmpty else { return }
-        if reset { couchChatCursor = 0; couchChatLines = [] }
-        // Same same-second loss as call signals: poll one second
-        // behind the cursor and dedupe by message_id (already done).
-        let lines: [NodeCouchChatLine]
-        do {
-            lines = try await client.getCouchChat(
-                session: session, since: Calls.pollSince(forCursor: couchChatCursor))
-        } catch {
-            Self.watchProgressLog.error("Couch chat fetch failed: \(error.localizedDescription, privacy: .public)")
-            return
-        }
-        for line in lines where !couchChatLines.contains(where: { $0.message_id == line.message_id }) {
-            couchChatLines.append(line)
-            if line.created_at > couchChatCursor { couchChatCursor = line.created_at }
-        }
-        couchChatLines.sort { $0.created_at < $1.created_at }
-    }
-
-    /// One publish of a TvState. Returns true on acceptance;
-    /// a server refusal lands plainly in `tvNotice`.
-    @discardableResult
-    private func publishTVState(
-        itemId: Data, status: String, positionSeconds: UInt64,
-        remoteMember: Data, remoteDevice: Data, sessionId: Data,
-        playbackRate: Double? = nil
-    ) async -> Bool {
-        await request(failing: surfaceTVError) { client in
-            let identity = try activeIdentity()
-            let now = UInt64(Date().timeIntervalSince1970)
-            let rateParam: Double = {
-                if let playbackRate { return playbackRate }
-                if let tvState, !TV.isOff(tvState) { return tvState.playback_rate }
-                return 0
-            }()
-            let bytes = try TV.buildTVStateEnvelope(
-                itemId: itemId, status: status, positionSeconds: positionSeconds,
-                stampedAt: now, remoteMemberPubkey: remoteMember,
-                remoteDevicePubkey: remoteDevice, sessionId: sessionId,
-                identity: identity, updatedAt: nextStamp(), playbackRate: rateParam
-            )
-            try await client.submitTVState(bytes)
-            // Mirror locally at once; the next poll confirms.
-            let record = try TV.state(inEnvelopeBytes: bytes)
-            tvState = NodeTVState(
-                item_id: record.itemId.twHex, status: record.status,
-                position_seconds: record.positionSeconds,
-                playback_rate: TV.playbackRateEffective(record.playbackRate),
-                stamped_at: record.stampedAt,
-                remote_member_pubkey: record.remoteMemberPubkey.twHex,
-                remote_device_pubkey: record.remoteDevicePubkey.twHex,
-                session_id: record.sessionId.twHex, updated_at: record.updatedAt,
-                actor_member_pubkey: record.actorMemberPubkey.twHex,
-                actor_device_pubkey: record.actorDevicePubkey.twHex,
-                capabilities: tvState?.capabilities
-            )
-            if TV.isOff(tvState) { couchChatLines = []; couchChatCursor = 0 }
-            reevaluateTVStandbyAutoOff()
-        }
-    }
-
-    private func freshSessionId() -> Data {
-        (try? SodiumKit.randomBytes(count: 16)) ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
-    }
-
-    /// Where the TV should start `item` for the acting member:
-    /// their saved resume position when a valid one exists, via
-    /// the Watch data layer's exact helper (`Watch.resumePositionSeconds`
-    /// over the loaded progress rows — no second resume rule).
-    public func tvStartPositionSeconds(for item: NodeWatchItem) -> UInt64 {
-        Watch.resumePositionSeconds(progress: watchProgress(for: item))
-    }
-
-    /// Turns the TV on with `item`, playing from my saved resume
-    /// position for it (0 when none), fresh session, me as remote.
-    /// Deliberate: only from a tap.
-    public func turnOnTV(item: NodeWatchItem) async {
-        guard let me = try? activeIdentity() else { tvNotice = "Not enrolled."; return }
-        couchChatLines = []; couchChatCursor = 0
-        await publishTVState(
-            itemId: hexData(item.item_id), status: "playing", positionSeconds: tvStartPositionSeconds(for: item),
-            remoteMember: me.member.publicKey, remoteDevice: me.device.publicKey,
-            sessionId: freshSessionId()
-        )
-    }
-
-    /// Turns the TV off (remote holder only; server enforces).
-    /// The off record keeps the current holder's 32-byte remote
-    /// keys (or our own when those are missing): the node rejects
-    /// empty remote keys.
-    public func turnOffTV() async {
-        guard let state = tvState else { return }
-        guard let me = try? activeIdentity() else { tvNotice = "Not enrolled."; return }
-        let remote = TV.offRemoteKeys(state: state, identity: me)
-        await publishTVState(
-            itemId: Data(), status: "off", positionSeconds: 0,
-            remoteMember: remote.member, remoteDevice: remote.device,
-            sessionId: hexData(state.session_id)
-        )
-    }
-
-    /// Play/pause for the remote holder, restamped at `position`.
-    public func setTVPlaying(_ playing: Bool, positionSeconds: UInt64) async {
-        guard let state = tvState, !TV.isOff(state) else { return }
-        await publishTVState(
-            itemId: hexData(state.item_id),
-            status: playing ? "playing" : "paused", positionSeconds: positionSeconds,
-            remoteMember: hexData(state.remote_member_pubkey),
-            remoteDevice: hexData(state.remote_device_pubkey),
-            sessionId: hexData(state.session_id)
-        )
-    }
-
-    /// Seek for the remote holder; keeps the current status.
-    public func seekTV(to positionSeconds: UInt64) async {
-        guard let state = tvState, !TV.isOff(state) else { return }
-        await publishTVState(
-            itemId: hexData(state.item_id), status: state.status,
-            positionSeconds: positionSeconds,
-            remoteMember: hexData(state.remote_member_pubkey),
-            remoteDevice: hexData(state.remote_device_pubkey),
-            sessionId: hexData(state.session_id)
-        )
-    }
-
-    /// Holder-only: set shared playback speed (TvState field 12).
-    public func setTVPlaybackRate(_ rate: Double) async {
-        guard let state = tvState, !TV.isOff(state) else { return }
-        let effective = TV.playbackRateEffective(rate)
-        guard effective != TV.playbackRateEffective(state.playback_rate) else { return }
-        await publishTVState(
-                itemId: hexData(state.item_id), status: state.status,
-                positionSeconds: tvLivePosition(),
-                remoteMember: hexData(state.remote_member_pubkey),
-                remoteDevice: hexData(state.remote_device_pubkey),
-                sessionId: hexData(state.session_id),
-                playbackRate: effective
-        )
-    }
-
-    /// Change what's on: new item, fresh session, playing from my
-    /// saved resume position for it, me as remote (holder only;
-    /// server enforces).
-    public func changeTVItem(item: NodeWatchItem) async {
-        guard let me = try? activeIdentity() else { tvNotice = "Not enrolled."; return }
-        couchChatLines = []; couchChatCursor = 0
-        await publishTVState(
-            itemId: hexData(item.item_id), status: "playing", positionSeconds: tvStartPositionSeconds(for: item),
-            remoteMember: me.member.publicKey, remoteDevice: me.device.publicKey,
-            sessionId: freshSessionId()
-        )
-    }
-
-    /// Hands the remote to a seated member (holder only).
-    public func passTVRemote(toMemberHex memberHex: String) async {
-        guard let state = tvState, !TV.isOff(state) else { return }
-        let devices = await devices(forMemberHex: memberHex)
-        guard let deviceHex = devices.first else {
-            tvNotice = "Could not find \(userName(forPubkeyHex: memberHex))'s device."
-            return
-        }
-        await publishTVState(
-            itemId: hexData(state.item_id), status: state.status,
-            positionSeconds: tvLivePosition(),
-            remoteMember: hexData(memberHex),
-            remoteDevice: hexData(deviceHex),
-            sessionId: hexData(state.session_id)
-        )
-    }
-
-    /// Asks to take the remote. Anyone may ask; parents will
-    /// succeed, others get the server's plain refusal in
-    /// `tvNotice` (shown once, briefly).
-    public func takeTVRemote() async {
-        guard let state = tvState, !TV.isOff(state),
-              let me = try? activeIdentity() else { return }
-        await publishTVState(
-            itemId: hexData(state.item_id), status: state.status,
-            positionSeconds: tvLivePosition(),
-            remoteMember: me.member.publicKey, remoteDevice: me.device.publicKey,
-            sessionId: hexData(state.session_id)
-        )
-    }
-
-    /// Takes (or leaves) a couch seat for the current session.
-    public func setCouchSeat(seated: Bool) async {
-        guard let client = signedClient, let state = tvState, !state.session_id.isEmpty,
-              let session = try? TinyWebHex.decode(state.session_id) else { return }
-        do {
-            let identity = try activeIdentity()
-            let bytes = try TV.buildSeatEnvelope(
-                sessionId: session, seated: seated, identity: identity, updatedAt: nextStamp()
-            )
-            try await client.submitSeat(bytes)
-            if seated { await loadTV() }
-        } catch {
-            // Seats are presence, not playback: a missed beat is
-            // retried by the heartbeat, never bannered.
-            Self.watchProgressLog.error(
-                "Could not update couch seat: \(FriendlyError.detail(for: error), privacy: .public)")
-        }
-    }
-
-    /// Posts one couch-chat line ("text" or "remote_request").
-    @discardableResult
-    public func postCouchChat(kind: String, text: String) async -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard kind == "remote_request" || !trimmed.isEmpty else { return false }
-        guard let state = tvState, !state.session_id.isEmpty else {
-            tvNotice = "Nothing is on the TV right now."
-            return false
-        }
-        return await request(failing: surfaceTVError) { client in
-            let session = try TinyWebHex.decode(state.session_id)
-            let identity = try activeIdentity()
-            let messageId = (try? SodiumKit.randomBytes(count: 16)) ?? Data((0..<16).map { _ in UInt8.random(in: 0...255) })
-            let bytes = try TV.buildChatEnvelope(
-                sessionId: session, messageId: messageId, kind: kind,
-                text: kind == "remote_request" ? "" : trimmed,
-                identity: identity, createdAt: nextStamp()
-            )
-            try await client.submitChatLine(bytes)
-            await loadCouchChat()
-        }
-    }
-
-    public func askForTVRemote() async { await postCouchChat(kind: "remote_request", text: "") }
-    @discardableResult
-    public func sendCouchChat(text: String) async -> Bool { await postCouchChat(kind: "text", text: text) }
 
     // MARK: Groups
 
@@ -5751,7 +5289,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func devices(forMemberHex memberHex: String) async -> [String] {
+    func devices(forMemberHex memberHex: String) async -> [String] {
         guard let familyId = activeFamilyId else { return [] }
         let key = FamilyStateManifest.blobCacheKey(familyId: familyId, blobId: memberHex)
         if let cached = householdDeviceCache[key], !cached.isEmpty { return cached }
@@ -6597,241 +6135,6 @@ public final class AppModel: ObservableObject {
         }
     }
 
-
-    // MARK: Photo wall
-
-    @Published public private(set) var wallPosts: [NodePhotoPost] = []
-    @Published public private(set) var unseenPhotoCount: Int = 0
-    /// Per-photo comments, keyed by lowercased blob id hex.
-    @Published public private(set) var feedComments: [String: [NodePhotoComment]] = [:]
-    @Published public private(set) var feedCommentErrors: [String: String] = [:]
-    public let photoWallSeenStore = PhotoWallSeenStore()
-    /// Last photo-wall refresh failure, shown in place of an
-    /// empty wall; known-good posts are kept on failure.
-    @Published public private(set) var photoWallError: String?
-    /// Blobs whose image fetch failed, so the view can show a
-    /// failure (and retry) instead of a spinner forever.
-    @Published public private(set) var wallPhotoFailedIds: Set<String> = []
-    /// True while a picked photo is being prepared and
-    /// uploaded; the Add photo button disables and reads
-    /// "Posting…" meanwhile.
-    @Published public private(set) var isPostingWallPhoto: Bool = false
-    /// Plain-words failure of the last photo post, shown as
-    /// an error line in the feed; nil when the last post
-    /// went through (the photo appearing is the message).
-    @Published public private(set) var wallPhotoPostError: String?
-    private var wallPhotoImageCache: [String: Data] = [:]
-
-    /// Loads the wall feed. A failure keeps the last-good
-    /// posts and records `photoWallError` - a transient outage
-    /// must never render as "wall is empty".
-    public func refreshPhotoPosts() async {
-        guard let client = signedClient else { return }
-        do {
-            let fetched = try await client.getPhotoPosts()
-            guard client === signedClient else { return }
-            wallPosts = fetched.sorted {
-                if $0.created_at != $1.created_at { return $0.created_at > $1.created_at }
-                return $0.blob_id > $1.blob_id
-            }
-            photoWallError = nil
-            recomputeUnseenPhotoCount()
-        } catch {
-            guard client === signedClient else { return }
-            Self.callsLog.error("Photo wall fetch failed; keeping last known wall: \(error.localizedDescription, privacy: .public)")
-            photoWallError = FriendlyError.message(for: error)
-            RefreshStepContext.record(error: error, message: nil)
-        }
-    }
-
-    public func recomputeUnseenPhotoCount() {
-        guard let familyId = houseFamilyId else {
-            unseenPhotoCount = 0
-            return
-        }
-        unseenPhotoCount = PhotoWallSeenStore.unseenCount(
-            posts: wallPosts, myMemberHex: myPubkeyHex,
-            marker: photoWallSeenStore.marker(familyId: familyId))
-    }
-
-    public func markPhotoWallSeen() {
-        guard let familyId = houseFamilyId, let newest = wallPosts.first else { return }
-        photoWallSeenStore.markSeen(
-            familyId: familyId, marker: PhotoWallSeenStore.markerString(for: newest))
-        recomputeUnseenPhotoCount()
-    }
-
-    /// Prepares a picked photo and posts it to the wall:
-    /// `PhotoWallImagePrep` JPEG bytes go through the existing
-    /// `uploadBlob(_:kind:)` write path as-is with kind
-    /// `"photo"`, then the signed photo-post record carries the
-    /// caption, and the feed refreshes so the new photo appears
-    /// at the front (newest first). Every failure lands in
-    /// `wallPhotoPostError` in plain words — never silent.
-    public func postWallPhoto(imageData: Data, caption: String) async {
-        guard !isPostingWallPhoto else { return }
-        guard let client = signedClient else {
-            wallPhotoPostError =
-                "That photo couldn't be posted. \(FriendlyError.notPartOfFamily)"
-            return
-        }
-        wallPhotoPostError = nil
-        isPostingWallPhoto = true
-        defer { isPostingWallPhoto = false }
-        let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
-        let blobIdHex: String
-        do {
-            let jpeg = try PhotoWallImagePrep.prepareJPEG(from: imageData)
-            blobIdHex = try await client.uploadBlob(jpeg, kind: "photo")
-        } catch let prepError as PhotoWallImagePrep.PrepError {
-            wallPhotoPostError =
-                "That photo couldn't be posted. \(prepError.plainMessage)"
-            return
-        } catch {
-            wallPhotoPostError =
-                "That photo couldn't be posted. \(FriendlyError.message(for: error))"
-            return
-        }
-        do {
-            let bytes = try PhotoPosts.buildEnvelope(
-                photoBlobIdHex: blobIdHex, caption: trimmedCaption,
-                identity: try activeIdentity())
-            try await client.submitPhotoPost(bytes)
-        } catch {
-            wallPhotoPostError =
-                "Your photo is on the wall, but it was posted without its caption — the caption couldn't be saved. \(FriendlyError.message(for: error))"
-        }
-        await refreshPhotoPosts()
-    }
-
-    public func feedComments(for blobIdHex: String) -> [NodePhotoComment] {
-        feedComments[blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] ?? []
-    }
-
-    public func loadFeedComments(blobIdHex: String) async {
-        let id = blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard let client = signedClient, !id.isEmpty else { return }
-        feedCommentErrors[id] = nil
-        do {
-            let fetched = try await client.getPhotoComments(photoBlobIdHex: id)
-            feedComments[id] = fetched
-            await mergeFeedCommentsFromRecent(blobIdHex: id)
-        } catch {
-            feedCommentErrors[id] = FriendlyError.message(for: error)
-        }
-    }
-
-    /// Type-176 records also ride `/content/recent`; merge any
-    /// comments for this photo that the dedicated read might not
-    /// have indexed yet.
-    private func mergeFeedCommentsFromRecent(blobIdHex: String) async {
-        guard let client = signedClient,
-              let identity = try? activeIdentity(),
-              !blobIdHex.isEmpty else { return }
-        let fetched: [FetchedEnvelope]
-        do {
-            fetched = try await client.getContentRecent(
-                forHex: identity.device.publicKey.twHex,
-                contentType: TinyWebContentType.photoComment,
-                limit: 200)
-        } catch {
-            Self.callsLog.error("Photo comment merge fetch failed: \(error.localizedDescription, privacy: .public)")
-            return
-        }
-        // Attribution needs the household device list: the
-        // envelope sender is a device key, the comment's member
-        // field is a member key (H21).
-        if householdMembers.isEmpty { await loadHouseholdMembers() }
-        var merged = feedComments[blobIdHex] ?? []
-        for item in fetched {
-            guard item.content_type == TinyWebContentType.photoComment,
-                  let bytes = try? TinyWebHex.decode(item.envelope),
-                  let envelope = try? Envelope(decoding: bytes),
-                  // Signature first: never trust an unverified header.
-                  PhotoComments.verifyEnvelope(envelope),
-                  let payload = try? PhotoComments.decodePayload(envelope.payloadCiphertext),
-                  payload.photo.caseInsensitiveCompare(blobIdHex) == .orderedSame
-            else { continue }
-            let senderDevice = envelope.header.senderPubkey.twHex
-            let member: String
-            if senderDevice.lowercased() == identity.device.publicKey.twHex.lowercased() {
-                guard let mine = myPubkeyHex else { continue }
-                member = mine
-            } else if let resolved = PhotoComments.memberHex(
-                forDeviceHex: senderDevice, in: householdMembers) {
-                member = resolved
-            } else {
-                // Unmappable sender device: drop the comment
-                // rather than show a raw device hex as a person.
-                continue
-            }
-            let comment = NodePhotoComment(
-                comment_id: "\(item.timestamp)-\(payload.text.hashValue)",
-                member_pubkey: member,
-                text: payload.text,
-                created_at: item.timestamp)
-            if !merged.contains(where: {
-                $0.created_at == comment.created_at && $0.text == comment.text
-                    && $0.member_pubkey.caseInsensitiveCompare(comment.member_pubkey) == .orderedSame
-            }) {
-                merged.append(comment)
-            }
-        }
-        merged.sort { $0.created_at < $1.created_at }
-        feedComments[blobIdHex] = merged
-    }
-
-    /// True once the box has it; the composer clears only then.
-    @discardableResult
-    public func sendFeedComment(blobIdHex: String, text: String) async -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let id = blobIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty, !id.isEmpty else { return false }
-        feedCommentErrors[id] = nil
-        return await request(failing: { feedCommentErrors[id] = FriendlyError.message(for: $0) }) { client in
-            let identity = try activeIdentity()
-            let bytes = try PhotoComments.buildEnvelope(
-                photoBlobIdHex: id, text: trimmed, identity: identity)
-            try await client.submitPhotoComment(bytes)
-            await loadFeedComments(blobIdHex: id)
-        }
-    }
-
-    public func fetchWallPhotoImage(blobIdHex: String) async -> Data? {
-        guard let client = signedClient,
-              let familyId = activeFamilyId else { return nil }
-        let id = blobIdHex.lowercased()
-        let key = FamilyStateManifest.blobCacheKey(familyId: familyId, blobId: id)
-        if let cached = wallPhotoImageCache[key] { return cached }
-        do {
-            let data = try await client.fetchBlob(blobId: id)
-            // Landed after a switch: belongs to the old family.
-            // Drop it (and never touch the new family's failed set).
-            guard client === signedClient else { return nil }
-            wallPhotoImageCache[key] = data
-            wallPhotoFailedIds.remove(id)
-            return data
-        } catch {
-            guard client === signedClient else { return nil }
-            Self.callsLog.error("Wall photo fetch failed for blob \(String(id.prefix(8)), privacy: .public): \(error.localizedDescription, privacy: .public)")
-            wallPhotoFailedIds.insert(id)
-            return nil
-        }
-    }
-
-    /// True when this blob's image fetch has failed (the view
-    /// shows a failure + retry instead of a spinner forever).
-    public func wallPhotoFailed(_ blobIdHex: String) -> Bool {
-        wallPhotoFailedIds.contains(blobIdHex.lowercased())
-    }
-
-    public func wallPhotoImage(for blobIdHex: String) -> UIImage? {
-        let id = blobIdHex.lowercased()
-        guard let familyId = activeFamilyId,
-              let data = wallPhotoImageCache[FamilyStateManifest.blobCacheKey(
-                familyId: familyId, blobId: id)] else { return nil }
-        return UIImage(data: data)
-    }
 
     // MARK: Games
 

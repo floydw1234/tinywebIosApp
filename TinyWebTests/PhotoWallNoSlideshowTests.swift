@@ -27,6 +27,7 @@ final class PhotoWallNoSlideshowTests: XCTestCase {
       "TinyWeb/UI/PhotoWallViews.swift",
       "TinyWeb/UI/AppModel.swift",
       "TinyWeb/UI/GamesModel.swift",
+      "TinyWeb/UI/PhotoWallModel.swift",
     ] {
       let text = try appSource(path)
       XCTAssertFalse(
@@ -53,7 +54,7 @@ final class PhotoWallNoSlideshowTests: XCTestCase {
     XCTAssertTrue(living.contains("photoWallTile"))
     XCTAssertFalse(living.contains("photoWallSlideshowTile"))
     XCTAssertTrue(living.contains("Text(\"Photo Wall\")"))
-    XCTAssertTrue(living.contains("model.unseenPhotoCount"))
+    XCTAssertTrue(living.contains("model.photoWall.unseenPhotoCount"))
     XCTAssertTrue(living.contains("refreshPhotoPosts"))
   }
 

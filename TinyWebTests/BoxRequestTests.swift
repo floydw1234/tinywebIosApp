@@ -97,9 +97,9 @@ final class BoxRequestTests: XCTestCase {
         await model.removeBackupKey()
         XCTAssertEqual(model.backupKeyError, FriendlyError.notConnected)
         // The composer clears on true, so a failure must say false.
-        let commented = await model.sendFeedComment(blobIdHex: member, text: "nice")
+        let commented = await model.photoWall.sendFeedComment(blobIdHex: member, text: "nice")
         XCTAssertFalse(commented)
-        XCTAssertEqual(model.feedCommentErrors[member], FriendlyError.notConnected)
+        XCTAssertEqual(model.photoWall.feedCommentErrors[member], FriendlyError.notConnected)
     }
 
     /// Typed text goes only after the box has it (Dec 18, 2026).
@@ -108,11 +108,11 @@ final class BoxRequestTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("TinyWeb/UI")
         let composers = [
-            ("PhotoWallViews.swift", "sendFeedComment(", "commentText"),
+            ("PhotoWallViews.swift", "photoWall.sendFeedComment(", "commentText"),
             ("GameViews.swift", "gameRoom.sendGameChat(", "chatText"),
             ("PromptGameBoardView.swift", "gameRoom.postPromptGuess(", "guess"),
             ("TelephoneBoardView.swift", "gameRoom.postTelephonePhrase(", "phrase"),
-            ("WatchViews.swift", "sendCouchChat(", "draft"),
+            ("WatchViews.swift", "tv.sendCouchChat(", "draft"),
         ]
         for (file, call, field) in composers {
             let source = try String(contentsOf: ui.appendingPathComponent(file), encoding: .utf8)

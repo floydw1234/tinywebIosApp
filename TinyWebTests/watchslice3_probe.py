@@ -9,7 +9,7 @@ digests = (root / "TinyWeb/Protocol/Digests.swift").read_text()
 tv = (root / "TinyWeb/Protocol/TV.swift").read_text()
 client = (root / "TinyWeb/Protocol/Client.swift").read_text()
 views = (root / "TinyWeb/UI/WatchViews.swift").read_text()
-model = (root / "TinyWeb/UI/AppModel.swift").read_text()
+model = "".join((root / f"TinyWeb/UI/{n}.swift").read_text() for n in ("AppModel", "TVModel"))
 tests = (root / "TinyWebTests/TVTests.swift").read_text()
 
 checks = []
