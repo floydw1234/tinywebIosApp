@@ -58,6 +58,8 @@ public struct NeighborhoodMemberRow: Codable, Equatable, Identifiable, CarriesCa
 }
 
 public struct NeighborhoodFoundResponse: Codable, Equatable {
+    /// The name the family's box gave the new neighborhood.
+    public var neighborhood_dataset: String?
     public var clan_config: ClanConfig?
     public var member: NeighborhoodMemberRow?
     public var error: String?
@@ -193,6 +195,10 @@ public struct FrontDoorInboxResponse: Codable, Equatable {
 
 public struct FrontDoorInboxActionResponse: Codable, Equatable {
     public var status: String?
+    /// After accepting: this box's own name for the neighborhood, and
+    /// whether it has arrived from the founding box yet.
+    public var neighborhood_dataset: String?
+    public var synced: Bool?
     public var member: NeighborhoodMemberRow?
     public var cleanup: [String: Bool]?
     public var error: String?
@@ -443,7 +449,7 @@ public enum NeighborhoodFoundingURLs {
     public static let defaultDatasetName = "hood"
 
     /// `<home-or-api-base>/d/<dataset>` for hood TWREQUEST calls.
-    public static func hoodBase(from nodeURLString: String, dataset: String = defaultDatasetName) -> String {
+    public static func hoodBase(from nodeURLString: String, dataset: String) -> String {
         var trimmed = nodeURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         if let hosted = FamilyRecord.hostedDatasetName(forNodeURLString: trimmed) {

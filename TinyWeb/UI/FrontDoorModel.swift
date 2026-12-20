@@ -184,15 +184,14 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         foundingNotice = nil
         do {
             let identity = try familyIdentity()
-            let hoodBase = NeighborhoodFoundingURLs.hoodBase(from: home.nodeURLString)
-            let hoodClient = try signedClient(baseURLString: hoodBase)
+            let client = try primarySignedClient()
             let foundedAt = UInt64(Date().timeIntervalSince1970)
             let sigs = try NeighborhoodFoundingCrypto.clanFoundSignatures(
                 identity: identity,
                 neighborhoodName: name,
                 foundingHouseholdName: household,
                 foundedAt: foundedAt)
-            let reply = try await hoodClient.foundNeighborhood(
+            let reply = try await client.foundNeighborhood(
                 neighborhoodName: name,
                 householdId: identity.memberPubkeyHex,
                 foundingHouseholdName: household,
@@ -204,14 +203,15 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 foundingError = serverError
                 return
             }
-            guard reply.clan_config != nil else {
+            guard let dataset = reply.neighborhood_dataset, !dataset.isEmpty else {
                 foundingError = "The box did not confirm the neighborhood was created."
                 return
             }
+            let hoodBase = NeighborhoodFoundingURLs.hoodBase(from: home.nodeURLString, dataset: dataset)
             try upsertNeighborhoodMembership(
                 hoodBaseURL: hoodBase,
                 neighborhoodName: name,
-                dataset: NeighborhoodFoundingURLs.defaultDatasetName,
+                dataset: dataset,
                 on: home.id)
             foundingNotice = "“\(name)” is ready."
             await loadNeighborhood(hoodBaseURLString: hoodBase)
@@ -253,9 +253,11 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 foundingError = err
                 return
             }
-            let hoodDataset = invite.neighborhood_dataset
-                .flatMap { $0.isEmpty ? nil : $0 }
-                ?? NeighborhoodFoundingURLs.defaultDatasetName
+            // This box's own name for it; the invite carries the founding box's.
+            guard let hoodDataset = reply.neighborhood_dataset, !hoodDataset.isEmpty else {
+                foundingError = "The box did not confirm where the neighborhood is."
+                return
+            }
             guard let nodeBase = host?.activeFamily?.nodeURLString ?? client.baseURLString else {
                 foundingError = TinyWebClientConfiguration.missingBaseURLMessage
                 return
@@ -270,9 +272,11 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                     dataset: hoodDataset,
                     on: home.id)
             }
+            let synced = reply.synced == true
             foundingNotice = "You joined “\(invite.neighborhood_name)”."
+                + (synced ? "" : " It is still arriving from the other family's box.")
             await loadFrontDoorInbox()
-            await loadNeighborhood(hoodBaseURLString: hoodBase)
+            if synced { await loadNeighborhood(hoodBaseURLString: hoodBase) }
         } catch {
             foundingError = FriendlyError.foundingBoxMessage(for: error)
             askAgainIfRefused(error)

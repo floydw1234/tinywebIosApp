@@ -238,9 +238,9 @@ final class FoundingRecordTests: XCTestCase {
             transport: { request in
                 let path = request.url?.path ?? ""
                 let reply: (status: Int, body: Data)
-                if path.hasSuffix("/neighborhood/found") {
+                if path.hasSuffix("/neighborhoods/create") {
                     sawFound = true
-                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"member":{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}}"#.utf8))
+                    reply = (200, Data(#"{"neighborhood_dataset":"hood-1","clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"member":{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
                 } else if path.hasSuffix("/household/config") {
@@ -293,11 +293,16 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertEqual(model.activeFamilyId, activeBefore)
         XCTAssertTrue(model.hasNeighborhoodMembership)
         XCTAssertEqual(model.frontDoor.foundingNotice, "“Maple” is ready.")
+        XCTAssertEqual(
+            model.activeFamilyNeighborhoodMemberships.first?.hoodBaseURLString,
+            "https://home.test/api/d/hood-1", "the box says where it is")
         XCTAssertNil(model.frontDoor.foundingError)
     }
 
     @MainActor
     func testAcceptInboxCreatesClanRecord() async throws {
+        var answer = #"{"status":"accepted"}"#
+        var readNeighborhood = false
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
@@ -307,9 +312,10 @@ final class FoundingRecordTests: XCTestCase {
                 baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
             transport: { request in
                 let path = request.url?.path ?? ""
+                if path.contains("/d/hood-1/") { readNeighborhood = true }
                 let reply: (status: Int, body: Data)
                 if path.hasSuffix("/frontdoor/inbox/accept") {
-                    reply = (200, Data(#"{"status":"accepted"}"#.utf8))
+                    reply = (200, Data(answer.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
                 } else if path.hasSuffix("/household/config") {
@@ -354,14 +360,30 @@ final class FoundingRecordTests: XCTestCase {
             invite_id: String(repeating: "d", count: 32),
             neighborhood_name: "Maple",
             neighborhood_founder_pubkey: nfHex,
+            neighborhood_dataset: "hood",
             invited_household_name: "House B")
         let activeBefore = model.activeFamilyId
         await model.frontDoor.acceptFrontDoorInvite(invite)
+        XCTAssertEqual(model.frontDoor.foundingError, "The box did not confirm where the neighborhood is.")
+        XCTAssertTrue(model.activeFamilyNeighborhoodMemberships.isEmpty, "never guessed")
+
+        answer = #"{"status":"accepted","neighborhood_dataset":"hood-1","synced":false}"#
+        await model.frontDoor.acceptFrontDoorInvite(invite)
+        XCTAssertEqual(
+            model.frontDoor.foundingNotice,
+            "You joined “Maple”. It is still arriving from the other family's box.")
+        XCTAssertFalse(readNeighborhood, "nothing to read yet")
+
+        answer = #"{"status":"accepted","neighborhood_dataset":"hood-1","synced":true}"#
+        await model.frontDoor.acceptFrontDoorInvite(invite)
+        XCTAssertEqual(model.frontDoor.foundingNotice, "You joined “Maple”.")
+        XCTAssertTrue(readNeighborhood)
+        XCTAssertEqual(model.activeFamilyNeighborhoodMemberships.count, 1)
         XCTAssertFalse(model.families.contains(where: { $0.isClan }))
         XCTAssertEqual(model.activeFamilyId, activeBefore)
         XCTAssertEqual(
             model.activeFamilyNeighborhoodMemberships.first?.hoodBaseURLString,
-            "https://home.test/api/d/hood")
+            "https://home.test/api/d/hood-1")
         XCTAssertNil(model.frontDoor.foundingError)
     }
 
@@ -999,9 +1021,9 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                     } else {
                         reply = (saveStatus, Data(#"{"error":"Only a household admin may update the household config"}"#.utf8))
                     }
-                } else if path.hasSuffix("/neighborhood/found") {
+                } else if path.hasSuffix("/neighborhoods/create") {
                     recorder?.recordFoundBody(jsonBody())
-                    reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"The Smiths\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
+                    reply = (200, Data("{\"neighborhood_dataset\":\"hood\",\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"The Smiths\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     recorder?.recordInviteBody(jsonBody())
                     if let inviteReply {
@@ -1076,7 +1098,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         let saveIndex = try XCTUnwrap(recorder.calls.firstIndex {
             $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
         let foundIndex = try XCTUnwrap(recorder.calls.firstIndex {
-            $0.hasSuffix("/neighborhood/found") })
+            $0.hasSuffix("/neighborhoods/create") })
         XCTAssertLessThan(saveIndex, foundIndex,
                           "the name must be saved to the box before founding")
         XCTAssertEqual(model.familyConfig.trimmedHouseholdName, "The Smiths")
@@ -1088,7 +1110,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         let model = try await makeModel(
             initialHouseholdName: "", saveStatus: 403, recorder: recorder)
         await model.frontDoor.foundNeighborhood(named: "Maple", familyName: "The Smiths")
-        XCTAssertFalse(recorder.calls.contains { $0.hasSuffix("/neighborhood/found") },
+        XCTAssertFalse(recorder.calls.contains { $0.hasSuffix("/neighborhoods/create") },
                        "founding must not proceed when the name save fails")
         let error = try XCTUnwrap(model.frontDoor.foundingError)
         XCTAssertTrue(error.contains("Could not save your family name"))
@@ -1104,7 +1126,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         XCTAssertNil(model.frontDoor.foundingError)
         XCTAssertFalse(recorder.calls.contains {
             $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
-        XCTAssertTrue(recorder.calls.contains { $0.hasSuffix("/neighborhood/found") })
+        XCTAssertTrue(recorder.calls.contains { $0.hasSuffix("/neighborhoods/create") })
     }
 }
 

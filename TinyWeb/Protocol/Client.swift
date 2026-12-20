@@ -2384,7 +2384,7 @@ public extension TinyWebClient {
 
     // Neighborhood founding (hood dataset + Front Door primary)
 
-    /// POST `/neighborhood/found` on a hood dataset base.
+    /// POST `/neighborhoods/create` on the founding family's own box.
     func foundNeighborhood(
         neighborhoodName: String,
         householdId: String,
@@ -2395,7 +2395,7 @@ public extension TinyWebClient {
         acceptSignature: String
     ) async throws -> NeighborhoodFoundResponse {
         try await performJSON(makeRequest(
-            method: "POST", nodePath: "/neighborhood/found",
+            method: "POST", nodePath: "/neighborhoods/create",
             body: jsonBody([
                 "neighborhood_name": neighborhoodName,
                 "household_id": householdId,
