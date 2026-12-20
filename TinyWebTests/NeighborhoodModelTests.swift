@@ -18,7 +18,8 @@ final class NeighborhoodModelTests: XCTestCase {
         #"{"household_founder_pubkey":"\#(founder)","household_name":"\#(name)","neighborhood_founder_pubkey":"\#(other)","status":"active","admitted_at":1,"admit_signature":"aa","capabilities":\#(can)}"#
     }
 
-    private let visit = #"{"visit_id":"v1","visitor_member_pubkey":"aa","visitor_household_founder_pubkey":"bb","host_household_founder_pubkey":"cc","status":"pending","knocked_at":1,"knock_signature":"ss","capabilities":{"can_decide":true}}"#
+    /// Real-length keys: answering a knock signs over them.
+    private let visit = #"{"visit_id":"v1","visitor_member_pubkey":"\#(String(repeating: "aa", count: 32))","visitor_household_founder_pubkey":"\#(String(repeating: "bb", count: 32))","host_household_founder_pubkey":"\#(String(repeating: "cc", count: 32))","status":"pending","knocked_at":1,"knock_signature":"ss","capabilities":{"can_decide":true}}"#
 
     private func body(_ box: PretendBox, _ what: String) throws -> [String: Any] {
         let sent = try XCTUnwrap(box.sent.last { $0.what == what }, "\(what) was never sent")
