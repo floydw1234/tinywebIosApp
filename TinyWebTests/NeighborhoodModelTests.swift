@@ -1,0 +1,225 @@
+import XCTest
+@testable import TinyWeb
+
+/// A family's front door to neighborhoods, and one neighborhood on its
+/// own model: what each sends to its box and shows, whichever class
+/// holds the code. Founding, accepting, inviting, forgetting, knocking
+/// and the roster push are covered in `FoundingTests` and
+/// `HoodRemovalPurgeTests`.
+final class NeighborhoodModelTests: XCTestCase {
+    private let hoodURL = "https://home.test/api/d/hood"
+    private let other = String(repeating: "b", count: 64)
+
+    /// The phone holds its family; a neighborhood only looks at it.
+    private var kept: AppModel?
+    override func tearDown() { kept = nil }
+
+    private func row(_ founder: String, _ name: String, _ can: String = "{}") -> String {
+        #"{"household_founder_pubkey":"\#(founder)","household_name":"\#(name)","neighborhood_founder_pubkey":"\#(other)","status":"active","admitted_at":1,"admit_signature":"aa","capabilities":\#(can)}"#
+    }
+
+    /// Real-length keys: answering a knock signs over them.
+    private let visit = #"{"visit_id":"v1","visitor_member_pubkey":"\#(String(repeating: "aa", count: 32))","visitor_household_founder_pubkey":"\#(String(repeating: "bb", count: 32))","host_household_founder_pubkey":"\#(String(repeating: "cc", count: 32))","status":"pending","knocked_at":1,"knock_signature":"ss","capabilities":{"can_decide":true}}"#
+
+    private func body(_ box: PretendBox, _ what: String) throws -> [String: Any] {
+        let sent = try XCTUnwrap(box.sent.last { $0.what == what }, "\(what) was never sent")
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+    }
+
+    /// The founder's phone in a family that belongs to one neighborhood
+    /// of two families.
+    @MainActor
+    private func inANeighborhood(
+        _ box: PretendBox
+    ) async throws -> (family: AppModel, hood: NeighborhoodModel, me: String) {
+        let (family, me) = try await box.phone()
+        box.answer("/family/roles", #"{"members":[{"member_pubkey":"\#(me)","username":"Me","role":"founder","membership_kind":"resident"}]}"#)
+        box.answer("/family/visibility", #"{"visibility":[],"monitoring_enabled":false}"#)
+        box.answer("/family/monitoring", #"{"enabled":false}"#)
+        box.answer("/d/hood/neighborhood/members", "{\"members\":[\(row(me, "Mine", #"{"can_withdraw":true}"#)),\(row(other, "Others"))]}")
+        box.answer("/d/hood/neighborhood/clan", #"{"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(other)","household_id":"\#(other)","founding_household_name":"Others","founded_at":1,"signature":"sig"},"members":[]}"#)
+        box.answer("/d/hood/neighborhood/visits", "{\"visits\":[\(visit)]}")
+        await family.people.loadFamilyPermissions()
+        try family.frontDoor.upsertNeighborhoodMembership(
+            hoodBaseURL: hoodURL, neighborhoodName: "Maple Street", dataset: "hood",
+            on: try XCTUnwrap(family.activeFamilyId))
+        let hood = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL)?.hood)
+        kept = family
+        return (family, hood, me)
+    }
+
+    // MARK: The family's front door
+
+    private func invite() -> FrontDoorInvite {
+        FrontDoorInvite(
+            invite_id: String(repeating: "d", count: 32), neighborhood_name: "Maple Street",
+            neighborhood_founder_pubkey: other, invited_household_name: "Mine")
+    }
+
+    @MainActor
+    func testDecliningAnInvite() async throws {
+        let box = PretendBox()
+        let (model, me) = try await box.phone()
+        await model.frontDoor.declineFrontDoorInvite(invite())
+        let sent = try body(box, "POST /frontdoor/inbox/decline")
+        XCTAssertEqual(sent["invite_id"] as? String, invite().invite_id)
+        XCTAssertEqual(sent["household_founder_pubkey"] as? String, me)
+        XCTAssertEqual(model.frontDoor.foundingNotice, "Declined the invitation to “Maple Street”.")
+        XCTAssertNil(model.frontDoor.foundingError)
+        XCTAssertFalse(model.frontDoor.isFoundingBusy)
+
+        box.reply(to: "POST /frontdoor/inbox/decline", 200, #"{"error":"too late"}"#)
+        await model.frontDoor.declineFrontDoorInvite(invite())
+        XCTAssertEqual(model.frontDoor.foundingError, "too late")
+    }
+
+    @MainActor
+    func testRedeemingAnInviteNeedsItsLinkAndThreeWords() async throws {
+        let box = PretendBox()
+        let (model, _) = try await box.phone()
+        await model.frontDoor.redeemFoundingInviteWords()
+        XCTAssertEqual(model.frontDoor.foundingError, "Enter the three words from the invite.")
+        model.frontDoor.redeemFoundingWords = "one two"
+        await model.frontDoor.redeemFoundingInviteWords()
+        XCTAssertEqual(model.frontDoor.foundingError, "Enter exactly three words.")
+        model.frontDoor.redeemFoundingWords = "one two three"
+        await model.frontDoor.redeemFoundingInviteWords()
+        XCTAssertEqual(model.frontDoor.foundingError, "Paste the received founding invite link first, then the three words.")
+        XCTAssertTrue(box.sent.isEmpty)
+
+        let founder = TinyWebIdentity(
+            member: try SodiumKit.generateSignKeyPair(), device: try SodiumKit.generateSignKeyPair())
+        let built = try NeighborhoodInviteBuilder.build(
+            identity: founder, neighborhoodName: "Maple Street", neighborhoodDataset: "hood",
+            foundingBoxURL: "https://other.test/api", targetBoxURL: "https://home.test/api",
+            memberFamilies: [], now: UInt64(Date().timeIntervalSince1970))
+        model.frontDoor.redeemFoundingLink = try XCTUnwrap(built.link)
+        model.frontDoor.redeemFoundingWords = try XCTUnwrap(built.words).joined(separator: " ")
+        await model.frontDoor.redeemFoundingInviteWords()
+        XCTAssertNil(model.frontDoor.foundingError)
+        XCTAssertEqual(
+            try body(box, "POST /frontdoor/inbox/redeem")["neighborhood_founder_pubkey"] as? String,
+            founder.memberPubkeyHex)
+        XCTAssertEqual(model.frontDoor.foundingNotice, "Invite landed in your Front Door inbox.")
+        XCTAssertEqual(model.frontDoor.redeemFoundingLink, "")
+        XCTAssertEqual(model.frontDoor.redeemFoundingWords, "")
+    }
+
+    @MainActor
+    func testTheInboxIsForWhoeverMayActForTheFamily() async throws {
+        let box = PretendBox()
+        let (family, hood, _) = try await inANeighborhood(box)
+        box.answer("/frontdoor/inbox", #"{"incoming":[{"invite_id":"i1","neighborhood_name":"Oak","neighborhood_founder_pubkey":"\#(other)"}],"outgoing":[]}"#)
+        box.answer("/household/config", #"{"household_name":"Mine"}"#)
+        await family.refreshFamilyConfig()
+        await family.frontDoor.loadFrontDoor()
+        XCTAssertNil(family.frontDoor.frontDoorInbox)
+        XCTAssertFalse(family.frontDoor.frontDoorInboxViewModel.showsInbox)
+        XCTAssertFalse(box.asked.contains("/frontdoor/inbox"))
+        // Each neighborhood is asked who may invite families to it.
+        XCTAssertEqual(hood.neighborhoodMembers.map(\.household_name), ["Mine", "Others"])
+
+        box.answer("/household/config", #"{"household_name":"Mine","capabilities":{"can_represent_family":true}}"#)
+        await family.refreshFamilyConfig()
+        await family.frontDoor.loadFrontDoor()
+        XCTAssertTrue(family.frontDoor.frontDoorInboxViewModel.showsInbox)
+        XCTAssertEqual(family.frontDoor.frontDoorInboxViewModel.incoming.map(\.neighborhood_name), ["Oak"])
+
+        box.broken = ["/frontdoor/inbox"]
+        await family.frontDoor.loadFrontDoorInbox()
+        XCTAssertNil(family.frontDoor.frontDoorInbox)
+        XCTAssertNotNil(family.frontDoor.frontDoorInboxError)
+        XCTAssertNil(family.frontDoor.foundingError)
+    }
+
+    // MARK: One neighborhood
+
+    @MainActor
+    func testTakingAFamilyOut() async throws {
+        let box = PretendBox()
+        let (_, hood, me) = try await inANeighborhood(box)
+        await hood.loadNeighborhoodMembers()
+        let others = try XCTUnwrap(hood.neighborhoodMembers.last)
+        await hood.removeNeighborhoodFamily(others)
+        var sent = try body(box, "POST /d/hood/neighborhood/remove")
+        XCTAssertEqual(sent["neighborhood_founder_pubkey"] as? String, me)
+        XCTAssertEqual(sent["household_founder_pubkey"] as? String, other)
+        XCTAssertNil(sent["peer_node_pubkey"])
+        XCTAssertTrue(try XCTUnwrap(hood.neighborhoodMembersNotice).hasPrefix("Removed Others."))
+
+        // Their box's address is known from the invite this family sent.
+        box.answer("/frontdoor/inbox", #"{"incoming":[],"outgoing":[{"invite_id":"i1","neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(me)","invited_household_founder_pubkey":"\#(other)","target_box_url":"https://theirs.test/api"}]}"#)
+        box.answer("/node/info", #"{"node_pubkey":"feed"}"#)
+        await hood.removeNeighborhoodFamily(others)
+        sent = try body(box, "POST /d/hood/neighborhood/remove")
+        XCTAssertEqual(sent["peer_node_pubkey"] as? String, "feed")
+        XCTAssertNil(hood.neighborhoodMembersNotice)
+
+        box.reply(to: "POST /d/hood/neighborhood/remove", 200, #"{"error":"not yours"}"#)
+        await hood.removeNeighborhoodFamily(others)
+        XCTAssertEqual(hood.neighborhoodMembersError, "not yours")
+    }
+
+    @MainActor
+    func testWithdrawingNamesTheNeighborhoodsFounder() async throws {
+        let box = PretendBox()
+        let (family, hood, me) = try await inANeighborhood(box)
+        await hood.withdrawFromNeighborhood()
+        XCTAssertEqual(
+            hood.neighborhoodMembersError,
+            "The neighborhood's details are still loading. Try again in a moment.")
+        XCTAssertTrue(box.sent.isEmpty)
+
+        await hood.loadNeighborhoodMembers()
+        XCTAssertTrue(hood.canWithdrawFromNeighborhood)
+        await hood.withdrawFromNeighborhood()
+        let sent = try body(box, "POST /d/hood/neighborhood/withdraw")
+        XCTAssertEqual(sent["neighborhood_founder_pubkey"] as? String, other)
+        XCTAssertEqual(sent["household_founder_pubkey"] as? String, me)
+        XCTAssertEqual(hood.foundingNotice, "Your family withdrew from the neighborhood.")
+        XCTAssertNil(family.frontDoor.foundingNotice)
+        XCTAssertNil(hood.neighborhoodMembersError)
+    }
+
+    @MainActor
+    func testAnsweringAKnock() async throws {
+        let box = PretendBox()
+        let (_, hood, _) = try await inANeighborhood(box)
+        await hood.loadNeighborhoodMembers()
+        let knock = try XCTUnwrap(hood.hostPendingVisits.first)
+        box.reply(to: "POST /d/hood/neighborhood/visit/admit", 200, visit)
+        box.reply(to: "POST /d/hood/neighborhood/visit/deny", 200, visit)
+        box.answer("/d/hood/neighborhood/visits", #"{"visits":[]}"#)
+        await hood.admitHostVisit(knock)
+        XCTAssertEqual(try body(box, "POST /d/hood/neighborhood/visit/admit")["visit_id"] as? String, "v1")
+        XCTAssertEqual(hood.streetVisitNotice, "Guest admitted for the day.")
+        XCTAssertTrue(hood.hostPendingVisits.isEmpty)
+        XCTAssertFalse(hood.streetVisitBusy)
+
+        await hood.denyHostVisit(knock)
+        XCTAssertEqual(try body(box, "POST /d/hood/neighborhood/visit/deny")["visit_id"] as? String, "v1")
+        XCTAssertEqual(hood.streetVisitNotice, "Knock declined.")
+
+        box.broken = ["/d/hood/neighborhood/visit/deny"]
+        await hood.denyHostVisit(knock)
+        XCTAssertNotNil(hood.streetVisitNotice)
+        XCTAssertNotEqual(hood.streetVisitNotice, "Knock declined.")
+    }
+
+    @MainActor
+    func testComingBackAsksTheNeighborhoodAgain() async throws {
+        let box = PretendBox()
+        let (family, hood, me) = try await inANeighborhood(box)
+        await hood.loadNeighborhoodMembers()
+        XCTAssertFalse(hood.neighborhoodCan.may(.approveFamilies))
+        box.answer("/d/hood/neighborhood/members", "{\"capabilities\":{\"can_approve_families\":true},\"members\":[\(row(me, "Mine"))]}")
+        box.answer("/d/hood/neighborhood/visits", #"{"visits":[]}"#)
+        family.refreshPermissions()
+        for _ in 0..<200 where !hood.hostPendingVisits.isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(hood.neighborhoodCan.may(.approveFamilies))
+        XCTAssertEqual(hood.neighborhoodMembers.map(\.household_name), ["Mine"])
+        XCTAssertTrue(hood.hostPendingVisits.isEmpty)
+    }
+}

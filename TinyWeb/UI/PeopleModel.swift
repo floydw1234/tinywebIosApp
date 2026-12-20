@@ -8,7 +8,7 @@ protocol PeopleHost: FeatureHost {
     var groupSessions: GroupSessionManager { get }
     func persistMyMembershipKind(_ kind: String?)
     func refreshPermissions()
-    func pushFamilyRosterToNeighborhoods() async
+    var rosterPush: RosterPushModel { get }
 }
 
 extension AppModel: PeopleHost {}
@@ -202,7 +202,7 @@ public final class PeopleModel: ObservableObject, FeatureModel {
         }
         guard saved else { return }
         await loadFamilyPermissions()
-        await host?.pushFamilyRosterToNeighborhoods()
+        await host?.rosterPush.pushFamilyRosterToNeighborhoods()
     }
 
     /// Sets a member's visibility level (omits `monitored`, so
@@ -266,7 +266,7 @@ public final class PeopleModel: ObservableObject, FeatureModel {
         }
         guard saved else { return false }
         await loadFamilyPermissions()
-        await host?.pushFamilyRosterToNeighborhoods()
+        await host?.rosterPush.pushFamilyRosterToNeighborhoods()
         return true
     }
 

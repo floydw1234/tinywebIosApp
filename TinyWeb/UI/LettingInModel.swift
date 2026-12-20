@@ -11,7 +11,7 @@ protocol LettingInHost: FeatureHost {
     func enterStoreFatal(_ failure: FamilyStoreOpenException)
     func askAgainIfRefused(_ error: Error)
     func loadUsers() async
-    func pushFamilyRosterToNeighborhoods() async
+    var rosterPush: RosterPushModel { get }
 }
 
 extension AppModel: LettingInHost {}
@@ -471,7 +471,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
         joinApprovalStatus =
             "\(nearby.pending.displayName) can now open the app on their \(nearby.pending.deviceLabel)."
         await host?.loadUsers()
-        await host?.pushFamilyRosterToNeighborhoods()
+        await host?.rosterPush.pushFamilyRosterToNeighborhoods()
     }
 
     /// Plain-words failure of the last Allow attempt for one
