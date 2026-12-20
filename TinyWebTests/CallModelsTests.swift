@@ -64,33 +64,33 @@ final class CallModelsTests: XCTestCase {
     func testStartingAndBeingTheLastToLeaveAGroupCall() async throws {
         let box = PretendBox()
         let (model, me, group) = try await inAGroup(box)
-        await model.joinOrStartGroupCall(group: group)
+        await model.groupCalls.joinOrStartGroupCall(group: group)
         XCTAssertNil(model.errorMessage)
-        XCTAssertTrue(model.isInGroupCall)
-        XCTAssertEqual(model.groupCallGroupId, groupId)
+        XCTAssertTrue(model.groupCalls.isInGroupCall)
+        XCTAssertEqual(model.groupCalls.groupCallGroupId, groupId)
         XCTAssertEqual(try notes(box).map(\.kind), ["started"])
-        XCTAssertFalse(model.isMuted)
-        model.toggleGroupMute()
-        XCTAssertTrue(model.isMuted)
+        XCTAssertFalse(model.groupCalls.isMuted)
+        model.groupCalls.toggleGroupMute()
+        XCTAssertTrue(model.groupCalls.isMuted)
 
         try give(box, notes: envelopes(box, type: TinyWebContentType.groupCallNote))
-        await model.refreshGroupCallNotes()
-        XCTAssertEqual(model.liveGroupCall(for: groupId)?.participants, [me])
-        XCTAssertEqual(model.groupCallTiles.count, 1)
-        XCTAssertTrue(model.groupCallIAmStarter)
+        await model.groupCalls.refreshGroupCallNotes()
+        XCTAssertEqual(model.groupCalls.liveGroupCall(for: groupId)?.participants, [me])
+        XCTAssertEqual(model.groupCalls.groupCallTiles.count, 1)
+        XCTAssertTrue(model.groupCalls.groupCallIAmStarter)
 
         // Busy: the lobby is closed to us and another call is declined.
-        await model.joinGameRoomLobby()
+        await model.lobby.joinGameRoomLobby()
         XCTAssertEqual(model.errorMessage, "Finish your call before joining the game-room lobby.")
-        XCTAssertFalse(model.isInGameRoomLobby)
+        XCTAssertFalse(model.lobby.isInGameRoomLobby)
         model.errorMessage = nil
-        await model.handleCallSignal(invite(callId, from: try person()))
-        XCTAssertEqual(model.callPhase, .idle)
+        await model.calls.handleCallSignal(invite(callId, from: try person()))
+        XCTAssertEqual(model.calls.callPhase, .idle)
         XCTAssertEqual(try signals(box), ["decline"])
 
-        await model.leaveGroupCall()
-        XCTAssertFalse(model.isInGroupCall)
-        XCTAssertNil(model.groupCallGroupId)
+        await model.groupCalls.leaveGroupCall()
+        XCTAssertFalse(model.groupCalls.isInGroupCall)
+        XCTAssertNil(model.groupCalls.groupCallGroupId)
         XCTAssertEqual(try notes(box).map(\.kind), ["started", "left", "ended"])
         XCTAssertEqual(try notes(box).last?.participantCount, 1)
     }
@@ -99,11 +99,11 @@ final class CallModelsTests: XCTestCase {
     func testTheStarterEndsItForEveryone() async throws {
         let box = PretendBox()
         let (model, _, group) = try await inAGroup(box)
-        await model.startGroupCall(group: group, media: .voice)
+        await model.groupCalls.startGroupCall(group: group, media: .voice)
         try give(box, notes: envelopes(box, type: TinyWebContentType.groupCallNote))
-        await model.refreshGroupCallNotes()
-        await model.endGroupCallForEveryone()
-        XCTAssertFalse(model.isInGroupCall)
+        await model.groupCalls.refreshGroupCallNotes()
+        await model.groupCalls.endGroupCallForEveryone()
+        XCTAssertFalse(model.groupCalls.isInGroupCall)
         XCTAssertEqual(try notes(box).map(\.kind), ["started", "ended"])
     }
 
@@ -119,26 +119,26 @@ final class CallModelsTests: XCTestCase {
                 kind: kind, identity: who, now: at)
         }
         try give(box, notes: [note(.start, ann, now - 5), note(.join, bob, now - 4)])
-        await model.refreshGroupCallNotes()
+        await model.groupCalls.refreshGroupCallNotes()
         XCTAssertEqual(
-            model.liveGroupCall(for: groupId)?.participants,
+            model.groupCalls.liveGroupCall(for: groupId)?.participants,
             [ann.memberPubkeyHex, bob.memberPubkeyHex])
-        XCTAssertFalse(model.isInGroupCall)
+        XCTAssertFalse(model.groupCalls.isInGroupCall)
 
         let pair = try XCTUnwrap(GroupCallPairing.pairCallId(
             groupCallIdHex: callId, memberA: ann.memberPubkeyHex, memberB: bob.memberPubkeyHex))
-        await model.handleCallSignal(invite(pair, from: ann))
-        XCTAssertEqual(model.callPhase, .idle)
+        await model.calls.handleCallSignal(invite(pair, from: ann))
+        XCTAssertEqual(model.calls.callPhase, .idle)
         XCTAssertTrue(try signals(box).isEmpty)
 
-        await model.startGroupCall(group: group, media: .voice)
+        await model.groupCalls.startGroupCall(group: group, media: .voice)
         XCTAssertEqual(model.errorMessage, "A group call is already going on here — join it instead.")
-        XCTAssertFalse(model.isInGroupCall)
+        XCTAssertFalse(model.groupCalls.isInGroupCall)
 
         // Nothing left in the notes: the call is gone from the room.
         try give(box, notes: [])
-        await model.refreshGroupCallNotes()
-        XCTAssertNil(model.liveGroupCall(for: groupId))
+        await model.groupCalls.refreshGroupCallNotes()
+        XCTAssertNil(model.groupCalls.liveGroupCall(for: groupId))
     }
 
     @MainActor
@@ -146,12 +146,12 @@ final class CallModelsTests: XCTestCase {
         let box = PretendBox()
         let (model, _, group) = try await inAGroup(box)
         model.mediaPermissionRequester = { _ in false }
-        await model.startGroupCall(group: group, media: .voice)
+        await model.groupCalls.startGroupCall(group: group, media: .voice)
         XCTAssertEqual(model.errorMessage, "Microphone permission is needed for a call.")
-        await model.joinGameRoomLobby()
+        await model.lobby.joinGameRoomLobby()
         XCTAssertEqual(model.errorMessage, "Microphone permission is needed for the voice lobby.")
-        XCTAssertFalse(model.isInGroupCall)
-        XCTAssertFalse(model.isInGameRoomLobby)
+        XCTAssertFalse(model.groupCalls.isInGroupCall)
+        XCTAssertFalse(model.lobby.isInGameRoomLobby)
         XCTAssertTrue(try notes(box).isEmpty)
     }
 
@@ -161,25 +161,25 @@ final class CallModelsTests: XCTestCase {
     func testAFullLobbyTurnsYouAway() async throws {
         let box = PretendBox()
         let (model, _, _) = try await inAGroup(box)
-        XCTAssertFalse(model.isGameRoomLobbyLive)
+        XCTAssertFalse(model.lobby.isGameRoomLobbyLive)
         let rows = (0..<GameRoomLobby.maxOccupants).map {
             #"{"member_pubkey":"\#(String(repeating: "\($0)", count: 64))","device_pubkey":"\#(String(repeating: "\($0)", count: 64))"}"#
         }
         box.answer("/lobby/presence", "{\"members\":[\(rows.joined(separator: ","))]}")
-        await model.refreshGameRoomLobbyPresence()
-        XCTAssertEqual(model.gameRoomLobbyOccupants.count, GameRoomLobby.maxOccupants)
-        XCTAssertTrue(model.isGameRoomLobbyLive)
-        await model.joinGameRoomLobby()
+        await model.lobby.refreshGameRoomLobbyPresence()
+        XCTAssertEqual(model.lobby.gameRoomLobbyOccupants.count, GameRoomLobby.maxOccupants)
+        XCTAssertTrue(model.lobby.isGameRoomLobbyLive)
+        await model.lobby.joinGameRoomLobby()
         XCTAssertEqual(
             model.errorMessage,
             "The voice lobby is full — it holds up to \(GameRoomLobby.maxOccupants) people.")
-        XCTAssertFalse(model.isInGameRoomLobby)
+        XCTAssertFalse(model.lobby.isInGameRoomLobby)
 
         model.errorMessage = nil
         box.broken = ["/lobby/presence"]
-        await model.refreshGameRoomLobbyPresence()
+        await model.lobby.refreshGameRoomLobbyPresence()
         XCTAssertNotNil(model.errorMessage)
-        XCTAssertEqual(model.gameRoomLobbyOccupants.count, GameRoomLobby.maxOccupants)
+        XCTAssertEqual(model.lobby.gameRoomLobbyOccupants.count, GameRoomLobby.maxOccupants)
     }
 
     // MARK: Missed calls
@@ -192,10 +192,10 @@ final class CallModelsTests: XCTestCase {
         let now = UInt64(Date().timeIntervalSince1970)
         var old = invite(callId, from: ann)
         old.created_at = now - 3600
-        await model.handleCallSignal(old)
-        XCTAssertEqual(model.callPhase, .idle)
-        XCTAssertTrue(model.hasMissedCall(from: ann.memberPubkeyHex))
-        XCTAssertNil(model.voiceNote(forPartnerHex: ann.memberPubkeyHex))
+        await model.calls.handleCallSignal(old)
+        XCTAssertEqual(model.calls.callPhase, .idle)
+        XCTAssertTrue(model.missedCalls.hasMissedCall(from: ann.memberPubkeyHex))
+        XCTAssertNil(model.missedCalls.voiceNote(forPartnerHex: ann.memberPubkeyHex))
 
         func row(_ at: UInt64, _ blob: String) -> NodeMissedNote {
             NodeMissedNote(
@@ -205,12 +205,12 @@ final class CallModelsTests: XCTestCase {
         }
         // Too old for this miss, then one without a voice, then the one.
         try box.answer("/missed-notes", "notes", [row(now - 900, "aa"), row(now, ""), row(now, "cc")])
-        await model.refreshMissedNotes()
-        XCTAssertEqual(model.voiceNote(forPartnerHex: ann.memberPubkeyHex)?.voice_blob_id, "cc")
+        await model.missedCalls.refreshMissedNotes()
+        XCTAssertEqual(model.missedCalls.voiceNote(forPartnerHex: ann.memberPubkeyHex)?.voice_blob_id, "cc")
 
-        model.dismissMissedCall(from: ann.memberPubkeyHex)
-        XCTAssertFalse(model.hasMissedCall(from: ann.memberPubkeyHex))
-        XCTAssertNil(model.voiceNote(forPartnerHex: ann.memberPubkeyHex))
+        model.missedCalls.dismissMissedCall(from: ann.memberPubkeyHex)
+        XCTAssertFalse(model.missedCalls.hasMissedCall(from: ann.memberPubkeyHex))
+        XCTAssertNil(model.missedCalls.voiceNote(forPartnerHex: ann.memberPubkeyHex))
     }
 
     @MainActor
@@ -219,11 +219,11 @@ final class CallModelsTests: XCTestCase {
         let model = try await box.phone().model
         let ann = try person()
         let offer = VoiceNoteOffer(callIdHex: callId, partnerHex: ann.memberPubkeyHex)
-        model.voiceNoteOffer = offer
+        model.missedCalls.voiceNoteOffer = offer
         let audio = Data("sound".utf8)
-        await model.sendVoiceNote(offer: offer, audio: audio, durationSeconds: 4)
+        await model.missedCalls.sendVoiceNote(offer: offer, audio: audio, durationSeconds: 4)
         XCTAssertNil(model.errorMessage)
-        XCTAssertNil(model.voiceNoteOffer)
+        XCTAssertNil(model.missedCalls.voiceNoteOffer)
         let blob = Digests.sha256(audio).twHex
         XCTAssertEqual(box.sent.first { $0.what == "PUT /blobs/\(blob)" }?.body, audio)
         let note = try XCTUnwrap(envelopes(box, type: TinyWebContentType.missedCallNote)
@@ -248,18 +248,18 @@ final class CallModelsTests: XCTestCase {
     func testTheBoxHasThisPhonesTokenUntilItIsWithdrawn() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
-        model.pushTokenUpdated("a1b2")
+        model.wakes.pushTokenUpdated("a1b2")
         let registered = await count(box, "POST /push/register", reaches: 1)
         XCTAssertTrue(registered)
         // Coming back to the app registers again, in case it failed.
-        model.setAppActive(true)
+        model.wakes.setAppActive(true)
         let again = await count(box, "POST /push/register", reaches: 2)
         XCTAssertTrue(again)
 
-        model.pushTokenInvalidated()
+        model.wakes.pushTokenInvalidated()
         let withdrawn = await count(box, "POST /push/unregister", reaches: 1)
         XCTAssertTrue(withdrawn)
-        model.setAppActive(true)
+        model.wakes.setAppActive(true)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(box.sent.filter { $0.what == "POST /push/register" }.count, 2)
     }

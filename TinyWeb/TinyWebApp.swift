@@ -64,7 +64,9 @@ struct FamilyShell: View {
                 }
             }
         }
-        .sheet(item: $model.voiceNoteOffer) { offer in
+        .sheet(item: Binding(
+            get: { model.missedCalls.voiceNoteOffer },
+            set: { model.missedCalls.voiceNoteOffer = $0 })) { offer in
             VoiceNoteOfferSheet(model: model, offer: offer)
         }
         .onOpenURL { url in model.joining.handleRemoteInviteURL(url) }

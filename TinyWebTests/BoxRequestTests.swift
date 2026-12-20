@@ -126,7 +126,7 @@ final class BoxRequestTests: XCTestCase {
     /// a person taps may be on it.
     func testNoNewSilentStopWithoutAClient() throws {
         let stillQuiet: Set<String> = [
-            "capturedFamilyLeaveEnds", "fetchPromptDrawing", "fetchTelephoneDrawing",
+            "fetchPromptDrawing", "fetchTelephoneDrawing",
             "fetchWallPhotoImage", "loadAnnouncements", "loadBackupKeyStatus",
             "loadChores", "loadConversations", "loadCouchChat",
             "loadDirectThread", "loadEvents", "loadFamilyPermissions",

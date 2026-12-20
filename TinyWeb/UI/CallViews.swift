@@ -74,7 +74,7 @@ struct CallOverlayView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        switch model.callPhase {
+        switch model.calls.callPhase {
         case .idle:
             EmptyView()
         case .outgoing(let callId, let partnerHex, let media):
@@ -85,7 +85,7 @@ struct CallOverlayView: View {
             ) {
                 roundActionButton(
                     title: "Cancel", systemImage: "phone.down.fill",
-                    fill: .red, action: { model.endCall() }
+                    fill: .red, action: { model.calls.endCall() }
                 )
                 .accessibilityIdentifier("call.cancel.\(callId)")
             }
@@ -98,12 +98,12 @@ struct CallOverlayView: View {
                 HStack(spacing: 48) {
                     roundActionButton(
                         title: "Decline", systemImage: "phone.down.fill",
-                        fill: .red, action: { model.declineCall() }
+                        fill: .red, action: { model.calls.declineCall() }
                     )
                     roundActionButton(
                         title: "Answer", systemImage: "phone.fill",
                         fill: .green,
-                        action: { Task { await model.answerCall() } }
+                        action: { Task { await model.calls.answerCall() } }
                     )
                 }
             }
@@ -114,7 +114,7 @@ struct CallOverlayView: View {
             ) {
                 roundActionButton(
                     title: "End call", systemImage: "phone.down.fill",
-                    fill: .red, action: { model.endCall() }
+                    fill: .red, action: { model.calls.endCall() }
                 )
                 .accessibilityIdentifier("call.cancel.\(callId)")
             }
@@ -285,12 +285,12 @@ struct InCallView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if media == .video, let remote = model.remoteVideoTrack {
+            if media == .video, let remote = model.calls.remoteVideoTrack {
                 RTCVideoViewWrapper(track: remote).ignoresSafeArea()
             }
             VStack(spacing: 0) {
                 header
-                if media == .video, let local = model.localVideoTrack {
+                if media == .video, let local = model.calls.localVideoTrack {
                     HStack {
                         Spacer()
                         RTCVideoViewWrapper(track: local)
@@ -320,12 +320,12 @@ struct InCallView: View {
             Text(model.userName(forPubkeyHex: partnerHex))
                 .font(.title3).bold().foregroundStyle(.white)
                 .lineLimit(1)
-            Text(model.isReconnecting ? "Reconnecting…" : "In call")
+            Text(model.calls.isReconnecting ? "Reconnecting…" : "In call")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.75))
-            Text(model.callQuality.label)
+            Text(model.calls.callQuality.label)
                 .font(.caption).foregroundStyle(.white.opacity(0.6))
                 .accessibilityIdentifier("call.quality")
-            if model.isReconnecting {
+            if model.calls.isReconnecting {
                 Text("Reconnecting…")
                     .font(.caption).bold().foregroundStyle(.white)
                     .padding(.horizontal, 10).padding(.vertical, 4)
@@ -345,9 +345,9 @@ struct InCallView: View {
     /// a 375pt-wide screen with margin to spare.
     private var controls: some View {
         let items = CallControls.items(
-            isMuted: model.isMuted,
-            isSpeakerOn: model.isSpeakerOn,
-            isCameraOn: model.isCameraOn,
+            isMuted: model.calls.isMuted,
+            isSpeakerOn: model.calls.isSpeakerOn,
+            isCameraOn: model.calls.isCameraOn,
             media: media
         )
         let size = CallControls.buttonSize(
@@ -389,11 +389,11 @@ struct InCallView: View {
 
     private func perform(_ kind: CallControlItem.Kind) {
         switch kind {
-        case .mute: model.toggleMute()
-        case .speaker: model.toggleSpeaker()
-        case .camera: model.toggleCamera()
-        case .flip: model.flipCamera()
-        case .end: model.endCall()
+        case .mute: model.calls.toggleMute()
+        case .speaker: model.calls.toggleSpeaker()
+        case .camera: model.calls.toggleCamera()
+        case .flip: model.calls.flipCamera()
+        case .end: model.calls.endCall()
         }
     }
 }
@@ -405,21 +405,21 @@ struct MissedCallBanner: View {
     let partnerHex: String
 
     var body: some View {
-        if model.hasMissedCall(from: partnerHex) {
+        if model.missedCalls.hasMissedCall(from: partnerHex) {
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
                     Image(systemName: "phone.missed.fill").foregroundStyle(.red)
                     Text("Missed call").font(.subheadline).bold()
                     Spacer()
                     Button("Call back") {
-                        Task { await model.startCall(partnerHex: partnerHex, media: .voice) }
+                        Task { await model.calls.startCall(partnerHex: partnerHex, media: .voice) }
                     }
                     .buttonStyle(.glass)
-                    Button("Dismiss") { model.dismissMissedCall(from: partnerHex) }
+                    Button("Dismiss") { model.missedCalls.dismissMissedCall(from: partnerHex) }
                         .buttonStyle(.glass)
                 }
-                if let note = model.voiceNote(forPartnerHex: partnerHex) {
-                    VoiceNoteRow(model: model, player: model.voiceNotePlayer, note: note)
+                if let note = model.missedCalls.voiceNote(forPartnerHex: partnerHex) {
+                    VoiceNoteRow(model: model, player: model.missedCalls.voiceNotePlayer, note: note)
                 }
             }
             .padding(12)

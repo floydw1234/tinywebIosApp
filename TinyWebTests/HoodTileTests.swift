@@ -126,7 +126,7 @@ final class HoodTileTests: XCTestCase {
         await model.bootstrap()
         // The family's own call check runs every 2s; only the
         // neighborhood's requests are counted here.
-        model.stopCallPolling()
+        model.calls.stopCallPolling()
         seen.paths.removeAll()
         let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
         await hood.refreshAll()

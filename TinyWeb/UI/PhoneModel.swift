@@ -55,20 +55,20 @@ public final class PhoneModel: ObservableObject {
         }
         voIPPushManager.onTokenInvalidated = { [weak self] in
             Task { @MainActor in
-                self?.models.values.forEach { $0.pushTokenInvalidated() }
+                self?.models.values.forEach { $0.wakes.pushTokenInvalidated() }
             }
         }
         voIPPushManager.wakeHandler = { [weak self] in
             await self?.handleVoIPWake() ?? .reportPlaceholder
         }
         voIPPushManager.onAnswer = { [weak self] callId in
-            Task { @MainActor in self?.modelWithCall.answerFromCallKit(callId: callId) }
+            Task { @MainActor in self?.modelWithCall.calls.answerFromCallKit(callId: callId) }
         }
         voIPPushManager.onEnd = { [weak self] callId in
-            Task { @MainActor in self?.modelWithCall.endFromCallKit(callId: callId) }
+            Task { @MainActor in self?.modelWithCall.calls.endFromCallKit(callId: callId) }
         }
         voIPPushManager.onProviderReset = { [weak self] in
-            Task { @MainActor in self?.modelWithCall.callKitWasReset() }
+            Task { @MainActor in self?.modelWithCall.calls.callKitWasReset() }
         }
     }
 
@@ -217,10 +217,10 @@ public final class PhoneModel: ObservableObject {
     /// family that is not on screen can wake the phone too.
     private func pushTokenUpdated(_ hex: String) {
         guard model.storeFatalMessage == nil else { return }
-        model.pushTokenUpdated(hex)
+        model.wakes.pushTokenUpdated(hex)
         for record in enrolledFamilies where record.id != model.familyId {
             if let existing = models[record.id] {
-                existing.pushTokenUpdated(hex)
+                existing.wakes.pushTokenUpdated(hex)
             } else {
                 // Registers the phone's current token as it connects.
                 _ = familyModel(for: record)
@@ -237,8 +237,8 @@ public final class PhoneModel: ObservableObject {
             // What this person may do could have changed meanwhile.
             model.refreshPermissions()
         }
-        model.setAppActive(active)
-        for other in models.values where other !== model { other.setAppActive(active) }
+        model.wakes.setAppActive(active)
+        for other in models.values where other !== model { other.wakes.setAppActive(active) }
     }
 
     private var modelWithCall: AppModel { callModel ?? model }
@@ -250,13 +250,13 @@ public final class PhoneModel: ObservableObject {
     /// A family's call began, moved on, or ended. One that is not on
     /// screen listens to its box only while its call lasts.
     func callPhaseChanged(in family: AppModel) {
-        if family.callPhase.isActive, family !== model {
+        if family.calls.callPhase.isActive, family !== model {
             guard callModel !== family else { return }
             callModel = family
-            family.startCallPolling()
-        } else if !family.callPhase.isActive, callModel === family {
+            family.calls.startCallPolling()
+        } else if !family.calls.callPhase.isActive, callModel === family {
             callModel = nil
-            if family !== model { family.stopCallPolling() }
+            if family !== model { family.calls.stopCallPolling() }
         }
     }
 
@@ -265,7 +265,7 @@ public final class PhoneModel: ObservableObject {
     /// cannot be reached delays nobody. The family whose box holds
     /// the live invite rings, with its own people and its own keys.
     public func handleVoIPWake() async -> WakeDecision {
-        guard model.storeFatalMessage == nil else { return await model.handleVoIPWake() }
+        guard model.storeFatalMessage == nil else { return await model.wakes.handleVoIPWake() }
         // A family already in a call answers first (a repeat of its
         // own invite), then the one on screen, then the others.
         var asked = [model]
@@ -281,7 +281,7 @@ public final class PhoneModel: ObservableObject {
             of: (Int, [NodeCallSignal]?).self
         ) { group -> [Int: [NodeCallSignal]] in
             for (index, family) in order.enumerated() {
-                group.addTask { (index, await family.fetchWakeSignals()) }
+                group.addTask { (index, await family.wakes.fetchWakeSignals()) }
             }
             var fetched: [Int: [NodeCallSignal]] = [:]
             for await (index, found) in group { fetched[index] = found }
@@ -289,7 +289,7 @@ public final class PhoneModel: ObservableObject {
         }
         for (index, family) in order.enumerated() {
             guard let found = signals[index] else { continue }
-            let decision = await family.ringFromWake(found)
+            let decision = await family.wakes.ringFromWake(found)
             if case .reportPlaceholder = decision { continue }
             return decision
         }

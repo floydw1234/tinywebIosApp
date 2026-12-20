@@ -3,7 +3,6 @@ import Combine
 import Foundation
 import os
 import UIKit
-import WebRTC
 
 /// Which top-level shell the app shows. Joining is a gate,
 /// not a tab: before enrollment the gate fills the screen,
@@ -143,6 +142,11 @@ public final class AppModel: ObservableObject {
     public let lettingIn: LettingInModel
     public let joining = JoiningModel()
     public let messages = MessagesModel()
+    public let calls = CallsModel()
+    public let groupCalls = GroupCallsModel()
+    public let lobby = LobbyModel()
+    public let missedCalls = MissedCallsModel()
+    let wakes = WakesModel()
     private var featureCancellables = Set<AnyCancellable>()
 
     // What this phone's person may do, as the box last said (people,
@@ -415,132 +419,21 @@ public final class AppModel: ObservableObject {
     private static let storeLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "FamilyStore")
 
-    // Calls (1:1 voice/video on the call-signal rails)
-    @Published public var callPhase: CallPhase = .idle {
-        didSet { phone?.callPhaseChanged(in: self) }
-    }
-    @Published public private(set) var isMuted = false
-    @Published public private(set) var isSpeakerOn = false
-    @Published public private(set) var isCameraOn = true
-    @Published public private(set) var localVideoTrack: RTCVideoTrack?
-    @Published public private(set) var remoteVideoTrack: RTCVideoTrack?
-    public let missedCallStore = MissedCallStore()
-    @Published public var missedNotes: [NodeMissedNote] = []
-    @Published public var voiceNoteOffer: VoiceNoteOffer?
-    public let voiceNotePlayer = VoiceNotePlayer()
+    // What every kind of call shares (see `CallPlumbing`).
     /// The phone's PushKit + CallKit, shared by its families;
     /// `PhoneModel` wires its hooks.
     public let voIPPushManager: VoIPPushManager
-    /// Token that arrived before enrollment existed; registered
-    /// as soon as a signed client is built.
-    private var pendingPushTokenHex: String?
-    private var callEngine: CallEngine?
-    private var callPollTask: Task<Void, Never>?
-    private var callRingTask: Task<Void, Never>?
-    private var callCursor: UInt64 = 0
-    /// Signals already handled; the poll steps its `since` back
-    /// one second from `callCursor` (see `Calls.pollSince`), so
-    /// re-delivered signals from that second are skipped here.
-    private var handledCallSignals = CallSignalHandledSet()
-    /// Call id whose answer is already in flight. Claimed
-    /// synchronously at the top of `answerCall` (before any
-    /// await), so a second tap — or a CallKit answer racing an
-    /// in-app answer — can never post a second accept or create
-    /// a second peer connection for the same call. Cleared when
-    /// the call is torn down, or when answering is abandoned
-    /// before the call leaves the ringing phase (e.g. a denied
-    /// microphone permission, where a retry must stay possible).
-    private var answeringCallIdHex: String?
-    /// True while an outgoing call is being set up. `startCall`
-    /// only leaves `.idle` after permission and device lookups,
-    /// so without this claim a double-tap in that window would
-    /// post two invites under two different call ids.
-    private var isStartingOutgoingCall = false
-    /// Test seams (nil in production): a counting factory lets
-    /// tests assert exactly one peer connection is created, and
-    /// a permission stub avoids the system permission prompt.
-    var callEngineFactory: (() -> CallEngine)?
+    /// Test seam (nil in production): avoids the system permission
+    /// prompt.
     var mediaPermissionRequester: ((AVMediaType) async -> Bool)?
-    private var activeCallIdHex: String?
-    private var activePeerMemberHex: String?
-    private var activePeerDeviceHex: String?
-    /// Every device of the partner this outgoing call invited
-    /// (same call_id to each). A decline from one device must
-    /// not end the call while another is still ringing.
-    private var invitedPeerDeviceHexes: [String] = []
-    private var declinedPeerDeviceHexes: Set<String> = []
-    /// The device whose `accept` pinned this call, once accepted.
-    /// Later candidates from any other device are dropped.
-    private var acceptedPeerDeviceHex: String?
-    private var pendingOfferSDP: String?
-    private var pendingOfferFingerprint: String?
-    private var pendingOfferFromDeviceHex: String?
-    private var queuedCandidates: [String] = []
-    /// Local candidates gathered before the call was addressed
-    /// (peer/call id not set yet); flushed as soon as it is.
-    private var queuedLocalCandidates: [String] = []
-    /// Remote candidates that arrived before their invite,
-    /// with sender device + arrival second so stale entries can
-    /// expire (ring window) and per-call entries can be capped
-    /// instead of growing for the life of the process.
-    private var earlyRemoteCandidates: [String: [(payload: String, fromDevice: String, createdAt: UInt64)]] = [:]
-    private static let maxEarlyCandidatesPerCall = 32
-    private var localCandidatesSent = 0
-    private var remoteCandidatesReceived = 0
-    private var callConnected = false
-    /// Shown in the call screen while ICE is recovering; the
-    /// call itself stays up (same call id, media continues).
-    @Published public private(set) var isReconnecting = false
-    /// Latest sampled connection quality, for the call screen.
-    @Published public private(set) var callQuality: CallQuality = .good
     /// TURN credentials cached per family (`FamilyStateManifest`
     /// owns the map): one family's relay servers can never be
     /// served to another family's call setup.
     public let turnCaches = FamilyStateManifest.TurnCaches()
-    private var restartMachine = CallRestartStateMachine(isCaller: true)
-    private var isOriginalCaller = true
-    private var reconnectTask: Task<Void, Never>?
-    private var restartOfferTask: Task<Void, Never>?
-    private var callStatsTask: Task<Void, Never>?
-    private var callStartedAt: Date?
-    private var lastCallStats: CallStatsSnapshot?
-    private var callStatsPosted = false
-    private static let callsLog = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Calls")
     private var householdDeviceCache: [String: [String]] = [:]
     @Published public private(set) var householdMembers: [HouseholdMember] = []
 
     public let announcementDismissStore: AnnouncementDismissStore
-
-    // Group calls (mesh v1): rosters folded from group-session
-    // notes, plus my per-pair engines while I am in a call.
-    /// Folded rosters by group id hex, in start order.
-    @Published public private(set) var groupCallRostersByGroup: [String: [GroupCallRoster]] = [:]
-    /// My mesh state while in a group call; nil when not in one.
-    @Published public private(set) var groupCallMesh: GroupCallMesh?
-    /// The group my current group call belongs to.
-    @Published public private(set) var groupCallGroupId: String?
-    @Published public private(set) var groupCallMedia: CallMedia = .voice
-    /// Remote video tracks by peer member hex, for the tile grid.
-    @Published public private(set) var groupCallRemoteTracks: [String: RTCVideoTrack] = [:]
-    private var groupCallEngines: [String: CallEngine] = [:]
-    /// The group call's one shared camera source (H18), created
-    /// when a video group call starts/joins and fanned out to
-    /// every pair engine; self-preview reads its stable track.
-    private var groupSharedVideo: SharedLocalVideo?
-    private var groupCallPeerDeviceHex: [String: String] = [:]
-    private var groupCallPendingOffers: [String: (sdp: String, fingerprint: String, fromDeviceHex: String)] = [:]
-    private var groupCallQueuedCandidates: [String: [String]] = [:]
-    private var groupCallRestartMachines: [String: CallRestartStateMachine] = [:]
-    private var groupCallStartedAt: Date?
-
-    // Game-room voice lobby (177/178 + LobbySession; not a call).
-    @Published public private(set) var gameRoomLobbyOccupants: [NodeLobbyOccupant] = []
-    @Published public private(set) var isInGameRoomLobby = false
-    @Published public private(set) var gameRoomLobbyMuted = false
-    private var gameRoomLobbySession: LobbySession!
-    private static let lobbyLog = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Lobby")
 
     /// The unsuffixed group-session file. No family is bound to it:
     /// it names the per-family files (`groupStateFile(for:)`), and
@@ -628,6 +521,11 @@ public final class AppModel: ObservableObject {
         lettingIn.host = self
         joining.host = self
         messages.host = self
+        calls.host = self
+        groupCalls.host = self
+        lobby.host = self
+        missedCalls.host = self
+        wakes.host = self
         Publishers.MergeMany(
             gameRoom.objectWillChange, choreChart.objectWillChange,
             calendar.objectWillChange, intercom.objectWillChange,
@@ -635,25 +533,11 @@ public final class AppModel: ObservableObject {
             location.objectWillChange, deviceList.objectWillChange,
             backup.objectWillChange, people.objectWillChange,
             remoteInvites.objectWillChange, lettingIn.objectWillChange,
-            joining.objectWillChange, messages.objectWillChange)
+            joining.objectWillChange, messages.objectWillChange,
+            calls.objectWillChange, groupCalls.objectWillChange,
+            lobby.objectWillChange, missedCalls.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
-        gameRoomLobbySession = LobbySession(
-            client: { [weak self] in self?.signedClient },
-            identity: { [weak self] in
-                guard let self else { return nil }
-                return try? self.activeIdentity()
-            },
-            iceServers: { [weak self] in
-                await self?.relayIceServers() ?? CallIceConfiguration.servers(relay: [])
-            },
-            onError: { [weak self] message in
-                // A leave that fails after the lobby was left is
-                // nothing the person can act on.
-                guard let self, self.isInGameRoomLobby else { return }
-                self.errorMessage = message
-            }
-        )
         // A neighborhood model shares its family's sessions, and
         // letting people in is the family model's job.
         if neighborhood == nil {
@@ -723,7 +607,7 @@ public final class AppModel: ObservableObject {
             familyId: familyId)
         phone = other.phone
         refreshStepSleep = other.refreshStepSleep
-        callEngineFactory = other.callEngineFactory
+        calls.callEngineFactory = other.calls.callEngineFactory
         mediaPermissionRequester = other.mediaPermissionRequester
     }
 
@@ -736,7 +620,7 @@ public final class AppModel: ObservableObject {
         switch activeFamily?.meta.phase {
         case .enrolled:
             joining.statusText = "Enrolled."
-            if signedClient == nil { buildSignedClient() } else { startCallPolling() }
+            if signedClient == nil { buildSignedClient() } else { calls.startCallPolling() }
         case .pending:
             joining.statusText = "Waiting for a parent to let you in…"
         case .keys:
@@ -779,19 +663,15 @@ public final class AppModel: ObservableObject {
 
     private func stopEngines() {
         joining.cancelPolling()
-        stopCallPolling()
+        calls.stopCallPolling()
         gameRoom.stopGamePolling()
         joining.stopJoinerPresence()
         lettingIn.stopNearbyPresenceScan()
         lettingIn.stopParentInvite()
-        if callPhase.isActive || activeCallIdHex != nil {
-            teardownCall(reason: "family left")
-        }
-        teardownGroupCallLocally()
-        if gameRoomLobbySession.isJoined {
-            Task { await gameRoomLobbySession.leave() }
-        }
-        voiceNotePlayer.stop()
+        calls.familyLeft()
+        groupCalls.teardownGroupCallLocally()
+        lobby.familyLeft()
+        missedCalls.voiceNotePlayer.stop()
         tv.cancelTVStandbyAutoOff()
     }
 
@@ -799,18 +679,21 @@ public final class AppModel: ObservableObject {
     /// leave, group-call leave and the 1:1 end signal. Each is a
     /// no-op when its engine is idle.
     func leaveLiveEngines() async {
-        if isInGameRoomLobby {
-            await leaveGameRoomLobby()
+        if lobby.isInGameRoomLobby {
+            await lobby.leaveGameRoomLobby()
         }
-        if groupCallMesh != nil {
-            await leaveGroupCall()
+        if groupCalls.isInGroupCall {
+            await groupCalls.leaveGroupCall()
         }
-        if callPhase.isActive {
-            await sendSignalToPeer(kind: "end")
-        }
+        await calls.tellPeerItEnded()
     }
 
-    var isInAnyCall: Bool { callPhase.isActive || groupCallMesh != nil }
+    var isInAnyCall: Bool { calls.callPhase.isActive || groupCalls.isInGroupCall }
+
+    /// The phone takes one call at a time, whichever family has it.
+    var isBusyWithACall: Bool { isInAnyCall || phone?.hasCall(outside: self) == true }
+
+    func callPhaseChanged() { phone?.callPhaseChanged(in: self) }
 
     /// The family switcher and Settings act on the phone's list of
     /// families, which `PhoneModel` owns.
@@ -1205,77 +1088,10 @@ public final class AppModel: ObservableObject {
             RefreshStepContext.record(error: error, message: warningMessage)
             refreshHouseBadges()
         }
-        await refreshMissedNotes()
+        await missedCalls.refreshMissedNotes()
     }
 
-    // MARK: Missed-call voice notes
-
-    /// Fetches the missed-call notes addressed to me (newest
-    /// first). Failures are silent: the room banner simply
-    /// shows the plain local missed-call note, with no voice
-    /// attachment.
-    public func refreshMissedNotes() async {
-        guard let client = signedClient else { return }
-        do {
-            missedNotes = try await client.getMissedNotes()
-        } catch {
-            Self.callsLog.error("Missed-note fetch failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    /// The voice note attached to the missed call showing in
-    /// this person's room, if the caller left one around the
-    /// time of the miss. Matched by caller and time: the
-    /// caller posts the note seconds after the call ends,
-    /// while my missed mark lands when the ring times out or
-    /// I decline, so the window runs either side of the mark.
-    public func voiceNote(forPartnerHex partnerHex: String) -> NodeMissedNote? {
-        guard let familyId = houseFamilyId,
-              let missedAt = missedCallStore.missedAt(familyId: familyId, memberHex: partnerHex)
-        else { return nil }
-        let mark = UInt64(missedAt.timeIntervalSince1970)
-        return missedNotes.first {
-            $0.caller_member_pubkey == partnerHex && $0.hasVoice
-                && $0.created_at + 300 >= mark && $0.created_at <= mark + 3600
-        }
-    }
-
-    /// Plays or stops the voice note on a missed-call banner.
-    public func toggleVoiceNotePlayback(_ note: NodeMissedNote) {
-        if voiceNotePlayer.playingCallId == note.call_id {
-            voiceNotePlayer.stop()
-            return
-        }
-        Task {
-            await request { client in
-                let data = try await client.fetchBlob(blobId: note.voice_blob_id)
-                voiceNotePlayer.play(data: data, callId: note.call_id)
-            }
-        }
-    }
-
-    /// Uploads the recording as a blob and posts the signed
-    /// missed-call note that carries it. The offer clears
-    /// either way; a failure surfaces in plain words.
-    public func sendVoiceNote(offer: VoiceNoteOffer, audio: Data, durationSeconds: UInt64) async {
-        defer { voiceNoteOffer = nil }
-        await request { client in
-            let identity = try activeIdentity()
-            let blobIdHex = try await client.uploadBlob(audio)
-            let bytes = try MissedNotes.buildEnvelope(
-                callId: try TinyWebHex.decode(offer.callIdHex),
-                calleeMemberPubkey: try TinyWebHex.decode(offer.partnerHex),
-                voiceBlobId: try TinyWebHex.decode(blobIdHex),
-                voiceDurationSeconds: durationSeconds,
-                voiceFormat: "m4a",
-                identity: identity
-            )
-            try await client.submitContent(bytes)
-            Self.callsLog.info("Voice note left in a room (call \(String(offer.callIdHex.prefix(8)), privacy: .public))")
-        }
-    }
-
-    public func dismissVoiceNoteOffer() { voiceNoteOffer = nil }
+    // MARK: Who this phone is, and the banners
 
     public var pairingCode: String? { meta?.code }
 
@@ -1372,14 +1188,14 @@ public final class AppModel: ObservableObject {
         Self.storeLog.error(
             "family store could not be opened; blocking: \(failure.causeDescription, privacy: .public)")
         joining.cancelPolling()
-        stopCallPolling()
+        calls.stopCallPolling()
         gameRoom.stopGamePolling()
         lettingIn.stopParentInvite()
         joining.stopJoinerPresence()
         lettingIn.stopNearbyPresenceScan()
         locationPublisher.stop()
         signedClient = nil
-        voiceNoteOffer = nil
+        missedCalls.voiceNoteOffer = nil
         errorMessage = nil
         storeFatalMessage = FamilyStoreOpenException.blockingMessage
     }
@@ -1500,15 +1316,12 @@ public final class AppModel: ObservableObject {
             // A rebuild can follow a healed TLS pin, which the
             // neighborhood clients carry too.
             for hood in neighborhoodModels.values { hood.buildSignedClient() }
-            if isOnScreen { startCallPolling() }
+            if isOnScreen { calls.startCallPolling() }
             phone?.applyLocationSharing()
             // Enrollment now exists: register any token that
             // arrived earlier, and re-register the current one
             // (every launch, every family switch, token change).
-            if let hex = voIPPushManager.currentTokenHex ?? pendingPushTokenHex {
-                pendingPushTokenHex = hex
-                registerPendingPushToken()
-            }
+            wakes.registerCurrentPushToken()
         } catch { surface(error) }
     }
 
@@ -1707,8 +1520,8 @@ public final class AppModel: ObservableObject {
         // The persisted parent invite dies with the manifest erase
         // below; a merely closed card keeps it (see
         // `stopParentInvite`).
-        if let leaveEnds {
-            Task { await Self.postCapturedFamilyLeaveEnds(leaveEnds) }
+        if !leaveEnds.isEmpty {
+            Task { for end in leaveEnds { await end.post() } }
         }
         leaveScreen()
         retire()
@@ -1723,71 +1536,13 @@ public final class AppModel: ObservableObject {
         phone?.familyLeft(self)
     }
 
-    /// End signals captured under the family being left: the 1:1
+    /// End signals for every call of the family being left: the 1:1
     /// call (when addressed) and every group pair, each with the
-    /// client+identity that owned them at capture time.
-    private struct CapturedFamilyLeaveEnds {
-        struct End {
-            var client: TinyWebClient
-            var identity: TinyWebIdentity
-            var callId: Data
-            var toMember: Data
-            var toDevice: Data
-        }
-        var ends: [End] = []
-    }
-
-    private func capturedFamilyLeaveEnds() -> CapturedFamilyLeaveEnds? {
-        guard let client = signedClient,
-              let identity = try? activeIdentity() else { return nil }
-        var snapshot = CapturedFamilyLeaveEnds()
-        if callPhase.isActive,
-           let activeCallIdHex, let activePeerMemberHex, let activePeerDeviceHex,
-           let callId = try? TinyWebHex.decode(activeCallIdHex),
-           let toMember = try? TinyWebHex.decode(activePeerMemberHex),
-           let toDevice = try? TinyWebHex.decode(activePeerDeviceHex) {
-            snapshot.ends.append(CapturedFamilyLeaveEnds.End(
-                client: client, identity: identity, callId: callId,
-                toMember: toMember, toDevice: toDevice))
-        }
-        if let mesh = groupCallMesh {
-            for pairId in mesh.pairCallIds {
-                guard let peer = mesh.peerByPair[pairId],
-                      let pairData = try? TinyWebHex.decode(pairId),
-                      let memberData = try? TinyWebHex.decode(peer) else { continue }
-                let deviceHex = groupCallPeerDeviceHex[pairId]
-                    ?? activeFamilyId.flatMap { familyId in
-                        householdDeviceCache[FamilyStateManifest.blobCacheKey(
-                            familyId: familyId, blobId: peer)]?.first
-                    }
-                guard let deviceHex,
-                      let deviceData = try? TinyWebHex.decode(deviceHex) else { continue }
-                snapshot.ends.append(CapturedFamilyLeaveEnds.End(
-                    client: client, identity: identity, callId: pairData,
-                    toMember: memberData, toDevice: deviceData))
-            }
-        }
-        return snapshot.ends.isEmpty ? nil : snapshot
-    }
-
-    /// Posts captured end signals. Failures are logged, never
-    /// surfaced: the family is already forgotten locally and the
-    /// old box converges without them.
-    private static func postCapturedFamilyLeaveEnds(
-        _ snapshot: CapturedFamilyLeaveEnds
-    ) async {
-        for end in snapshot.ends {
-            do {
-                let bytes = try Calls.buildSignalEnvelope(
-                    callId: end.callId, kind: "end",
-                    toMemberPubkey: end.toMember, toDevicePubkey: end.toDevice,
-                    mediaFingerprint: "", payload: "", identity: end.identity)
-                try await end.client.submitCallSignal(bytes)
-            } catch {
-                Self.callsLog.error(
-                    "Family-leave end signal could not be sent: \(error.localizedDescription, privacy: .public)")
-            }
-        }
+    /// client and identity that own them now.
+    private func capturedFamilyLeaveEnds() -> [CallLeaveEnd] {
+        guard let client = signedClient, let identity = try? activeIdentity() else { return [] }
+        return calls.leaveEnds(client: client, identity: identity)
+            + groupCalls.leaveEnds(client: client, identity: identity)
     }
 
     // MARK: Refresh
@@ -1971,6 +1726,9 @@ public final class AppModel: ObservableObject {
             selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
         }
     }
+
+    /// A wake fetched the people before anything else had.
+    func tookUsers(_ fetched: [NodeUser]) { users = fetched }
 
     public func loadUsers() async {
         guard let client = signedClient else { return }
@@ -3027,329 +2785,7 @@ public final class AppModel: ObservableObject {
         monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
     }
 
-    // MARK: Calls (1:1 voice/video)
-
-    public func hasMissedCall(from memberHex: String) -> Bool {
-        guard let familyId = houseFamilyId else { return false }
-        return missedCallStore.hasMissed(familyId: familyId, memberHex: memberHex)
-    }
-
-    public func dismissMissedCall(from memberHex: String) {
-        guard let familyId = houseFamilyId else { return }
-        missedCallStore.clear(familyId: familyId, memberHex: memberHex)
-        objectWillChange.send()
-    }
-
-    private func markMissedCall(from memberHex: String) {
-        guard let familyId = houseFamilyId else { return }
-        missedCallStore.markMissed(familyId: familyId, memberHex: memberHex)
-        objectWillChange.send()
-    }
-
-    /// Polls GET /calls/signals every ~2s while foregrounded and
-    /// enrolled (1s while ringing/in a call). Started when the
-    /// signed client is built; the cursor only moves forward.
-    public func startCallPolling() {
-        callPollTask?.cancel()
-        if callCursor == 0 {
-            // Cold start: look back over the whole ring window.
-            // Starting at launch time would silently skip the
-            // invite that woke a locked phone moments earlier.
-            callCursor = Calls.coldStartPollCursor(
-                now: UInt64(Date().timeIntervalSince1970))
-        }
-        callPollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await self.pollCallSignalsOnce()
-                let interval: UInt64 = self.callPhase.isActive ? 1_000_000_000 : 2_000_000_000
-                try? await Task.sleep(nanoseconds: interval)
-            }
-        }
-    }
-
-    public func stopCallPolling() {
-        callPollTask?.cancel()
-        callPollTask = nil
-    }
-
-    /// One poll pass; exposed for tests.
-    public func pollCallSignalsOnce() async {
-        guard let client = signedClient else { return }
-        do {
-            let signals = try await client.getCallSignals(
-                since: Calls.pollSince(forCursor: callCursor))
-            for signal in signals {
-                if signal.created_at > callCursor { callCursor = signal.created_at }
-                guard handledCallSignals.markIfNew(signal) else { continue }
-                await handleCallSignal(signal)
-            }
-        } catch let failure as FamilyStoreOpenException {
-            Self.callsLog.error("Call signal poll halted: family store could not be opened; blocking")
-            enterStoreFatal(failure)
-        } catch {
-            // Signaling poll failures stay quiet in the banner;
-            // the next pass retries in ~2s — but they are logged,
-            // never swallowed: a persistent failure (revoked
-            // device, auth drift) must be visible somewhere.
-            Self.callsLog.error("Call signal poll failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    // MARK: VoIP push registration + CallKit wakes
-
-    /// A PushKit token arrived or rotated. Kept until enrollment
-    /// exists, then registered with the box; before that there is
-    /// nobody to register as.
-    func pushTokenUpdated(_ hex: String) {
-        pendingPushTokenHex = hex
-        VoIPPushManager.log.info("Push token pending registration, prefix \(PushWake.tokenPrefix(hex), privacy: .public)")
-        registerPendingPushToken()
-    }
-
-    func pushTokenInvalidated() {
-        pendingPushTokenHex = nil
-        guard let client = signedClient else { return }
-        Task {
-            do {
-                try await client.unregisterPushToken()
-                VoIPPushManager.log.info("Push registration removed after token invalidation")
-            } catch {
-                VoIPPushManager.log.error("Push unregister failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-    }
-
-    /// Registers the pending token when a signed client exists;
-    /// a no-op before enrollment. Failures are logged, never
-    /// shown — the next launch or token change retries.
-    private func registerPendingPushToken() {
-        guard storeFatalMessage == nil else {
-            VoIPPushManager.log.error("Push registration refused: family store could not be opened")
-            return
-        }
-        guard let hex = pendingPushTokenHex, let client = signedClient else { return }
-        Task {
-            do {
-                try await client.registerPushToken(tokenHex: hex)
-                VoIPPushManager.log.info("Push token registered, prefix \(PushWake.tokenPrefix(hex), privacy: .public)")
-            } catch {
-                VoIPPushManager.log.error("Push register failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-    }
-
-    /// Runs one wake-window operation with a hard timeout:
-    /// whichever finishes first wins, and a timeout throws so
-    /// the caller falls back to a placeholder report in time.
-    private func withWakeTimeout<T>(
-        _ operation: @escaping () async throws -> T
-    ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(
-                    nanoseconds: UInt64(PushWake.wakeFetchTimeoutSeconds * 1_000_000_000))
-                throw TinyWebClientError.transport("wake fetch timed out")
-            }
-            guard let first = try await group.next() else {
-                throw TinyWebClientError.transport("wake fetch timed out")
-            }
-            group.cancelAll()
-            return first
-        }
-    }
-
-    /// One VoIP wake as this family alone sees it. `PhoneModel`
-    /// runs the same two halves across every family.
-    public func handleVoIPWake() async -> WakeDecision {
-        guard let signals = await fetchWakeSignals() else { return .reportPlaceholder }
-        return await ringFromWake(signals)
-    }
-
-    /// First half of a wake: the call signals waiting at this
-    /// family's box, or nil when it could not be asked.
-    func fetchWakeSignals() async -> [NodeCallSignal]? {
-        Self.callsLog.info("Wake received in the app at \(Date().timeIntervalSince1970, privacy: .public)")
-        // Unreadable store: refuse before any identity read or wire
-        // fetch. CallKit still requires a report inside the wake
-        // window, so the refusal takes the placeholder form.
-        guard storeFatalMessage == nil else {
-            VoIPPushManager.log.error("Wake refused: family store could not be opened; reporting a placeholder call")
-            Self.callsLog.error("Wake refused on family-store fatal; reporting a placeholder call")
-            return nil
-        }
-        // Can this woken process read its own identity? The
-        // Keychain class is after-first-unlock, so a normally
-        // locked phone can; log the answer either way and never
-        // let a failure here decline anything.
-        let keysReadable: Bool
-        do {
-            _ = try activeIdentity()
-            keysReadable = true
-        } catch {
-            keysReadable = false
-            Self.callsLog.error("Identity keys not readable on wake: \(error.localizedDescription, privacy: .public)")
-        }
-        Self.callsLog.info("Identity keys readable on wake: \(keysReadable, privacy: .public)")
-        // A VoIP cold launch can reach the wake before
-        // bootstrap built the signed client; build it here
-        // instead of reporting a placeholder over a real invite.
-        if signedClient == nil {
-            buildSignedClient()
-        }
-        guard let client = signedClient else {
-            let why = configuration.baseURL == nil
-                ? "with no family box URL configured"
-                : "before enrollment"
-            VoIPPushManager.log.info("Wake arrived \(why, privacy: .public); fetched 0 signals, 0 invites; reporting a placeholder call")
-            Self.callsLog.info("Wake found no signed connection; reporting a placeholder call")
-            return nil
-        }
-        // Pending list from the ring window, never the poll
-        // cursor (the launch/foreground poll may already have
-        // advanced past the invite that caused this wake) and
-        // never since 0: unbounded history work inside the VoIP
-        // window grows with the box's signal history. The fetch
-        // is also time-bounded; on expiry the wake reports a
-        // placeholder instead of arriving late at CallKit.
-        let wakeSince = Calls.coldStartPollCursor(
-            now: UInt64(Date().timeIntervalSince1970))
-        let signals: [NodeCallSignal]
-        do {
-            signals = try await withWakeTimeout {
-                try await client.getCallSignals(since: wakeSince)
-            }
-        } catch {
-            VoIPPushManager.log.error("Wake signal fetch failed: fetched 0 signals, 0 invites; \(error.localizedDescription, privacy: .public)")
-            Self.callsLog.error("Wake signal fetch failed: \(error.localizedDescription, privacy: .public)")
-            return nil
-        }
-        if users.isEmpty,
-           let fetched = try? await withWakeTimeout({ try await client.getUsers() }) {
-            users = fetched
-        }
-        return signals
-    }
-
-    /// Second half: feeds a live invite to the call engine so a
-    /// CallKit answer can accept it, and decides what CallKit shows.
-    func ringFromWake(_ signals: [NodeCallSignal]) async -> WakeDecision {
-        // Any active phase counts as "this call is already
-        // ours": a wake that re-delivers its invite while it
-        // rings, connects, or is live must attach, never feed
-        // the invite again as a new (busy) call.
-        let ringingCallId: String? = callPhase.isActive ? activeCallIdHex : nil
-        // Judge freshness when the list is in hand, not when
-        // the wake arrived: cold-start network time must not
-        // eat the ring window.
-        let now = UInt64(Date().timeIntervalSince1970)
-        let evaluation = PushWake.evaluate(
-            signals: signals, users: users, now: now,
-            ringingCallId: ringingCallId, myMemberHex: myPubkeyHex)
-        VoIPPushManager.log.info("Wake decision: \(evaluation.logSummary, privacy: .public)")
-        let decision = evaluation.decision
-        switch decision {
-        case .suppressDuplicate(let callId):
-            // Already ringing in-app is ringable by definition:
-            // that call is the wake's call, so leave the engine
-            // and its ring exactly as they are.
-            VoIPPushManager.log.info("Wake duplicates the in-app ring for call \(String(callId.prefix(8)), privacy: .public); attaching to the ringing call")
-            Self.callsLog.info("Wake duplicates active call \(String(callId.prefix(8)), privacy: .public); leaving it alone, no new ring and no decline")
-            return decision
-        case .reportPlaceholder:
-            VoIPPushManager.log.info("Wake found no live call waiting; reporting a placeholder call")
-            return decision
-        case .reportInvite(let callId, _, _):
-            // Feed only the chosen call's own signals, its
-            // invite first: signals for other calls (or a later
-            // resolver, which the decision already excluded)
-            // must not tear down or busy-decline this ring.
-            var fedInvite = false
-            for signal in signals where signal.call_id == callId {
-                if signal.kind == "invite" {
-                    if fedInvite { continue }
-                    fedInvite = true
-                } else if signal.kind != "candidate" {
-                    continue
-                }
-                if signal.created_at > callCursor { callCursor = signal.created_at }
-                guard handledCallSignals.markIfNew(signal) else { continue }
-                await handleCallSignal(signal)
-            }
-            // Only a call the engine actually rings may go to
-            // CallKit with the caller's name on it.
-            if case .incoming(let id, _, _) = callPhase, id == callId {
-                return decision
-            }
-            let phaseName = String(describing: callPhase)
-            VoIPPushManager.log.info("Wake invite was not ringable; reporting a placeholder call (call \(String(callId.prefix(8)), privacy: .public), phase \(phaseName, privacy: .public))")
-            return .reportPlaceholder
-        }
-    }
-
-    /// Foreground/background transitions from the scene. In the
-    /// foreground the in-app screen is the one ring; leaving the
-    /// foreground with a call still ringing presents the bound
-    /// CallKit call so the lock screen rings the same call.
-    public func setAppActive(_ active: Bool) {
-        voIPPushManager.isAppActive = active
-        if active {
-            // Retry a push registration that failed earlier
-            // (logged in registerPendingPushToken, never shown).
-            registerPendingPushToken()
-        } else {
-            voIPPushManager.appDidEnterBackground()
-        }
-    }
-
-    /// CallKit answer: route into the engine's accept path. The
-    /// manager has already marked this call answered via CallKit;
-    /// an app answer for the same call id that is already
-    /// connecting or live is that answer's echo and changes
-    /// nothing.
-    func answerFromCallKit(callId: String) {
-        if let active = activeCallIdHex, active == callId,
-           (isConnectingOrInCall(callId: callId)) {
-            Self.callsLog.info("Calls call \(String(callId.prefix(8)), privacy: .public) already answered via app; CallKit confirmed in sync")
-            return
-        }
-        guard case .incoming(let id, _, _) = callPhase, id == callId else {
-            VoIPPushManager.log.error("CallKit answer for call \(callId, privacy: .public) found no matching incoming call")
-            return
-        }
-        if answeringCallIdHex == callId {
-            Self.callsLog.info("CallKit answer for call \(String(callId.prefix(8)), privacy: .public) arrived while an answer is already in flight; the in-flight answer wins")
-            return
-        }
-        Task { await answerCall(via: .callKit) }
-    }
-
-    private func isConnectingOrInCall(callId: String) -> Bool {
-        switch callPhase {
-        case .connecting(let id, _, _), .inCall(let id, _, _):
-            return id == callId
-        default:
-            return false
-        }
-    }
-
-    /// CallKit dropped its calls; this one ends with them.
-    func callKitWasReset() {
-        guard callPhase.isActive else { return }
-        teardownCall(reason: "CallKit reset")
-    }
-
-    /// CallKit end: decline while ringing, end once active —
-    /// both through the engine's existing signal paths.
-    func endFromCallKit(callId: String) {
-        guard activeCallIdHex == callId else { return }
-        if case .incoming = callPhase {
-            declineCall()
-        } else if callPhase.isActive {
-            endCall()
-        }
-    }
+    // MARK: Household devices
 
     /// Refreshes parent detection and the device cache used for TV remote pass.
     /// House-only: the route is absent in a neighborhood.
@@ -3389,1416 +2825,27 @@ public final class AppModel: ObservableObject {
     }
 
     func devices(forMemberHex memberHex: String) async -> [String] {
-        guard let familyId = activeFamilyId else { return [] }
-        let key = FamilyStateManifest.blobCacheKey(familyId: familyId, blobId: memberHex)
-        if let cached = householdDeviceCache[key], !cached.isEmpty { return cached }
+        guard activeFamilyId != nil else { return [] }
+        let known = knownDevices(forMemberHex: memberHex)
+        if !known.isEmpty { return known }
         if householdMembers.isEmpty {
             await loadHouseholdMembers()
         }
-        return householdDeviceCache[key] ?? []
+        return knownDevices(forMemberHex: memberHex)
     }
 
-    private func sendSignal(
-        kind: String, callId: Data, toMember: Data, toDevice: Data,
-        fingerprint: String = "", payload: String = ""
-    ) async {
-        guard let client = signedClient else {
-            Self.callsLog.error("Call signal \(kind, privacy: .public) could not be sent: no signed connection to the box")
-            return
-        }
-        do {
-            let identity = try activeIdentity()
-            let bytes = try Calls.buildSignalEnvelope(
-                callId: callId, kind: kind,
-                toMemberPubkey: toMember, toDevicePubkey: toDevice,
-                mediaFingerprint: fingerprint, payload: payload,
-                identity: identity
-            )
-            try await client.submitCallSignal(bytes)
-        } catch {
-            Self.callsLog.error("Call signal \(kind, privacy: .public) failed to send: \(error.localizedDescription, privacy: .public)")
-            // Only terminal signaling failures reach the user:
-            // a failed invite/accept means the call does not
-            // happen, while candidate/restart trickle failures
-            // (dozens per call) must not banner over a healthy
-            // call, and end/decline failures tear down locally
-            // anyway — the call is already ending.
-            if kind == "invite" || kind == "accept" {
-                surface(error)
-            }
-        }
+    /// The same, from what is already loaded.
+    func knownDevices(forMemberHex memberHex: String) -> [String] {
+        guard let familyId = activeFamilyId else { return [] }
+        return householdDeviceCache[
+            FamilyStateManifest.blobCacheKey(familyId: familyId, blobId: memberHex)] ?? []
     }
-
-    private func sendSignalToPeer(kind: String, fingerprint: String = "", payload: String = "") async {
-        guard let callIdHex = activeCallIdHex,
-              let peerMember = activePeerMemberHex,
-              let peerDevice = activePeerDeviceHex,
-              let callId = try? TinyWebHex.decode(callIdHex),
-              let toMember = try? TinyWebHex.decode(peerMember),
-              let toDevice = try? TinyWebHex.decode(peerDevice) else {
-            Self.callsLog.error("Call signal \(kind, privacy: .public) could not be sent: the call is not addressed yet")
-            return
-        }
-        await sendSignal(kind: kind, callId: callId, toMember: toMember, toDevice: toDevice, fingerprint: fingerprint, payload: payload)
-    }
-
-    /// One gathered local candidate, sent promptly as its own
-    /// candidate signal (trickle). A candidate that arrives
-    /// before the call is addressed is queued and flushed by
-    /// `flushQueuedLocalCandidates()` as soon as it is.
-    public func handleLocalCandidate(_ json: String) async {
-        guard callPhase.isActive, activeCallIdHex != nil,
-              activePeerMemberHex != nil, activePeerDeviceHex != nil else {
-            queuedLocalCandidates.append(json)
-            Self.callsLog.info("Local candidate gathered before the call was addressed; queued (\(self.queuedLocalCandidates.count, privacy: .public) waiting)")
-            return
-        }
-        localCandidatesSent += 1
-        let type = Calls.candidateType(fromJSON: json)
-        Self.callsLog.info("Local candidate \(self.localCandidatesSent, privacy: .public) (\(type, privacy: .public)) sent")
-        await sendSignalToPeer(kind: "candidate", payload: json)
-    }
-
-    private func flushQueuedLocalCandidates() async {
-        guard !queuedLocalCandidates.isEmpty else { return }
-        let queued = queuedLocalCandidates
-        queuedLocalCandidates = []
-        Self.callsLog.info("Sending \(queued.count, privacy: .public) queued local candidate(s) now that the call is addressed")
-        for json in queued { await handleLocalCandidate(json) }
-    }
-
-    /// Relay servers for a new peer connection: cached for up
-    /// to an hour; empty on any fetch failure (local-network ICE
-    /// only; never blocks the call). Only the relay count is logged.
-    private func relayIceServers() async -> [IceServerConfig] {
-        let relay = await turnCaches.cacheFor(familyId: activeFamilyId).resolve { [weak self] in
-            guard let client = self?.signedClient else {
-                throw TinyWebClientError.missingIdentity
-            }
-            let credentials = try await client.getTurnCredentials()
-            return CallIceConfiguration.servers(from: credentials)
-        }
-        let servers = relay
-        Self.callsLog.info("Relay servers included in call setup: \(CallIceConfiguration.relayCount(in: servers), privacy: .public)")
-        return servers
-    }
-
-    private func resetCallReliability(isCaller: Bool) {
-        isOriginalCaller = isCaller
-        restartMachine = CallRestartStateMachine(isCaller: isCaller)
-        isReconnecting = false
-        callQuality = .good
-        lastCallStats = nil
-        callStatsPosted = false
-        callStartedAt = Date()
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        restartOfferTask?.cancel()
-        restartOfferTask = nil
-    }
-
-    private func applyRestartAction(_ action: CallRestartStateMachine.Action) {
-        switch action {
-        case .none:
-            break
-        case .showReconnecting:
-            isReconnecting = true
-            scheduleReconnectWatchdog(seconds: CallRestartStateMachine.reconnectGraceSeconds)
-        case .makeRestartOffer(let attempt):
-            isReconnecting = true
-            Self.callsLog.info("ICE restart attempt \(attempt, privacy: .public) of \(CallRestartStateMachine.maxAttempts, privacy: .public): making a restart offer")
-            restartOfferTask?.cancel()
-            restartOfferTask = Task { [weak self] in
-                guard let self, let engine = self.callEngine else { return }
-                do {
-                    let offer = try await engine.makeRestartOffer()
-                    await self.sendSignalToPeer(kind: "restart", fingerprint: offer.fingerprint, payload: offer.sdp)
-                    self.scheduleReconnectWatchdog(seconds: 8)
-                } catch {
-                    Self.callsLog.error("ICE restart offer failed: \(error.localizedDescription, privacy: .public)")
-                    self.scheduleReconnectWatchdog(seconds: 8)
-                }
-            }
-        case .waitForRestart(let attempt):
-            isReconnecting = true
-            Self.callsLog.info("Waiting for a restart offer (watch \(attempt, privacy: .public) of \(CallRestartStateMachine.maxAttempts, privacy: .public))")
-            scheduleReconnectWatchdog(seconds: 8)
-        case .recovered:
-            isReconnecting = false
-            reconnectTask?.cancel()
-            reconnectTask = nil
-            Self.callsLog.info("Connection recovered; continuing the same call")
-        case .giveUp:
-            Self.callsLog.error("Connection lost after \(CallRestartStateMachine.maxAttempts, privacy: .public) restart attempts; ending the call")
-            errorMessage = "The connection was lost."
-            Task { [weak self] in
-                await self?.sendSignalToPeer(kind: "end")
-                self?.teardownCall(reason: "connection lost", endedReason: "connection-lost")
-            }
-        }
-    }
-
-    private func scheduleReconnectWatchdog(seconds: TimeInterval) {
-        reconnectTask?.cancel()
-        reconnectTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard let self, !Task.isCancelled, self.callPhase.isActive else { return }
-            self.applyRestartAction(self.restartMachine.handleReconnectTimeout())
-        }
-    }
-
-    private func startCallStatsSampling() {
-        callStatsTask?.cancel()
-        callStatsTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard let self, !Task.isCancelled, self.callPhase.isActive,
-                      let engine = self.callEngine else { return }
-                if let snapshot = await engine.getStatsSnapshot() {
-                    self.lastCallStats = snapshot
-                    self.callQuality = snapshot.quality
-                }
-            }
-        }
-    }
-
-    /// Best-effort stats summary for a call that is ending;
-    /// a failure here is logged and never affects hang-up.
-    private func postCallStatsIfNeeded(endedReason: String) {
-        guard !callStatsPosted, let callId = activeCallIdHex else { return }
-        callStatsPosted = true
-        guard let client = signedClient else { return }
-        let duration = callStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-        let summary = CallStatsSummary(
-            callId: callId,
-            role: isOriginalCaller ? "caller" : "callee",
-            durationSeconds: duration,
-            path: lastCallStats?.path.rawValue ?? CallPath.unknown.rawValue,
-            packetsLostPct: lastCallStats?.packetsLostPct ?? 0,
-            jitterMs: lastCallStats?.jitterMs ?? 0,
-            rttMs: lastCallStats?.rttMs ?? 0,
-            endedReason: endedReason,
-            devicePubkey: client.identity?.devicePubkeyHex ?? meta?.devicePubkey ?? ""
-        )
-        Task {
-            do {
-                try await client.postCallStats(summary)
-            } catch {
-                Self.callsLog.error("Call stats post failed (ignored): \(error.localizedDescription, privacy: .public)")
-            }
-        }
-    }
-
-    private func requestMediaPermission(_ type: AVMediaType) async -> Bool {
-        if let mediaPermissionRequester { return await mediaPermissionRequester(type) }
-        return await AVCaptureDevice.requestAccess(for: type)
-    }
-
-    /// Knock to call: from a person's room or your chat with them.
-    public func startCall(partnerHex: String, media: CallMedia) async {
-        // Claim synchronously: the phase stays `.idle` across the
-        // permission and device lookups below, so a double-tap in
-        // that window must not start a second call. The claim is
-        // held for the whole setup and released on return, by
-        // which point the phase itself (`outgoing` onwards) or
-        // teardown (back to `.idle` after a failure) is the guard.
-        guard callPhase == .idle, !isStartingOutgoingCall else { return }
-        isStartingOutgoingCall = true
-        defer { isStartingOutgoingCall = false }
-        // The lobby owns the shared audio session while joined
-        // (H19); a call must not stomp that claim.
-        guard !isInGameRoomLobby else {
-            errorMessage = "Leave the game-room lobby before making a call."
-            return
-        }
-        guard signedClient != nil else {
-            surface(BoxRequestError.notConnected)
-            return
-        }
-        if media == .video {
-            guard await requestMediaPermission(.video) else {
-                errorMessage = "Camera permission is needed for a video call."
-                return
-            }
-        }
-        guard await requestMediaPermission(.audio) else {
-            errorMessage = "Microphone permission is needed for a call."
-            return
-        }
-        let deviceHexes = await devices(forMemberHex: partnerHex)
-        guard let firstDevice = deviceHexes.first,
-              let toMember = try? TinyWebHex.decode(partnerHex),
-              let toDevice = try? TinyWebHex.decode(firstDevice) else {
-            errorMessage = "No device found for them yet — they may not have the app open."
-            return
-        }
-        let callId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
-        let callIdHex = callId.twHex
-        // Address the call BEFORE the peer connection exists, so
-        // candidates gathered while the offer is made (ICE starts
-        // at setLocalDescription) already have somewhere to go.
-        // Setting this after makeOffer dropped every early host
-        // candidate: the send closure saw an idle, unaddressed
-        // call and discarded them, so no candidate signal was
-        // ever sent on the outgoing path.
-        activeCallIdHex = callIdHex
-        activePeerMemberHex = partnerHex
-        activePeerDeviceHex = firstDevice
-        invitedPeerDeviceHexes = deviceHexes.map { $0.lowercased() }
-        declinedPeerDeviceHexes = []
-        acceptedPeerDeviceHex = nil
-        callConnected = false
-        localCandidatesSent = 0
-        remoteCandidatesReceived = 0
-        callPhase = .outgoing(callId: callIdHex, partnerHex: partnerHex, media: media)
-        isMuted = false
-        isSpeakerOn = media == .video
-        resetCallReliability(isCaller: true)
-        // Place the call through CallKit (CXStartCallAction)
-        // before the engine starts: that action is what makes
-        // CallKit activate the audio session for an outgoing
-        // call. Without it the call connects silently.
-        voIPPushManager.startOutgoingCall(
-            callId: callIdHex, handle: userName(forPubkeyHex: partnerHex),
-            hasVideo: media == .video)
-        let iceServers = await relayIceServers()
-        guard case .outgoing(let stillId, _, _) = callPhase, stillId == callIdHex else { return }
-        let engine = makeEngine()
-        callEngine = engine
-        engine.prepare(wantsVideo: media == .video, iceServers: iceServers)
-        startCallStatsSampling()
-        localVideoTrack = engine.localVideoTrackForPreview
-        do {
-            let offer = try await engine.makeOffer()
-            guard !offer.sdp.isEmpty, !offer.fingerprint.isEmpty else {
-                throw CallEngineError.noDescription
-            }
-            // One invite per device of theirs, same call_id.
-            for deviceHex in deviceHexes {
-                if let device = try? TinyWebHex.decode(deviceHex) {
-                    await sendSignal(kind: "invite", callId: callId, toMember: toMember, toDevice: device, fingerprint: offer.fingerprint, payload: offer.sdp)
-                }
-            }
-            _ = toDevice
-            Self.callsLog.info("Outgoing invite sent for call \(String(callIdHex.prefix(8)), privacy: .public) to \(deviceHexes.count, privacy: .public) device(s)")
-            await flushQueuedLocalCandidates()
-            scheduleOutgoingTimeout(callIdHex: callIdHex, partnerHex: partnerHex)
-        } catch {
-            Self.callsLog.error("Outgoing call \(String(callIdHex.prefix(8)), privacy: .public) failed to start: \(error.localizedDescription, privacy: .public)")
-            errorMessage = "Could not start the call. \(FriendlyError.message(for: error))"
-            teardownCall(reason: "outgoing failed")
-        }
-    }
-
-    public func answerCall(via path: CallAnswerPath = .app) async {
-        guard case .incoming(let callIdHex, let partnerHex, let media) = callPhase,
-              let offerSDP = pendingOfferSDP else { return }
-        // One answer per call, claimed synchronously before the
-        // first await. Until now the phase stayed `.incoming`
-        // across the permission checks and the relay fetch below,
-        // so a second tap (or a CallKit answer racing the in-app
-        // tap) re-entered here, built a second peer connection,
-        // and posted a second accept with a different SDP session
-        // id; the two sessions then fought and the call never
-        // connected. Both presentations already funnel into this
-        // one method (CallKit via `answerFromCallKit`), so this
-        // claim is the single gate for both.
-        if answeringCallIdHex == callIdHex {
-            Self.callsLog.info("Calls duplicate answer for call \(String(callIdHex.prefix(8)), privacy: .public) ignored; an answer is already in flight")
-            return
-        }
-        answeringCallIdHex = callIdHex
-        if path == .app {
-            Self.callsLog.info("Calls in-app answer tapped call \(String(callIdHex.prefix(8)), privacy: .public)")
-        }
-        Self.callsLog.info("Answered call \(String(callIdHex.prefix(8)), privacy: .public) at \(Date().timeIntervalSince1970, privacy: .public); starting the engine")
-        // Fingerprint binding: the signed fingerprint must match
-        // the fingerprint inside their SDP before we answer.
-        if let signed = pendingOfferFingerprint,
-           !Calls.fingerprintMatchesSDP(signed, sdp: offerSDP) {
-            let sdpFingerprint = Calls.fingerprint(fromSDP: offerSDP) ?? ""
-            VoIPPushManager.log.error("Fingerprint mismatch auto-decline call \(String(callIdHex.prefix(8)), privacy: .public): signed \(Calls.fingerprintPrefix(signed), privacy: .public) vs SDP \(Calls.fingerprintPrefix(sdpFingerprint), privacy: .public) — signed fingerprint does not match SDP fingerprint")
-            await declineCallInternal()
-            errorMessage = "That call could not be verified, so it was declined."
-            return
-        }
-        if media == .video {
-            guard await requestMediaPermission(.video) else {
-                // Still ringing: release the claim so the person
-                // can grant the permission and tap Answer again.
-                answeringCallIdHex = nil
-                errorMessage = "Camera permission is needed for a video call."
-                return
-            }
-        }
-        guard await requestMediaPermission(.audio) else {
-            answeringCallIdHex = nil
-            errorMessage = "Microphone permission is needed for a call."
-            return
-        }
-        // Resolve CallKit at the tap, before any network or
-        // media setup: answering in the app performs the
-        // CallKit answer action for the bound UUID at once, so
-        // the banner stops and CallKit activates the audio
-        // session exactly as for a system-UI answer. (This was
-        // previously done only after the answer was sent, so
-        // the system ring — and its grip on the audio session —
-        // outlived the setup; see VoIPPushManager.markAnswered.)
-        // The result is deliberately not a second gate here: a
-        // CallKit answer reaches this method already marked via
-        // `.callKit` by the provider delegate, so `markAnswered`
-        // returns false for that first, legitimate answer. The
-        // `answeringCallIdHex` claim above is the duplicate gate.
-        voIPPushManager.markAnswered(callId: callIdHex, via: path)
-        localCandidatesSent = 0
-        remoteCandidatesReceived = 0
-        isMuted = false
-        isSpeakerOn = media == .video
-        resetCallReliability(isCaller: false)
-        // Leave the ringing phase at the tap, not after the
-        // answer is sent: the screen moves to "Connecting…" at
-        // once (the first tap visibly does something), the
-        // Answer button leaves the screen, and any later tap or
-        // CallKit echo finds no `.incoming` call to re-answer.
-        callPhase = .connecting(callId: callIdHex, partnerHex: partnerHex, media: media)
-        let iceServers = await relayIceServers()
-        guard case .connecting(let stillId, _, _) = callPhase, stillId == callIdHex,
-              answeringCallIdHex == callIdHex else { return }
-        let engine = makeEngine()
-        callEngine = engine
-        engine.prepare(wantsVideo: media == .video, iceServers: iceServers)
-        startCallStatsSampling()
-        localVideoTrack = engine.localVideoTrackForPreview
-        do {
-            try await engine.setRemoteOffer(offerSDP)
-            Self.callsLog.info("Remote offer applied for call \(String(callIdHex.prefix(8)), privacy: .public); answering")
-            let answer = try await engine.makeAnswer()
-            guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
-            await sendSignalToPeer(kind: "accept", fingerprint: answer.fingerprint, payload: answer.sdp)
-            Self.callsLog.info("Answer sent for call \(String(callIdHex.prefix(8)), privacy: .public)")
-            await flushQueuedLocalCandidates()
-            for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
-            queuedCandidates = []
-        } catch {
-            Self.callsLog.error("Answering call \(String(callIdHex.prefix(8)), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            errorMessage = "Could not answer the call. \(FriendlyError.message(for: error))"
-            teardownCall(reason: "answer failed")
-        }
-    }
-
-    public func declineCall() {
-        Task { await declineCallInternal() }
-    }
-
-    private func declineCallInternal() async {
-        guard case .incoming(let callIdHex, _, _) = callPhase else { return }
-        Self.callsLog.info("Calls in-app decline tapped call \(String(callIdHex.prefix(8)), privacy: .public)")
-        callRingTask?.cancel()
-        await sendSignalToPeer(kind: "decline")
-        teardownCall(reason: "declined")
-    }
-
-    /// Hang up / cancel from any active phase. An unanswered
-    /// outgoing call that I cancel records no note for me; the
-    /// other side's own timeout/end handles their side.
-    public func endCall() {
-        let wasOutgoingRinging: Bool
-        if case .outgoing = callPhase { wasOutgoingRinging = true } else { wasOutgoingRinging = false }
-        _ = wasOutgoingRinging
-        Task {
-            await sendSignalToPeer(kind: "end")
-            teardownCall(reason: "ended")
-        }
-    }
-
-    public func toggleMute() {
-        isMuted.toggle()
-        callEngine?.setMuted(isMuted)
-    }
-
-    public func toggleSpeaker() {
-        isSpeakerOn.toggle()
-        callEngine?.setSpeaker(isSpeakerOn)
-    }
-
-    public func toggleCamera() {
-        isCameraOn.toggle()
-        callEngine?.setCameraEnabled(isCameraOn)
-    }
-
-    public func flipCamera() {
-        callEngine?.flipCamera()
-    }
-
-    private func makeEngine() -> CallEngine {
-        let engine = callEngineFactory?() ?? CallEngine()
-        engine.onLocalCandidate = { [weak self] json in
-            Task { @MainActor in await self?.handleLocalCandidate(json) }
-        }
-        engine.onRemoteVideoTrack = { [weak self] track in
-            Task { @MainActor in self?.remoteVideoTrack = track }
-        }
-        engine.onConnectionState = { [weak self] state in
-            Task { @MainActor in
-                guard let self else { return }
-                Self.callsLog.info("Connection state changed to \(String(describing: state), privacy: .public)")
-                switch state {
-                case .connected:
-                    self.applyRestartAction(self.restartMachine.handleConnected())
-                    self.callConnected = true
-                    if let partner = self.callPhase.partnerHex, let familyId = self.houseFamilyId {
-                        self.missedCallStore.clear(familyId: familyId, memberHex: partner)
-                    }
-                    if let callId = self.activeCallIdHex, let partner = self.callPhase.partnerHex,
-                       let media = self.callPhase.media {
-                        self.callPhase = .inCall(callId: callId, partnerHex: partner, media: media)
-                    }
-                case .disconnected:
-                    // A drop during a live call is not the end:
-                    // show Reconnecting and let the watchdog
-                    // decide on an ICE restart.
-                    guard self.callConnected else { break }
-                    self.applyRestartAction(self.restartMachine.handleDisconnected())
-                case .failed:
-                    if self.callConnected {
-                        self.applyRestartAction(self.restartMachine.handleFailed())
-                    } else {
-                        self.errorMessage = "The call couldn't connect directly. Check you're both online and try again."
-                        Task { await self.sendSignalToPeer(kind: "end"); self.teardownCall(reason: "connection failed") }
-                    }
-                case .closed:
-                    break
-                case .connecting:
-                    break
-                }
-            }
-        }
-        return engine
-    }
-
-    private func scheduleOutgoingTimeout(callIdHex: String, partnerHex: String) {
-        callRingTask?.cancel()
-        callRingTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Calls.ringingTimeout * 1_000_000_000))
-            guard let self, !Task.isCancelled else { return }
-            if case .outgoing(let id, _, _) = self.callPhase, id == callIdHex {
-                await self.sendSignalToPeer(kind: "end")
-                // They never picked up: note in their room.
-                self.markMissedCall(from: partnerHex)
-                self.teardownCall(reason: "timeout")
-            }
-        }
-    }
-
-    private func scheduleIncomingTimeout(callIdHex: String, partnerHex: String) {
-        callRingTask?.cancel()
-        callRingTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Calls.ringingTimeout * 1_000_000_000))
-            guard let self, !Task.isCancelled else { return }
-            if case .incoming(let id, _, _) = self.callPhase, id == callIdHex {
-                // Send nothing; the caller's end arrives. The
-                // missed note is recorded here (and again,
-                // harmlessly, when their end lands).
-                self.markMissedCall(from: partnerHex)
-                self.teardownCall(reason: "timeout")
-            }
-        }
-    }
-
-    /// The one cleanup funnel for a call that ended by any
-    /// path: answered-then-ended, declined, missed, caller hung
-    /// up, timeout, failure. Clears every per-call record for
-    /// that call — the CallKit UUID mapping and answered record,
-    /// the wake binding, the pending invite, candidate queues,
-    /// and the state machine — so the next call, even from the
-    /// same caller, starts completely clean. Dedupe everywhere
-    /// keys on the call id only, so clearing by call id is all
-    /// that is needed.
-    private func teardownCall(reason: String = "ended", endedReason: String? = nil) {
-        // An outgoing call that never connected (they did not
-        // pick up, declined, or hung up while it rang) offers a
-        // voice note for their room. Captured here, before the
-        // per-call state below is cleared.
-        if case .outgoing(let endedId, let partner, _) = callPhase, !callConnected,
-           reason == "timeout" || reason == "declined" || reason == "remote ended" {
-            voiceNoteOffer = VoiceNoteOffer(callIdHex: endedId, partnerHex: partner)
-        }
-        // Best-effort stats summary, posted before the per-call
-        // state is cleared; hang-up never waits on it.
-        postCallStatsIfNeeded(endedReason: endedReason ?? reason)
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        restartOfferTask?.cancel()
-        restartOfferTask = nil
-        callStatsTask?.cancel()
-        callStatsTask = nil
-        isReconnecting = false
-        let endedCallId = activeCallIdHex
-        // Keep CallKit in step however the call ended: remote
-        // end/decline, a timeout, or the in-app End button.
-        voIPPushManager.endReportedCall(reason: reason)
-        callRingTask?.cancel()
-        callRingTask = nil
-        callEngine?.close()
-        callEngine = nil
-        localVideoTrack = nil
-        remoteVideoTrack = nil
-        pendingOfferSDP = nil
-        pendingOfferFingerprint = nil
-        pendingOfferFromDeviceHex = nil
-        queuedCandidates = []
-        queuedLocalCandidates = []
-        if let endedCallId { earlyRemoteCandidates.removeValue(forKey: endedCallId) }
-        localCandidatesSent = 0
-        remoteCandidatesReceived = 0
-        answeringCallIdHex = nil
-        activeCallIdHex = nil
-        activePeerMemberHex = nil
-        activePeerDeviceHex = nil
-        invitedPeerDeviceHexes = []
-        declinedPeerDeviceHexes = []
-        acceptedPeerDeviceHex = nil
-        callConnected = false
-        callStartedAt = nil
-        lastCallStats = nil
-        isMuted = false
-        isSpeakerOn = false
-        isCameraOn = true
-        callPhase = .idle
-        if let endedCallId {
-            Self.callsLog.info("Calls ended (\(reason, privacy: .public)) call \(String(endedCallId.prefix(8)), privacy: .public)")
-            Self.callsLog.info("Calls state cleared for call \(String(endedCallId.prefix(8)), privacy: .public)")
-        }
-    }
-
-    /// Handles one polled signal. Busy calls auto-decline new
-    /// invites (a repeat of the ringing invite is ignored, not
-    /// declined); the fingerprint on an accept is checked here,
-    /// and an invite's fingerprint is checked in `answerCall`
-    /// when the call is answered, never before it rings.
-    public func handleCallSignal(_ signal: NodeCallSignal) async {
-        // Group-call pair signals never ring and never take the
-        // 1:1 path: the mesh routes them, or swallows them when
-        // I am not in that group call.
-        if await handleGroupCallSignal(signal) { return }
-        let now = UInt64(Date().timeIntervalSince1970)
-        switch signal.kind {
-        case "invite":
-            // One decision for every delivery path: a second
-            // copy of the active call's invite (the wake fetch
-            // and the poll both deliver it on a cold start, in
-            // any phase) is ignored, never busy-declined; only a
-            // different call while busy is declined, and an old
-            // invite is a missed call.
-            switch Calls.inviteDisposition(
-                signalCallId: signal.call_id, activeCallId: activeCallIdHex,
-                hasActiveCall: isInAnyCall || phone?.hasCall(outside: self) == true,
-                createdAt: signal.created_at, now: now
-            ) {
-            case .ignoreDuplicate:
-                Self.callsLog.info("Duplicate invite for active call \(String(signal.call_id.prefix(8)), privacy: .public) ignored; the call keeps ringing/connecting")
-                return
-            case .declineBusy:
-                if let callId = try? TinyWebHex.decode(signal.call_id),
-                   let toMember = try? TinyWebHex.decode(signal.from_member_pubkey),
-                   let toDevice = try? TinyWebHex.decode(signal.from_device_pubkey) {
-                    await sendSignal(kind: "decline", callId: callId, toMember: toMember, toDevice: toDevice)
-                }
-                return
-            case .missedStale:
-                markMissedCall(from: signal.from_member_pubkey)
-                return
-            case .ring:
-                break
-            }
-            // No media gate on ringing: SDP/fingerprint are
-            // validated in answerCall when the call is answered,
-            // so an invite whose media does not validate yet
-            // still rings with the caller's name.
-            activeCallIdHex = signal.call_id
-            activePeerMemberHex = signal.from_member_pubkey
-            activePeerDeviceHex = signal.from_device_pubkey
-            isOriginalCaller = false
-            restartMachine = CallRestartStateMachine(isCaller: false)
-            callStatsPosted = false
-            if callStartedAt == nil { callStartedAt = Date() }
-            pendingOfferSDP = signal.payload
-            pendingOfferFingerprint = signal.media_fingerprint
-            pendingOfferFromDeviceHex = signal.from_device_pubkey
-            callConnected = false
-            localCandidatesSent = 0
-            remoteCandidatesReceived = 0
-            queuedCandidates = (earlyRemoteCandidates.removeValue(forKey: signal.call_id) ?? [])
-                .filter { $0.fromDevice.lowercased() == signal.from_device_pubkey.lowercased() }
-                .map(\.payload)
-            if !queuedCandidates.isEmpty {
-                Self.callsLog.info("Invite for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with \(self.queuedCandidates.count, privacy: .public) remote candidate(s) already waiting; they will be applied after answering")
-            }
-            let incomingMedia = CallMedia.fromSDP(signal.payload)
-            callPhase = .incoming(
-                callId: signal.call_id, partnerHex: signal.from_member_pubkey,
-                media: incomingMedia
-            )
-            // Bind the CallKit side to this same call id: one
-            // incoming call, one identity everywhere. In the
-            // foreground the binding stays silent (this screen
-            // is the one ring); in the background CallKit
-            // presents the same call.
-            voIPPushManager.reportIncomingCall(
-                callId: signal.call_id,
-                callerName: userName(forPubkeyHex: signal.from_member_pubkey),
-                hasVideo: incomingMedia == .video
-            )
-            Self.callsLog.info("Invite matched call \(String(signal.call_id.prefix(8)), privacy: .public); ringing at \(Date().timeIntervalSince1970, privacy: .public)")
-            scheduleIncomingTimeout(callIdHex: signal.call_id, partnerHex: signal.from_member_pubkey)
-        case "restart":
-            // A restart offer for the active call, whenever it
-            // arrives: apply it and answer with "accept" as
-            // usual, keeping the same call id.
-            guard let active = activeCallIdHex, active == signal.call_id,
-                  callPhase.isActive else {
-                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with no matching active call")
-                return
-            }
-            guard !signal.payload.isEmpty else {
-                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) was empty and could not be applied")
-                return
-            }
-            guard Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
-                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) failed fingerprint verification and was dropped")
-                return
-            }
-            guard let engine = callEngine else {
-                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with no peer connection and was dropped")
-                return
-            }
-            _ = restartMachine.handleRestartOfferReceived()
-            isReconnecting = true
-            do {
-                try await engine.setRemoteOffer(signal.payload)
-                let answer = try await engine.makeAnswer()
-                guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
-                activePeerDeviceHex = signal.from_device_pubkey
-                await sendSignalToPeer(kind: "accept", fingerprint: answer.fingerprint, payload: answer.sdp)
-                Self.callsLog.info("Restart answer sent for call \(String(signal.call_id.prefix(8)), privacy: .public)")
-                scheduleReconnectWatchdog(seconds: 8)
-            } catch {
-                Self.callsLog.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) failed to apply: \(error.localizedDescription, privacy: .public)")
-                scheduleReconnectWatchdog(seconds: 8)
-            }
-        case "accept":
-            // The first answer arrives while outgoing; a restart
-            // answer arrives while reconnecting/in a call.
-            let isOutgoingAnswer: Bool = {
-                if case .outgoing = callPhase { return true }
-                return false
-            }()
-            let isRestartAnswer = isReconnecting || restartMachine.isReconnecting
-            guard let active = activeCallIdHex, active == signal.call_id,
-                  isOutgoingAnswer || isRestartAnswer else {
-                Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived but no outgoing call is waiting for it")
-                return
-            }
-            guard !signal.payload.isEmpty else {
-                Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) was empty and could not be applied")
-                return
-            }
-            guard Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
-                let sdpFingerprint = Calls.fingerprint(fromSDP: signal.payload) ?? ""
-                VoIPPushManager.log.error("Fingerprint mismatch ending call \(String(signal.call_id.prefix(8)), privacy: .public): signed \(Calls.fingerprintPrefix(signal.media_fingerprint), privacy: .public) vs SDP \(Calls.fingerprintPrefix(sdpFingerprint), privacy: .public) — signed fingerprint does not match SDP fingerprint")
-                await sendSignalToPeer(kind: "end")
-                teardownCall(reason: "verification failed")
-                errorMessage = "That call could not be verified, so it ended."
-                return
-            }
-            do {
-                guard let engine = callEngine else { throw CallEngineError.noPeerConnection }
-                try await engine.setRemoteAnswer(signal.payload)
-                Self.callsLog.info("Remote answer applied for call \(String(signal.call_id.prefix(8)), privacy: .public)")
-                for candidate in queuedCandidates { await engine.addCandidate(json: candidate) }
-                queuedCandidates = []
-                activePeerDeviceHex = signal.from_device_pubkey
-                // Pin the accepting device: candidates from any
-                // other invited device are dropped from here on.
-                acceptedPeerDeviceHex = signal.from_device_pubkey.lowercased()
-                if isRestartAnswer {
-                    // Same call continues; wait for connected.
-                    scheduleReconnectWatchdog(seconds: 8)
-                } else if let callId = activeCallIdHex, let partner = callPhase.partnerHex, let media = callPhase.media {
-                    callPhase = .connecting(callId: callId, partnerHex: partner, media: media)
-                }
-            } catch {
-                Self.callsLog.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) failed to apply: \(error.localizedDescription, privacy: .public)")
-                errorMessage = "Could not connect the call. \(FriendlyError.message(for: error))"
-                teardownCall(reason: "connect failed")
-            }
-        case "decline":
-            guard let active = activeCallIdHex, active == signal.call_id else { return }
-            if case .outgoing = callPhase, !invitedPeerDeviceHexes.isEmpty {
-                // Multi-device outgoing: one device declining
-                // (or auto-declining as busy) ends nothing while
-                // another invited device is still ringing. Only
-                // when every invited device has declined is the
-                // call declined — single-device calls keep the
-                // old first-decline behavior (one invited device).
-                declinedPeerDeviceHexes.insert(signal.from_device_pubkey.lowercased())
-                guard invitedPeerDeviceHexes.allSatisfy({
-                    declinedPeerDeviceHexes.contains($0)
-                }) else {
-                    Self.callsLog.info("One device declined call \(String(signal.call_id.prefix(8)), privacy: .public); other invited device(s) still ringing")
-                    return
-                }
-            }
-            if case .outgoing = callPhase {
-                // They declined: note in their room.
-                if let partner = callPhase.partnerHex { markMissedCall(from: partner) }
-                teardownCall(reason: "declined")
-            } else if callPhase.isActive {
-                teardownCall(reason: "declined")
-            }
-        case "end":
-            guard let active = activeCallIdHex, active == signal.call_id else { return }
-            let wasRingingIncoming: Bool
-            if case .incoming = callPhase { wasRingingIncoming = true } else { wasRingingIncoming = false }
-            let partner = callPhase.partnerHex
-            if wasRingingIncoming, !callConnected, let partner {
-                markMissedCall(from: partner)
-            }
-            if case .outgoing = callPhase, !callConnected, let partner {
-                markMissedCall(from: partner)
-            }
-            teardownCall(reason: "remote ended")
-        case "candidate":
-            guard !signal.payload.isEmpty else {
-                Self.callsLog.error("Remote candidate for call \(String(signal.call_id.prefix(8)), privacy: .public) was empty and was dropped")
-                return
-            }
-            remoteCandidatesReceived += 1
-            let receivedCount = remoteCandidatesReceived
-            let candidateType = Calls.candidateType(fromJSON: signal.payload)
-            guard let active = activeCallIdHex, active == signal.call_id else {
-                // Bound this queue: expire anything older than
-                // the ring window, and cap per call — candidates
-                // for calls that never materialize must not
-                // accumulate for the life of the process.
-                let cutoff = now > Calls.ringWindow ? now - Calls.ringWindow : 0
-                earlyRemoteCandidates = earlyRemoteCandidates.mapValues { entries in
-                    entries.filter { $0.createdAt >= cutoff }
-                }.filter { !$0.value.isEmpty }
-                var entries = earlyRemoteCandidates[signal.call_id, default: []]
-                entries.append((
-                    payload: signal.payload,
-                    fromDevice: signal.from_device_pubkey,
-                    createdAt: signal.created_at))
-                if entries.count > Self.maxEarlyCandidatesPerCall {
-                    entries.removeFirst(entries.count - Self.maxEarlyCandidatesPerCall)
-                }
-                earlyRemoteCandidates[signal.call_id] = entries
-                Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived before its invite; queued")
-                return
-            }
-            guard callPhase.isActive else {
-                Self.callsLog.error("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived for an idle call and was dropped")
-                return
-            }
-            // Device scoping: once an accept pinned the peer
-            // device (or, for an incoming call, the invite did),
-            // candidates from any other device are dropped. An
-            // outgoing call with no accept yet has no pin, so
-            // its candidates are still accepted as before.
-            let isOutgoingRinging: Bool = {
-                if case .outgoing = callPhase { return true }
-                return false
-            }()
-            let pinnedDevice = acceptedPeerDeviceHex
-                ?? (isOutgoingRinging ? nil : activePeerDeviceHex?.lowercased())
-            if let pinnedDevice,
-               signal.from_device_pubkey.lowercased() != pinnedDevice {
-                Self.callsLog.error("Remote candidate \(receivedCount, privacy: .public) from a non-accepting device dropped for call \(String(signal.call_id.prefix(8)), privacy: .public)")
-                return
-            }
-            Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) received")
-            if case .incoming = callPhase {
-                // No peer connection yet (it is made when we
-                // answer); queue and apply after answering.
-                queuedCandidates.append(signal.payload)
-                Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) queued until the call is answered (\(self.queuedCandidates.count, privacy: .public) waiting)")
-            } else if let engine = callEngine {
-                await engine.addCandidate(json: signal.payload)
-            } else {
-                queuedCandidates.append(signal.payload)
-                Self.callsLog.info("Remote candidate \(receivedCount, privacy: .public) queued until the peer connection exists (\(self.queuedCandidates.count, privacy: .public) waiting)")
-            }
-        default:
-            break
-        }
-    }
-
 
     // MARK: Games
 
     /// The game room's tables. What changes there changes this model,
     /// so screens that watch the model see it.
     public let gameRoom = GamesModel()
-
-    // MARK: Voice lobby beside the games
-
-    /// True while the group call (the lobby) keeps running with
-    /// its grid hidden, so the board can hold the screen.
-    @Published public var groupCallMinimized: Bool = false
-
-    /// Who is in the game-room voice lobby right now.
-    public func refreshGameRoomLobbyPresence() async {
-        guard let client = signedClient else { return }
-        do {
-            let occupants = try await client.getLobbyPresence()
-            gameRoomLobbyOccupants = occupants
-            await gameRoomLobbySession.poll(occupants: occupants)
-        } catch {
-            Self.lobbyLog.error("Lobby presence fetch failed: \(error.localizedDescription, privacy: .public)")
-            errorMessage = FriendlyError.message(for: error)
-        }
-    }
-
-    public var isGameRoomLobbyLive: Bool { !gameRoomLobbyOccupants.isEmpty }
-
-    /// Step into the standing voice lobby — not a call.
-    public func joinGameRoomLobby() async {
-        guard callPhase == .idle, !isInGroupCall else {
-            errorMessage = "Finish your call before joining the game-room lobby."
-            return
-        }
-        if isInGameRoomLobby { return }
-        let deviceHex = (try? activeIdentity().devicePubkeyHex)?.lowercased() ?? ""
-        let alreadyListed = gameRoomLobbyOccupants.contains {
-            $0.device_pubkey.lowercased() == deviceHex
-        }
-        if gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants, !alreadyListed {
-            errorMessage = "The voice lobby is full — it holds up to \(GameRoomLobby.maxOccupants) people."
-            return
-        }
-        guard await requestMediaPermission(.audio) else {
-            errorMessage = "Microphone permission is needed for the voice lobby."
-            return
-        }
-        do {
-            try await gameRoomLobbySession.join()
-            isInGameRoomLobby = true
-            gameRoomLobbyMuted = false
-            await refreshGameRoomLobbyPresence()
-        } catch {
-            Self.lobbyLog.error("Lobby join failed: \(error.localizedDescription, privacy: .public)")
-            surface(error)
-        }
-    }
-
-    public func leaveGameRoomLobby() async {
-        await gameRoomLobbySession.leave()
-        isInGameRoomLobby = false
-        gameRoomLobbyMuted = false
-        await refreshGameRoomLobbyPresence()
-    }
-
-    public func toggleGameRoomLobbyMute() {
-        gameRoomLobbyMuted.toggle()
-        gameRoomLobbySession.setMuted(gameRoomLobbyMuted)
-    }
-
-    // MARK: Group calls (mesh v1)
-
-    /// The live group-call roster for a group, if one stands.
-    public func liveGroupCall(for groupId: String) -> GroupCallRoster? {
-        GroupCallRosters.liveRoster(in: groupCallRostersByGroup[groupId] ?? [])
-    }
-
-    /// True while I am in any group call.
-    public var isInGroupCall: Bool { groupCallMesh != nil }
-
-    /// Tiles for the in-call grid, or empty when not in a call.
-    public var groupCallTiles: [GroupCallTile] {
-        guard let mesh = groupCallMesh,
-              let roster = liveGroupCall(for: groupCallGroupId ?? "")
-                ?? groupCallRostersByGroup[groupCallGroupId ?? ""]?.last
-        else { return [] }
-        return GroupCallTile.tiles(roster: roster, mesh: mesh) { [weak self] hex in
-            self?.userName(forPubkeyHex: hex) ?? TinyWebHex.short(hex)
-        }
-    }
-
-    /// Whether the starter controls (End for everyone) show.
-    public var groupCallIAmStarter: Bool {
-        guard let groupId = groupCallGroupId, let me = myPubkeyHex else { return false }
-        return groupCallRostersByGroup[groupId]?.last?.starterHex == me
-    }
-
-    /// Refolds one group's rosters from its loaded thread and,
-    /// when I am in that group's call, syncs the mesh to the new
-    /// roster (newcomers connect, leavers' pairs end, an ended
-    /// call tears my side down).
-    /// Fetches the household's group-call note records
-    /// (content type 173) and refolds every known group's
-    /// roster from them, then syncs my mesh to my call's
-    /// new roster: newcomers connect, leavers' pairs end,
-    /// an ended call tears my side down. A failed fetch
-    /// leaves the last fold in place — rosters are
-    /// derived state, refreshed on every thread load and
-    /// after every note I post.
-    public func refreshGroupCallNotes() async {
-        guard let client = signedClient,
-              let identity = try? activeIdentity() else { return }
-        let fetched: [FetchedEnvelope]
-        do {
-            fetched = try await client.getContentRecent(
-                forHex: identity.device.publicKey.twHex,
-                contentType: TinyWebContentType.groupCallNote,
-                limit: 200)
-        } catch { return }
-        var recordsByGroup: [String: [GroupCallNoteRecord]] = [:]
-        for item in fetched {
-            guard let bytes = try? TinyWebHex.decode(item.envelope),
-                  let record = try? GroupCallNoteRecord(
-                    decoding: Envelope(decoding: bytes).payloadCiphertext)
-            else { continue }
-            recordsByGroup[record.groupId.twHex, default: []].append(record)
-        }
-        for group in messages.groups {
-            groupCallRostersByGroup[group.group_id] = GroupCallRosters.fold(
-                records: recordsByGroup[group.group_id] ?? [],
-                groupId: group.group_id)
-        }
-        guard let groupId = groupCallGroupId, var mesh = groupCallMesh,
-              let roster = groupCallRostersByGroup[groupId]?
-                .first(where: { $0.groupCallId == mesh.groupCallId })
-        else { return }
-        if !roster.isLive {
-            teardownGroupCallLocally()
-            return
-        }
-        let added = mesh.syncRoster(roster)
-        groupCallMesh = mesh
-        for pair in added where pair.isOfferer {
-            Task { await self.connectGroupPair(pairCallId: pair.pairCallId, peerHex: pair.peerHex) }
-        }
-        // Pairs whose peer left: close just that engine.
-        for (pairId, peer) in mesh.peerByPair where !roster.participants.contains(peer) {
-            groupCallEngines[pairId]?.close()
-            groupCallEngines.removeValue(forKey: pairId)
-            groupCallRemoteTracks.removeValue(forKey: peer)
-        }
-    }
-
-    /// The lobby door: one Join for the user. If a call is
-    /// already standing in the group, join it; if the room
-    /// is empty, this starts the call. Whether a call is
-    /// being created is an implementation detail the room
-    /// never shows (William, Nov 20, 2026).
-    public func joinOrStartGroupCall(group: NodeGroup) async {
-        if liveGroupCall(for: group.group_id) != nil {
-            await joinGroupCall(group: group)
-        } else {
-            await startGroupCall(group: group, media: .voice)
-        }
-    }
-
-    /// Starts a group call in `group`: posts the signed start
-    /// note with a fresh group call id, then waits in the call
-    /// for others to join. Never rings anyone.
-    public func startGroupCall(group: NodeGroup, media: CallMedia) async {
-        guard callPhase == .idle, groupCallMesh == nil else { return }
-        guard !isInGameRoomLobby else {
-            errorMessage = "Leave the game-room lobby before making a call."
-            return
-        }
-        guard liveGroupCall(for: group.group_id) == nil else {
-            errorMessage = "A group call is already going on here — join it instead."
-            return
-        }
-        guard let me = myPubkeyHex else { return }
-        if media == .video {
-            guard await requestMediaPermission(.video) else {
-                errorMessage = "Camera permission is needed for a video call."
-                return
-            }
-        }
-        guard await requestMediaPermission(.audio) else {
-            errorMessage = "Microphone permission is needed for a call."
-            return
-        }
-        let groupCallId = GroupCallNote.freshGroupCallId()
-        await postGroupCallNote(group: group, note: GroupCallNote(kind: .start, groupCallId: groupCallId, media: media))
-        guard errorMessage == nil else { return }
-        groupCallGroupId = group.group_id
-        groupCallMedia = media
-        groupSharedVideo = media == .video ? SharedLocalVideo() : nil
-        _ = groupSharedVideo?.acquireSource()
-        groupCallStartedAt = Date()
-        isMuted = false
-        isCameraOn = media == .video
-        groupCallMinimized = false
-        groupCallMesh = GroupCallMesh(groupCallId: groupCallId, myHex: me)
-        // One CallKit call for the whole mesh, so CallKit
-        // activates the shared audio session like any call.
-        voIPPushManager.startOutgoingCall(
-            callId: groupCallId, handle: "Group call", hasVideo: media == .video)
-        await refreshGroupCallNotes()
-    }
-
-    /// Joins the live group call in `group`: posts a join note,
-    /// then connects a pair to everyone currently in the call.
-    public func joinGroupCall(group: NodeGroup) async {
-        guard callPhase == .idle, groupCallMesh == nil else { return }
-        guard !isInGameRoomLobby else {
-            errorMessage = "Leave the game-room lobby before making a call."
-            return
-        }
-        guard let me = myPubkeyHex, let roster = liveGroupCall(for: group.group_id) else { return }
-        guard roster.canJoin(memberHex: me) else {
-            errorMessage = roster.isFull
-                ? GroupCallRoster.fullMessage
-                : "You are already in this group call."
-            return
-        }
-        if roster.media == .video {
-            guard await requestMediaPermission(.video) else {
-                errorMessage = "Camera permission is needed for a video call."
-                return
-            }
-        }
-        guard await requestMediaPermission(.audio) else {
-            errorMessage = "Microphone permission is needed for a call."
-            return
-        }
-        await postGroupCallNote(group: group, note: GroupCallNote(kind: .join, groupCallId: roster.groupCallId))
-        guard errorMessage == nil else { return }
-        groupCallGroupId = group.group_id
-        groupCallMedia = roster.media
-        groupSharedVideo = roster.media == .video ? SharedLocalVideo() : nil
-        _ = groupSharedVideo?.acquireSource()
-        groupCallStartedAt = Date()
-        isMuted = false
-        isCameraOn = roster.media == .video
-        var mesh = GroupCallMesh(groupCallId: roster.groupCallId, myHex: me)
-        let added = mesh.syncRoster(roster)
-        groupCallMinimized = false
-        groupCallMesh = mesh
-        // One CallKit call for the whole mesh, so CallKit
-        // activates the shared audio session like any call.
-        voIPPushManager.startOutgoingCall(
-            callId: roster.groupCallId, handle: "Group call", hasVideo: roster.media == .video)
-        for pair in added where pair.isOfferer {
-            await connectGroupPair(pairCallId: pair.pairCallId, peerHex: pair.peerHex)
-        }
-        await refreshGroupCallNotes()
-    }
-
-    /// Leaves the group call: ends my pairs and posts a leave
-    /// note. If I was the last person in, the fold ends the call
-    /// and the room keeps the summary line.
-    public func leaveGroupCall() async {
-        guard let groupId = groupCallGroupId, groupCallMesh != nil,
-              let group = messages.groups.first(where: { $0.group_id == groupId }) else {
-            teardownGroupCallLocally()
-            return
-        }
-        guard let mesh = groupCallMesh else { return }
-        for pairId in mesh.pairCallIds {
-            if let peer = mesh.peerByPair[pairId] {
-                await sendGroupPairSignal(kind: "end", pairCallId: pairId, peerHex: peer)
-            }
-        }
-        // If I am the last one out, my leave empties the
-        // call: post the ended note too, carrying the peak
-        // and the duration, so every phone keeps the same
-        // summary (the Android stream does the same).
-        let rosterBefore = liveGroupCall(for: group.group_id)
-        let iAmLastOut = rosterBefore?.participants.count == 1
-            && rosterBefore?.participants.first == mesh.myHex
-        teardownGroupCallLocally()
-        await postGroupCallNote(group: group, note: GroupCallNote(kind: .leave, groupCallId: mesh.groupCallId))
-        if iAmLastOut, let rosterBefore {
-            let now = UInt64(Date().timeIntervalSince1970)
-            await postGroupCallNote(
-                group: group,
-                note: GroupCallNote(kind: .end, groupCallId: mesh.groupCallId),
-                participantCount: UInt64(rosterBefore.peakParticipants),
-                durationSeconds: now > rosterBefore.startedAt ? now - rosterBefore.startedAt : 0)
-        }
-        await refreshGroupCallNotes()
-    }
-
-    /// Starter only: ends the call for everyone — ends my pairs
-    /// and posts the ended note; the fold then tears down every
-    /// other participant's side and leaves the summary line.
-    public func endGroupCallForEveryone() async {
-        guard let groupId = groupCallGroupId, let mesh = groupCallMesh,
-              let group = messages.groups.first(where: { $0.group_id == groupId }) else { return }
-        guard groupCallIAmStarter else {
-            errorMessage = "Only the person who started this call can end it for everyone."
-            return
-        }
-        for pairId in mesh.pairCallIds {
-            if let peer = mesh.peerByPair[pairId] {
-                await sendGroupPairSignal(kind: "end", pairCallId: pairId, peerHex: peer)
-            }
-        }
-        let roster = liveGroupCall(for: group.group_id)
-        let now = UInt64(Date().timeIntervalSince1970)
-        teardownGroupCallLocally()
-        await postGroupCallNote(
-            group: group,
-            note: GroupCallNote(kind: .end, groupCallId: mesh.groupCallId),
-            participantCount: UInt64(roster?.peakParticipants ?? 0),
-            durationSeconds: roster.map { now > $0.startedAt ? now - $0.startedAt : 0 } ?? 0)
-        await refreshGroupCallNotes()
-    }
-
-    /// Posts one group-call note as a signed 173 record
-    /// (TWGCALL, actor device key, carried in the clear)
-    /// — the design the server and the Android app speak,
-    /// so every phone folds the same roster.
-    private func postGroupCallNote(
-        group: NodeGroup, note: GroupCallNote,
-        participantCount: UInt64 = 0, durationSeconds: UInt64 = 0
-    ) async {
-        await request { client in
-            let identity = try activeIdentity()
-            let bytes = try GroupCallNoteRecords.buildEnvelope(
-                groupId: try TinyWebHex.decode(group.group_id),
-                groupCallId: try TinyWebHex.decode(note.groupCallId),
-                kind: note.kind,
-                participantCount: participantCount,
-                durationSeconds: durationSeconds,
-                media: note.media,
-                identity: identity)
-            try await client.submitContent(bytes)
-        }
-    }
-
-    /// Closes every pair engine and clears my group-call state.
-    /// Posts nothing; callers post their leave/end note.
-    private func teardownGroupCallLocally() {
-        // End the mesh's CallKit call too (only when the bound
-        // call is this group call — never a 1:1 call's).
-        if let mesh = groupCallMesh, voIPPushManager.reportedCallIdHex == mesh.groupCallId {
-            voIPPushManager.endReportedCall(reason: "group call ended")
-        }
-        for engine in groupCallEngines.values { engine.close() }
-        groupCallEngines = [:]
-        // Engines released their leases on close; release the
-        // preview lease too (capturer stops at last release).
-        groupSharedVideo?.release()
-        groupSharedVideo = nil
-        groupCallPeerDeviceHex = [:]
-        groupCallPendingOffers = [:]
-        groupCallQueuedCandidates = [:]
-        groupCallRestartMachines = [:]
-        groupCallRemoteTracks = [:]
-        groupCallMesh = nil
-        groupCallGroupId = nil
-        groupCallStartedAt = nil
-    }
-
-    /// Sends one pair signal through the existing signed 1:1
-    /// signal path, addressed to the peer's known device (or
-    /// their first household device when not yet known).
-    private func sendGroupPairSignal(
-        kind: String, pairCallId: String, peerHex: String,
-        fingerprint: String = "", payload: String = ""
-    ) async {
-        guard let callId = try? TinyWebHex.decode(pairCallId),
-              let toMember = try? TinyWebHex.decode(peerHex) else { return }
-        let deviceHex: String?
-        if let known = groupCallPeerDeviceHex[pairCallId] {
-            deviceHex = known
-        } else {
-            deviceHex = await devices(forMemberHex: peerHex).first
-        }
-        guard let deviceHex, let toDevice = try? TinyWebHex.decode(deviceHex) else { return }
-        groupCallPeerDeviceHex[pairCallId] = deviceHex
-        await sendSignal(kind: kind, callId: callId, toMember: toMember, toDevice: toDevice, fingerprint: fingerprint, payload: payload)
-    }
-
-    /// Creates the engine for one pair and, when I am the
-    /// offerer, makes the offer and sends the pair invite. The
-    /// answerer side is driven by the incoming invite instead.
-    private func connectGroupPair(pairCallId: String, peerHex: String) async {
-        guard groupCallMesh != nil, groupCallEngines[pairCallId] == nil else { return }
-        let iceServers = await relayIceServers()
-        guard groupCallMesh != nil else { return }
-        let engine = makeGroupEngine(pairCallId: pairCallId, peerHex: peerHex)
-        groupCallEngines[pairCallId] = engine
-        if groupCallMedia == .video, groupSharedVideo == nil {
-            groupSharedVideo = SharedLocalVideo()
-        }
-        engine.prepare(
-            wantsVideo: groupCallMedia == .video, iceServers: iceServers,
-            sharedVideo: groupCallMedia == .video ? groupSharedVideo : nil)
-        if groupCallMesh?.myHex != nil,
-           GroupCallPairing.isOfferer(myHex: groupCallMesh!.myHex, peerHex: peerHex) {
-            do {
-                let offer = try await engine.makeOffer()
-                guard !offer.sdp.isEmpty, !offer.fingerprint.isEmpty else { throw CallEngineError.noDescription }
-                await sendGroupPairSignal(kind: "invite", pairCallId: pairCallId, peerHex: peerHex, fingerprint: offer.fingerprint, payload: offer.sdp)
-            } catch {
-                Self.callsLog.error("Group pair \(String(pairCallId.prefix(8)), privacy: .public) offer failed: \(error.localizedDescription, privacy: .public)")
-                markGroupPair(pairCallId: pairCallId, state: .failed)
-            }
-        }
-    }
-
-    private func markGroupPair(pairCallId: String, state: GroupPairState) {
-        guard var mesh = groupCallMesh else { return }
-        mesh.setPairState(pairCallId: pairCallId, state: state)
-        groupCallMesh = mesh
-    }
-
-    private func makeGroupEngine(pairCallId: String, peerHex: String) -> CallEngine {
-        let engine = CallEngine()
-        engine.onLocalCandidate = { [weak self] json in
-            Task { @MainActor in
-                guard let self else { return }
-                await self.sendGroupPairSignal(kind: "candidate", pairCallId: pairCallId, peerHex: peerHex, payload: json)
-            }
-        }
-        engine.onRemoteVideoTrack = { [weak self] track in
-            Task { @MainActor in
-                guard let self else { return }
-                if let track { self.groupCallRemoteTracks[peerHex] = track }
-                else { self.groupCallRemoteTracks.removeValue(forKey: peerHex) }
-                self.objectWillChange.send()
-            }
-        }
-        engine.onConnectionState = { [weak self] state in
-            Task { @MainActor in
-                guard let self, self.groupCallMesh != nil else { return }
-                switch state {
-                case .connected: self.markGroupPair(pairCallId: pairCallId, state: .connected)
-                case .disconnected: self.markGroupPair(pairCallId: pairCallId, state: .reconnecting)
-                case .failed:
-                    // One pair dropping never ends the call.
-                    self.markGroupPair(pairCallId: pairCallId, state: .failed)
-                case .closed: self.markGroupPair(pairCallId: pairCallId, state: .ended)
-                case .connecting: break
-                }
-            }
-        }
-        return engine
-    }
-
-    /// Local video track for the grid's self tile: the shared
-    /// camera's stable preview track (H18), never an arbitrary
-    /// pair engine's track.
-    public var groupCallLocalVideoTrack: RTCVideoTrack? {
-        groupSharedVideo?.previewTrack
-            ?? groupCallEngines.values.first?.localVideoTrackForPreview
-    }
-
-    /// Routes one signal to the group mesh. Returns true when
-    /// the signal belongs to a group pair (handled or knowingly
-    /// swallowed), false when the 1:1 path should see it.
-    public func handleGroupCallSignal(_ signal: NodeCallSignal) async -> Bool {
-        // Known group pair? Check my active mesh first, then the
-        // pair indexes of every live roster I have folded.
-        var knownGroupCallId: String?
-        if let mesh = groupCallMesh, mesh.pairStates[signal.call_id] != nil {
-            knownGroupCallId = mesh.groupCallId
-        } else {
-            for rosters in groupCallRostersByGroup.values {
-                for roster in rosters where roster.isLive {
-                    if GroupCallPairing.pairIndex(roster: roster)[signal.call_id] != nil {
-                        knownGroupCallId = roster.groupCallId
-                    }
-                }
-            }
-        }
-        guard knownGroupCallId != nil else { return false }
-        guard let mesh = groupCallMesh, mesh.pairStates[signal.call_id] != nil,
-              let peerHex = mesh.peerByPair[signal.call_id] else {
-            // A pair signal for a call I am not in: swallow it —
-            // group calls never ring and never busy-decline.
-            return true
-        }
-        let pairId = signal.call_id
-        groupCallPeerDeviceHex[pairId] = signal.from_device_pubkey
-        switch signal.kind {
-        case "invite", "restart":
-            guard !signal.payload.isEmpty,
-                  Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
-                Self.callsLog.error("Group pair \(String(pairId.prefix(8)), privacy: .public) offer failed fingerprint verification and was dropped")
-                return true
-            }
-            if groupCallEngines[pairId] == nil {
-                await connectGroupPair(pairCallId: pairId, peerHex: peerHex)
-            }
-            guard let engine = groupCallEngines[pairId] else { return true }
-            do {
-                try await engine.setRemoteOffer(signal.payload)
-                let answer = try await engine.makeAnswer()
-                guard !answer.sdp.isEmpty else { throw CallEngineError.noDescription }
-                await sendGroupPairSignal(kind: "accept", pairCallId: pairId, peerHex: peerHex, fingerprint: answer.fingerprint, payload: answer.sdp)
-                for candidate in groupCallQueuedCandidates.removeValue(forKey: pairId) ?? [] {
-                    await engine.addCandidate(json: candidate)
-                }
-            } catch {
-                Self.callsLog.error("Group pair \(String(pairId.prefix(8)), privacy: .public) answer failed: \(error.localizedDescription, privacy: .public)")
-                markGroupPair(pairCallId: pairId, state: .failed)
-            }
-        case "accept":
-            guard !signal.payload.isEmpty,
-                  Calls.fingerprintMatchesSDP(signal.media_fingerprint, sdp: signal.payload) else {
-                Self.callsLog.error("Group pair \(String(pairId.prefix(8)), privacy: .public) answer failed fingerprint verification and was dropped")
-                return true
-            }
-            guard let engine = groupCallEngines[pairId] else { return true }
-            do {
-                try await engine.setRemoteAnswer(signal.payload)
-                for candidate in groupCallQueuedCandidates.removeValue(forKey: pairId) ?? [] {
-                    await engine.addCandidate(json: candidate)
-                }
-            } catch {
-                Self.callsLog.error("Group pair \(String(pairId.prefix(8)), privacy: .public) remote answer failed: \(error.localizedDescription, privacy: .public)")
-                markGroupPair(pairCallId: pairId, state: .failed)
-            }
-        case "candidate":
-            guard !signal.payload.isEmpty else { return true }
-            if let engine = groupCallEngines[pairId] {
-                await engine.addCandidate(json: signal.payload)
-            } else {
-                groupCallQueuedCandidates[pairId, default: []].append(signal.payload)
-            }
-        case "decline", "end":
-            // Only this pair ends; the call goes on without them.
-            groupCallEngines[pairId]?.close()
-            groupCallEngines.removeValue(forKey: pairId)
-            groupCallRemoteTracks.removeValue(forKey: peerHex)
-            markGroupPair(pairCallId: pairId, state: .ended)
-        default:
-            break
-        }
-        return true
-    }
-
-    /// Group-call mute/camera, applied to every pair engine so
-    /// audio is never degraded per pair to save video.
-    public func toggleGroupMute() {
-        isMuted.toggle()
-        for engine in groupCallEngines.values { engine.setMuted(isMuted) }
-    }
-
-    public func toggleGroupCamera() {
-        isCameraOn.toggle()
-        for engine in groupCallEngines.values { engine.setCameraEnabled(isCameraOn) }
-    }
-
-    public func flipGroupCamera() {
-        // Flip the one shared camera once — looping the pair
-        // engines would flip it once per pair.
-        if let groupSharedVideo {
-            groupSharedVideo.flipCamera()
-        } else {
-            for engine in groupCallEngines.values { engine.flipCamera() }
-        }
-    }
 
     // MARK: Formatting helpers
 
