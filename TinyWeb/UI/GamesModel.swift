@@ -8,7 +8,7 @@ protocol GamesHost: FeatureHost {
     var isOnScreen: Bool { get }
     var housePath: [HouseDestination] { get set }
     var errorMessage: String? { get set }
-    func refreshGameRoomLobbyPresence() async
+    var lobby: LobbyModel { get }
 }
 
 extension AppModel: GamesHost {}
@@ -117,7 +117,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refreshGames()
-                await self.host?.refreshGameRoomLobbyPresence()
+                await self.host?.lobby.refreshGameRoomLobbyPresence()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }

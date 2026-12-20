@@ -530,22 +530,22 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(inviteSignal(createdAt: now))
-        guard case .incoming(_, let partner, let media) = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .incoming(_, let partner, let media) = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(partner, twFill(0x61, 32).twHex)
         XCTAssertEqual(media, .voice)
-        await model.handleCallSignal(NodeCallSignal(
+        await model.calls.handleCallSignal(NodeCallSignal(
             call_id: twFill(0x51, 16).twHex, kind: "end",
             from_member_pubkey: twFill(0x61, 32).twHex,
             from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
         ))
-        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertEqual(model.calls.callPhase, .idle)
         if let familyId = model.houseFamilyId {
-            XCTAssertTrue(model.missedCallStore.hasMissed(familyId: familyId, memberHex: partner))
-            model.dismissMissedCall(from: partner)
-            XCTAssertFalse(model.hasMissedCall(from: partner))
+            XCTAssertTrue(model.missedCalls.missedCallStore.hasMissed(familyId: familyId, memberHex: partner))
+            model.missedCalls.dismissMissedCall(from: partner)
+            XCTAssertFalse(model.missedCalls.hasMissedCall(from: partner))
         }
     }
 
@@ -553,11 +553,11 @@ final class CallTests: XCTestCase {
     func testBusyInviteIsAutoDeclined() async throws {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
-        model.callPhase = .inCall(callId: twFill(0x99, 16).twHex, partnerHex: twFill(0x61, 32).twHex, media: .voice)
+        model.calls.callPhase = .inCall(callId: twFill(0x99, 16).twHex, partnerHex: twFill(0x61, 32).twHex, media: .voice)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(inviteSignal(createdAt: now))
-        guard case .inCall = model.callPhase else {
-            return XCTFail("busy call must survive, got \(model.callPhase)")
+        await model.calls.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .inCall = model.calls.callPhase else {
+            return XCTFail("busy call must survive, got \(model.calls.callPhase)")
         }
         let records = try capture.submitBodies.map { try Calls.signal(inEnvelopeBytes: $0) }
         XCTAssertEqual(records.last?.kind, "decline")
@@ -574,17 +574,17 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(inviteSignal(createdAt: now))
-        guard case .incoming = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
-        model.callPhase = .connecting(
+        model.calls.callPhase = .connecting(
             callId: twFill(0x51, 16).twHex,
             partnerHex: twFill(0x61, 32).twHex, media: .voice)
         let sentBefore = capture.submitBodies.count
-        await model.handleCallSignal(inviteSignal(createdAt: now))
-        guard case .connecting = model.callPhase else {
-            return XCTFail("connecting call must survive a duplicate invite, got \(model.callPhase)")
+        await model.calls.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .connecting = model.calls.callPhase else {
+            return XCTFail("connecting call must survive a duplicate invite, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(capture.submitBodies.count, sentBefore,
                        "duplicate invite must not send any signal, least of all decline")
@@ -595,14 +595,14 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(inviteSignal(createdAt: now))
-        model.callPhase = .inCall(
+        await model.calls.handleCallSignal(inviteSignal(createdAt: now))
+        model.calls.callPhase = .inCall(
             callId: twFill(0x51, 16).twHex,
             partnerHex: twFill(0x61, 32).twHex, media: .voice)
         let sentBefore = capture.submitBodies.count
-        await model.handleCallSignal(inviteSignal(createdAt: now))
-        guard case .inCall = model.callPhase else {
-            return XCTFail("live call must survive a duplicate invite, got \(model.callPhase)")
+        await model.calls.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .inCall = model.calls.callPhase else {
+            return XCTFail("live call must survive a duplicate invite, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(capture.submitBodies.count, sentBefore)
     }
@@ -696,10 +696,10 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let old = UInt64(Date().timeIntervalSince1970) - 3600
-        await model.handleCallSignal(inviteSignal(createdAt: old))
-        XCTAssertEqual(model.callPhase, .idle)
+        await model.calls.handleCallSignal(inviteSignal(createdAt: old))
+        XCTAssertEqual(model.calls.callPhase, .idle)
         if let familyId = model.houseFamilyId {
-            XCTAssertTrue(model.missedCallStore.hasMissed(familyId: familyId, memberHex: twFill(0x61, 32).twHex))
+            XCTAssertTrue(model.missedCalls.missedCallStore.hasMissed(familyId: familyId, memberHex: twFill(0x61, 32).twHex))
         }
     }
 
@@ -708,16 +708,16 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(inviteSignal(createdAt: now))
-        guard case .incoming = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
         let sentBefore = capture.submitBodies.count
         let fake = Calls.candidateJSON(
             candidate: "candidate:10537 1 udp 2122260223 192.168.1.10 54321 typ host generation 0",
             sdpMid: "0", sdpMLineIndex: 0, usernameFragment: nil
         )
-        await model.handleLocalCandidate(fake)
+        await model.calls.handleLocalCandidate(fake)
         XCTAssertEqual(capture.submitBodies.count, sentBefore + 1)
         let record = try Calls.signal(inEnvelopeBytes: capture.submitBodies.last ?? Data())
         XCTAssertEqual(record.kind, "candidate")
@@ -888,27 +888,27 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(invite(idByte: 0x51, createdAt: now))
-        guard case .incoming(let ringingA, _, _) = model.callPhase else {
-            return XCTFail("first call must ring, got \(model.callPhase)")
+        await model.calls.handleCallSignal(invite(idByte: 0x51, createdAt: now))
+        guard case .incoming(let ringingA, _, _) = model.calls.callPhase else {
+            return XCTFail("first call must ring, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(model.voIPPushManager.reportedCallIdHex, ringingA,
                        "the in-app ring and the CallKit binding share one call id")
         // Simulate the answer (WebRTC itself is out of scope
         // here; the phase move is what the answer produces).
-        model.callPhase = .inCall(
+        model.calls.callPhase = .inCall(
             callId: ringingA, partnerHex: twFill(0x61, 32).twHex, media: .voice)
         XCTAssertTrue(model.voIPPushManager.markAnswered(callId: ringingA, via: .app))
-        await model.handleCallSignal(followUpSignal(idByte: 0x51, kind: "end", createdAt: now))
-        XCTAssertEqual(model.callPhase, .idle)
+        await model.calls.handleCallSignal(followUpSignal(idByte: 0x51, kind: "end", createdAt: now))
+        XCTAssertEqual(model.calls.callPhase, .idle)
         XCTAssertNil(model.voIPPushManager.reportedCallIdHex,
                      "the finished call's CallKit binding must be cleared")
         XCTAssertNil(model.voIPPushManager.answeredCallIdHex,
                      "the finished call's answered record must be cleared")
         let sentBefore = capture.submitBodies.count
-        await model.handleCallSignal(invite(idByte: 0x52, createdAt: now))
-        guard case .incoming(let ringingB, _, _) = model.callPhase else {
-            return XCTFail("second call must ring as a fresh call, got \(model.callPhase)")
+        await model.calls.handleCallSignal(invite(idByte: 0x52, createdAt: now))
+        guard case .incoming(let ringingB, _, _) = model.calls.callPhase else {
+            return XCTFail("second call must ring as a fresh call, got \(model.calls.callPhase)")
         }
         XCTAssertNotEqual(ringingB, ringingA)
         XCTAssertEqual(model.voIPPushManager.reportedCallIdHex, ringingB)
@@ -927,11 +927,11 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(invite(idByte: 0x51, createdAt: now))
-        guard case .incoming(let callId, _, _) = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(invite(idByte: 0x51, createdAt: now))
+        guard case .incoming(let callId, _, _) = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
-        model.callPhase = .connecting(
+        model.calls.callPhase = .connecting(
             callId: callId, partnerHex: twFill(0x61, 32).twHex, media: .voice)
         XCTAssertTrue(model.voIPPushManager.markAnswered(callId: callId, via: .app))
         XCTAssertFalse(model.voIPPushManager.markAnswered(callId: callId, via: .callKit),
@@ -942,8 +942,8 @@ final class CallTests: XCTestCase {
         defer { withExtendedLifetime(phone) {} }
         model.voIPPushManager.onAnswer?(callId)
         try? await Task.sleep(nanoseconds: 100_000_000)
-        guard case .connecting = model.callPhase else {
-            return XCTFail("the connecting call must survive the CallKit echo, got \(model.callPhase)")
+        guard case .connecting = model.calls.callPhase else {
+            return XCTFail("the connecting call must survive the CallKit echo, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(capture.submitBodies.count, sentBefore,
                        "the CallKit echo must not send any signal")
@@ -956,9 +956,9 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(invite(idByte: 0x51, createdAt: now))
-        guard case .incoming(let callId, _, _) = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(invite(idByte: 0x51, createdAt: now))
+        guard case .incoming(let callId, _, _) = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(model.voIPPushManager.reportedCallIdHex, callId)
         // The phone routes CallKit to the family with the call.
@@ -966,18 +966,18 @@ final class CallTests: XCTestCase {
         defer { withExtendedLifetime(phone) {} }
         model.voIPPushManager.onEnd?(callId)
         // The decline is sent first, however long that takes here.
-        for _ in 0..<500 where model.callPhase != .idle {
+        for _ in 0..<500 where model.calls.callPhase != .idle {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertEqual(model.calls.callPhase, .idle)
         XCTAssertNil(model.voIPPushManager.reportedCallIdHex)
         let records = try capture.submitBodies.map { try Calls.signal(inEnvelopeBytes: $0) }
         XCTAssertEqual(records.last?.kind, "decline")
         XCTAssertEqual(records.last?.callId, twFill(0x51, 16))
         // And the next call from the same caller rings fresh.
-        await model.handleCallSignal(invite(idByte: 0x52, createdAt: now))
-        guard case .incoming = model.callPhase else {
-            return XCTFail("the next call must ring after a CallKit decline, got \(model.callPhase)")
+        await model.calls.handleCallSignal(invite(idByte: 0x52, createdAt: now))
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("the next call must ring after a CallKit decline, got \(model.calls.callPhase)")
         }
     }
 
@@ -1014,35 +1014,35 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         var engineCount = 0
-        model.callEngineFactory = { engineCount += 1; return CallEngine() }
+        model.calls.callEngineFactory = { engineCount += 1; return CallEngine() }
         model.mediaPermissionRequester = { _ in true }
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(try await realOfferInvite(createdAt: now))
-        guard case .incoming = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(try await realOfferInvite(createdAt: now))
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
         let sentBefore = capture.submitBodies.count
-        let first = Task { await model.answerCall() }
-        let second = Task { await model.answerCall() }
+        let first = Task { await model.calls.answerCall() }
+        let second = Task { await model.calls.answerCall() }
         await first.value
         await second.value
         // A later sequential tap must be a no-op too.
-        await model.answerCall()
+        await model.calls.answerCall()
         let records = try capture.submitBodies.dropFirst(sentBefore)
             .map { try Calls.signal(inEnvelopeBytes: $0) }
         XCTAssertEqual(records.filter { $0.kind == "accept" }.count, 1,
                        "a double answer must post exactly one accept")
         XCTAssertEqual(engineCount, 1,
                        "a double answer must create exactly one peer connection")
-        guard case .connecting = model.callPhase else {
-            return XCTFail("expected connecting after one answer, got \(model.callPhase)")
+        guard case .connecting = model.calls.callPhase else {
+            return XCTFail("expected connecting after one answer, got \(model.calls.callPhase)")
         }
-        await model.handleCallSignal(NodeCallSignal(
+        await model.calls.handleCallSignal(NodeCallSignal(
             call_id: twFill(0x51, 16).twHex, kind: "end",
             from_member_pubkey: twFill(0x61, 32).twHex,
             from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
         ))
-        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertEqual(model.calls.callPhase, .idle)
     }
 
     @MainActor
@@ -1054,16 +1054,16 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         var engineCount = 0
-        model.callEngineFactory = { engineCount += 1; return CallEngine() }
+        model.calls.callEngineFactory = { engineCount += 1; return CallEngine() }
         model.mediaPermissionRequester = { _ in true }
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(try await realOfferInvite(createdAt: now))
-        guard case .incoming = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(try await realOfferInvite(createdAt: now))
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
         let sentBefore = capture.submitBodies.count
-        let appTap = Task { await model.answerCall(via: .app) }
-        let callKitTap = Task { await model.answerCall(via: .callKit) }
+        let appTap = Task { await model.calls.answerCall(via: .app) }
+        let callKitTap = Task { await model.calls.answerCall(via: .callKit) }
         await appTap.value
         await callKitTap.value
         let records = try capture.submitBodies.dropFirst(sentBefore)
@@ -1072,12 +1072,12 @@ final class CallTests: XCTestCase {
                        "an app/CallKit answer race must post exactly one accept")
         XCTAssertEqual(engineCount, 1,
                        "an app/CallKit answer race must create exactly one peer connection")
-        await model.handleCallSignal(NodeCallSignal(
+        await model.calls.handleCallSignal(NodeCallSignal(
             call_id: twFill(0x51, 16).twHex, kind: "end",
             from_member_pubkey: twFill(0x61, 32).twHex,
             from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
         ))
-        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertEqual(model.calls.callPhase, .idle)
     }
 
     @MainActor
@@ -1090,12 +1090,12 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         var engineCount = 0
-        model.callEngineFactory = { engineCount += 1; return CallEngine() }
+        model.calls.callEngineFactory = { engineCount += 1; return CallEngine() }
         model.mediaPermissionRequester = { _ in true }
         let partner = twFill(0x61, 32).twHex
         let sentBefore = capture.submitBodies.count
-        let first = Task { await model.startCall(partnerHex: partner, media: .voice) }
-        let second = Task { await model.startCall(partnerHex: partner, media: .voice) }
+        let first = Task { await model.calls.startCall(partnerHex: partner, media: .voice) }
+        let second = Task { await model.calls.startCall(partnerHex: partner, media: .voice) }
         await first.value
         await second.value
         let records = try capture.submitBodies.dropFirst(sentBefore)
@@ -1104,16 +1104,16 @@ final class CallTests: XCTestCase {
                        "a double-tap on Call must post exactly one invite per device")
         XCTAssertEqual(engineCount, 1,
                        "a double-tap on Call must create exactly one peer connection")
-        guard case .outgoing(let callId, _, _) = model.callPhase else {
-            return XCTFail("expected outgoing after one start, got \(model.callPhase)")
+        guard case .outgoing(let callId, _, _) = model.calls.callPhase else {
+            return XCTFail("expected outgoing after one start, got \(model.calls.callPhase)")
         }
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(NodeCallSignal(
+        await model.calls.handleCallSignal(NodeCallSignal(
             call_id: callId, kind: "end",
             from_member_pubkey: partner,
             from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
         ))
-        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertEqual(model.calls.callPhase, .idle)
     }
 
     @MainActor
@@ -1126,9 +1126,9 @@ final class CallTests: XCTestCase {
         let now = UInt64(Date().timeIntervalSince1970)
         var signal = inviteSignal(createdAt: now)
         signal.media_fingerprint = "SHA-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
-        await model.handleCallSignal(signal)
-        guard case .incoming = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(signal)
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
         XCTAssertTrue(capture.submitBodies.isEmpty)
     }
@@ -1265,16 +1265,16 @@ final class CallTests: XCTestCase {
         let capture = CallCapture()
         let model = await enrolledCallModel(capture: capture)
         let now = UInt64(Date().timeIntervalSince1970)
-        await model.handleCallSignal(inviteSignal(createdAt: now))
-        guard case .incoming = model.callPhase else {
-            return XCTFail("expected incoming, got \(model.callPhase)")
+        await model.calls.handleCallSignal(inviteSignal(createdAt: now))
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
         }
-        await model.handleCallSignal(NodeCallSignal(
+        await model.calls.handleCallSignal(NodeCallSignal(
             call_id: twFill(0x51, 16).twHex, kind: "end",
             from_member_pubkey: twFill(0x61, 32).twHex,
             from_device_pubkey: twFill(0x62, 32).twHex, created_at: now
         ))
-        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertEqual(model.calls.callPhase, .idle)
         try? await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(capture.statsPaths, ["/api/calls/stats"])
         XCTAssertEqual(capture.statsBodies.count, 1)

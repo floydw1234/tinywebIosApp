@@ -212,7 +212,7 @@ struct VoiceNoteOfferSheet: View {
             HStack {
                 Button("Not now") {
                     recorder.discard()
-                    model.dismissVoiceNoteOffer()
+                    model.missedCalls.dismissVoiceNoteOffer()
                 }
                 Spacer()
                 Button("Send") { send() }
@@ -230,7 +230,7 @@ struct VoiceNoteOfferSheet: View {
         sending = true
         let seconds = UInt64(recorder.duration.rounded())
         Task {
-            await model.sendVoiceNote(offer: offer, audio: data, durationSeconds: seconds)
+            await model.missedCalls.sendVoiceNote(offer: offer, audio: data, durationSeconds: seconds)
             sending = false
         }
     }
@@ -247,7 +247,7 @@ struct VoiceNoteRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Button {
-                model.toggleVoiceNotePlayback(note)
+                model.missedCalls.toggleVoiceNotePlayback(note)
             } label: {
                 Image(systemName: player.playingCallId == note.call_id ? "stop.circle.fill" : "play.circle.fill")
                     .font(.title3)

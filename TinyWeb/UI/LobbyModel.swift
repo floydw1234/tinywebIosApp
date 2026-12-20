@@ -1,0 +1,103 @@
+import AVFoundation
+import Combine
+import Foundation
+import os
+
+/// The voice lobby beside the games (177/178 + LobbySession): a room
+/// people step into, not a call.
+@MainActor
+public final class LobbyModel: ObservableObject, CallFeature {
+    weak var host: (any CallHost)?
+    var callHost: (any CallHost)? { host }
+
+    @Published public private(set) var gameRoomLobbyOccupants: [NodeLobbyOccupant] = []
+    @Published public private(set) var isInGameRoomLobby = false
+    @Published public private(set) var gameRoomLobbyMuted = false
+    private var gameRoomLobbySession: LobbySession!
+    private static let lobbyLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Lobby")
+
+    public init() {
+        gameRoomLobbySession = LobbySession(
+            client: { [weak self] in self?.signedClient },
+            identity: { [weak self] in
+                guard let self else { return nil }
+                return try? self.activeIdentity()
+            },
+            iceServers: { [weak self] in
+                await self?.relayIceServers() ?? CallIceConfiguration.servers(relay: [])
+            },
+            onError: { [weak self] message in
+                // A leave that fails after the lobby was left is
+                // nothing the person can act on.
+                guard let self, self.isInGameRoomLobby else { return }
+                self.errorMessage = message
+            }
+        )
+    }
+
+    /// Who is in the game-room voice lobby right now.
+    public func refreshGameRoomLobbyPresence() async {
+        guard let client = signedClient else { return }
+        do {
+            let occupants = try await client.getLobbyPresence()
+            gameRoomLobbyOccupants = occupants
+            await gameRoomLobbySession.poll(occupants: occupants)
+        } catch {
+            Self.lobbyLog.error("Lobby presence fetch failed: \(error.localizedDescription, privacy: .public)")
+            errorMessage = FriendlyError.message(for: error)
+        }
+    }
+
+    public var isGameRoomLobbyLive: Bool { !gameRoomLobbyOccupants.isEmpty }
+
+    /// Step into the standing voice lobby — not a call.
+    public func joinGameRoomLobby() async {
+        guard host?.isInAnyCall != true else {
+            errorMessage = "Finish your call before joining the game-room lobby."
+            return
+        }
+        if isInGameRoomLobby { return }
+        let deviceHex = (try? activeIdentity().devicePubkeyHex)?.lowercased() ?? ""
+        let alreadyListed = gameRoomLobbyOccupants.contains {
+            $0.device_pubkey.lowercased() == deviceHex
+        }
+        if gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants, !alreadyListed {
+            errorMessage = "The voice lobby is full — it holds up to \(GameRoomLobby.maxOccupants) people."
+            return
+        }
+        guard await requestMediaPermission(.audio) else {
+            errorMessage = "Microphone permission is needed for the voice lobby."
+            return
+        }
+        do {
+            try await gameRoomLobbySession.join()
+            isInGameRoomLobby = true
+            gameRoomLobbyMuted = false
+            await refreshGameRoomLobbyPresence()
+        } catch {
+            Self.lobbyLog.error("Lobby join failed: \(error.localizedDescription, privacy: .public)")
+            surface(error)
+        }
+    }
+
+    public func leaveGameRoomLobby() async {
+        await gameRoomLobbySession.leave()
+        isInGameRoomLobby = false
+        gameRoomLobbyMuted = false
+        await refreshGameRoomLobbyPresence()
+    }
+
+    public func toggleGameRoomLobbyMute() {
+        gameRoomLobbyMuted.toggle()
+        gameRoomLobbySession.setMuted(gameRoomLobbyMuted)
+    }
+
+    /// The family left: `LobbySession` says goodbye with the client it
+    /// joined with.
+    func familyLeft() {
+        if gameRoomLobbySession.isJoined {
+            Task { await gameRoomLobbySession.leave() }
+        }
+    }
+}

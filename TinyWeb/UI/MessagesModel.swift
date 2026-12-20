@@ -30,7 +30,7 @@ protocol MessagesHost: FeatureHost {
     var housePath: [HouseDestination] { get set }
     var chatPath: [ChatDestination] { get set }
     func closeGroup(_ groupId: String)
-    func refreshGroupCallNotes() async
+    var groupCalls: GroupCallsModel { get }
 }
 
 extension AppModel: MessagesHost {}
@@ -250,7 +250,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             // `loadDirectThread`).
             selectedGroupId = group.group_id
             groupThread = items
-            await host.refreshGroupCallNotes()
+            await host.groupCalls.refreshGroupCallNotes()
             await loadReactions(context: group.group_id)
         } catch {
             guard client === signedClient else { return }

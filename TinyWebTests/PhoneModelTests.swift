@@ -174,7 +174,7 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(callId, twFill(0x51, 16).twHex)
         XCTAssertEqual(phone.callModel?.familyId, b.id)
         XCTAssertEqual(phone.model.familyId, a.id)
-        XCTAssertFalse(phone.model.callPhase.isActive)
+        XCTAssertFalse(phone.model.calls.callPhase.isActive)
         let again = await phone.handleVoIPWake()
         XCTAssertEqual(again, .suppressDuplicate(callId: callId))
 
@@ -190,7 +190,7 @@ final class PhoneModelTests: XCTestCase {
         let boxes = Boxes()
         let (phone, _, _) = try twoFamilyPhone(boxes)
         await phone.model.bootstrap()
-        phone.model.callPhase = .inCall(
+        phone.model.calls.callPhase = .inCall(
             callId: twFill(0x41, 16).twHex, partnerHex: twFill(0x42, 32).twHex, media: .voice)
         boxes.setSignals(inviteJSON(callByte: 0x51), host: "node-b.test")
 
@@ -198,7 +198,7 @@ final class PhoneModelTests: XCTestCase {
 
         XCTAssertEqual(decision, .reportPlaceholder)
         XCTAssertNil(phone.callModel)
-        XCTAssertTrue(phone.model.callPhase.isActive)
+        XCTAssertTrue(phone.model.calls.callPhase.isActive)
     }
 
     /// Late work for a forgotten family cannot put its record back.

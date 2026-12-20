@@ -403,7 +403,7 @@ final class FamilyStoreFatalTests: XCTestCase {
         let model = makeModel(
             familyStore: failedStore(persisting: persisting), counter: counter)
 
-        let decision = await model.handleVoIPWake()
+        let decision = await model.wakes.handleVoIPWake()
 
         XCTAssertEqual(decision, .reportPlaceholder)
         XCTAssertEqual(counter.count, 0)
@@ -567,7 +567,8 @@ final class FamilyStoreFatalTests: XCTestCase {
         XCTAssertTrue(gate.contains("locationPublisher.stop()"), "gate must stop location publishing")
         XCTAssertTrue(gate.contains("signedClient = nil"), "gate must drop the wire identity")
 
-        let callStop = slice(model, "public func stopCallPolling()", "public func pollCallSignalsOnce()")
+        let callStop = slice(
+            source("TinyWeb/UI/CallsModel.swift"), "public func stopCallPolling()", "public func pollCallSignalsOnce()")
         XCTAssertTrue(callStop.contains("callPollTask?.cancel()"))
         let enrollStop = slice(
             source("TinyWeb/UI/JoiningModel.swift"), "public func cancelPolling()", "public func checkNow()")
@@ -575,8 +576,6 @@ final class FamilyStoreFatalTests: XCTestCase {
     }
 
     func testPollLoopsRouteFatalToGateInsteadOfSwallowingIt() {
-        let model = source("TinyWeb/UI/AppModel.swift")
-
         let pending = slice(
             source("TinyWeb/UI/JoiningModel.swift"), "public func startPolling()", "public func cancelPolling()")
         let pendingFatal = pending.range(of: "catch let failure as FamilyStoreOpenException")
@@ -589,7 +588,8 @@ final class FamilyStoreFatalTests: XCTestCase {
         }
         XCTAssertTrue(pending.contains("enterStoreFatal(failure)"))
 
-        let call = slice(model, "public func pollCallSignalsOnce()", "// MARK: VoIP push registration")
+        let call = slice(
+            source("TinyWeb/UI/CallsModel.swift"), "public func pollCallSignalsOnce()", "/// The call this family is in")
         let callFatal = call.range(of: "catch let failure as FamilyStoreOpenException")
         let callGeneric = call.range(of: "} catch {")
         XCTAssertNotNil(callFatal, "call poll must catch the fatal specifically")
@@ -602,9 +602,9 @@ final class FamilyStoreFatalTests: XCTestCase {
     }
 
     func testBackgroundProducersRefuseOnFatalBeforeAnyWireUse() {
-        let model = source("TinyWeb/UI/AppModel.swift")
+        let model = source("TinyWeb/UI/WakesModel.swift")
 
-        let wake = slice(model, "public func handleVoIPWake()", "public func setAppActive")
+        let wake = slice(model, "func handleVoIPWake()", "func setAppActive")
         let wakeGuard = wake.range(of: "guard storeFatalMessage == nil else")
         let identityRead = wake.range(of: "try activeIdentity()")
         XCTAssertNotNil(wakeGuard, "wake must refuse on the fatal")

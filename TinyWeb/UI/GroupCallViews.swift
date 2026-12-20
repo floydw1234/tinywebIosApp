@@ -14,10 +14,10 @@ struct GroupCallBanner: View {
     let group: NodeGroup
 
     var body: some View {
-        if model.isInGroupCall, model.groupCallGroupId == group.group_id {
+        if model.groupCalls.isInGroupCall, model.groupCalls.groupCallGroupId == group.group_id {
             // Already in it: the in-call grid is the surface.
             EmptyView()
-        } else if let roster = model.liveGroupCall(for: group.group_id) {
+        } else if let roster = model.groupCalls.liveGroupCall(for: group.group_id) {
             HStack(spacing: 10) {
                 Image(systemName: "person.3.fill").foregroundStyle(.green)
                 VStack(alignment: .leading, spacing: 2) {
@@ -30,7 +30,7 @@ struct GroupCallBanner: View {
                     Text("Full")
                         .font(.subheadline).bold().foregroundStyle(.secondary)
                 } else {
-                    Button("Join") { Task { await model.joinGroupCall(group: group) } }
+                    Button("Join") { Task { await model.groupCalls.joinGroupCall(group: group) } }
                         .buttonStyle(.glassProminent)
                         .accessibilityIdentifier("groupcall.join.\(group.group_id)")
                 }
@@ -48,17 +48,17 @@ struct GroupCallBanner: View {
             }
         } else {
             Button {
-                Task { await model.joinOrStartGroupCall(group: group) }
+                Task { await model.groupCalls.joinOrStartGroupCall(group: group) }
             } label: {
                 Label("Join", systemImage: "phone.fill")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
-            .disabled(model.callPhase.isActive)
+            .disabled(model.calls.callPhase.isActive)
             .padding(.horizontal)
             .padding(.top, 8)
             .accessibilityIdentifier("groupcall.join.\(group.group_id)")
-            if let last = model.groupCallRostersByGroup[group.group_id]?.last,
+            if let last = model.groupCalls.groupCallRostersByGroup[group.group_id]?.last,
                !last.isLive {
                 // The room keeps the last call's summary.
                 Text(last.summaryLine(now: last.endedAt ?? last.startedAt))
@@ -156,13 +156,13 @@ struct GroupCallOverlayView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        if model.isInGroupCall && !model.groupCallMinimized {
+        if model.groupCalls.isInGroupCall && !model.groupCalls.groupCallMinimized {
             ZStack {
                 Color.black.ignoresSafeArea()
                 VStack(spacing: 12) {
                     header
                     tileGrid
-                    if model.groupCallIAmStarter {
+                    if model.groupCalls.groupCallIAmStarter {
                         endForEveryone
                     }
                     controls
@@ -173,7 +173,7 @@ struct GroupCallOverlayView: View {
     }
 
     private var title: String {
-        if let groupId = model.groupCallGroupId,
+        if let groupId = model.groupCalls.groupCallGroupId,
            let group = model.messages.groups.first(where: { $0.group_id == groupId }) {
             return group.name
         }
@@ -189,11 +189,11 @@ struct GroupCallOverlayView: View {
                 Text(title)
                     .font(.title3).bold().foregroundStyle(.white)
                     .lineLimit(1)
-                Text("\(model.groupCallTiles.count) in the call")
+                Text("\(model.groupCalls.groupCallTiles.count) in the call")
                     .font(.subheadline).foregroundStyle(.white.opacity(0.75))
             }
             Spacer()
-            Button { model.groupCallMinimized = true } label: {
+            Button { model.groupCalls.groupCallMinimized = true } label: {
                 ZStack {
                     Circle().fill(Color.white.opacity(0.22))
                     Image(systemName: "chevron.down")
@@ -216,7 +216,7 @@ struct GroupCallOverlayView: View {
     /// Tiles fill whatever height the screen leaves
     /// between the header and the control bar.
     private var tileGrid: some View {
-        let tiles = model.groupCallTiles
+        let tiles = model.groupCalls.groupCallTiles
         let columns = GroupCallTile.columnCount(tileCount: tiles.count)
         return GeometryReader { geo in
             let rows = max(1, Int(ceil(Double(max(1, tiles.count)) / Double(columns))))
@@ -241,10 +241,10 @@ struct GroupCallOverlayView: View {
         ZStack(alignment: .bottomLeading) {
             RoundedRectangle(cornerRadius: 16)
                 .fill(Color.white.opacity(0.08))
-            if model.groupCallMedia == .video,
+            if model.groupCalls.groupCallMedia == .video,
                let track = tile.isMe
-                ? model.groupCallLocalVideoTrack
-                : model.groupCallRemoteTracks[tile.memberHex] {
+                ? model.groupCalls.groupCallLocalVideoTrack
+                : model.groupCalls.groupCallRemoteTracks[tile.memberHex] {
                 RTCVideoViewWrapper(track: track)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Text(tile.isMe ? "You" : tile.name)
@@ -281,7 +281,7 @@ struct GroupCallOverlayView: View {
     /// The starter's separate action, above the bar.
     private var endForEveryone: some View {
         Button {
-            Task { await model.endGroupCallForEveryone() }
+            Task { await model.groupCalls.endGroupCallForEveryone() }
         } label: {
             Text("End call for everyone")
                 .font(.subheadline).bold().foregroundStyle(.red)
@@ -297,9 +297,9 @@ struct GroupCallOverlayView: View {
     /// panel, sized so the row always fits.
     private var controls: some View {
         let items = GroupCallControls.items(
-            isMuted: model.isMuted,
-            isCameraOn: model.isCameraOn,
-            media: model.groupCallMedia
+            isMuted: model.groupCalls.isMuted,
+            isCameraOn: model.groupCalls.isCameraOn,
+            media: model.groupCalls.groupCallMedia
         )
         let size = CallControls.buttonSize(
             forContainerWidth: 375, count: items.count
@@ -340,10 +340,10 @@ struct GroupCallOverlayView: View {
 
     private func perform(_ kind: GroupCallControlItem.Kind) {
         switch kind {
-        case .mute: model.toggleGroupMute()
-        case .camera: model.toggleGroupCamera()
-        case .flip: model.flipGroupCamera()
-        case .leave: Task { await model.leaveGroupCall() }
+        case .mute: model.groupCalls.toggleGroupMute()
+        case .camera: model.groupCalls.toggleGroupCamera()
+        case .flip: model.groupCalls.flipGroupCamera()
+        case .leave: Task { await model.groupCalls.leaveGroupCall() }
         }
     }
 }

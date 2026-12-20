@@ -212,7 +212,7 @@ struct HouseView: View {
     }
 
     private var gameRoomSubtitle: String {
-        if model.isGameRoomLobbyLive {
+        if model.lobby.isGameRoomLobbyLive {
             return "Voice lobby is live"
         }
         let open = model.gameRoom.games.filter { !$0.finished }.count
@@ -577,21 +577,21 @@ struct BedroomView: View {
             }
             HStack(spacing: 10) {
                 Button {
-                    Task { await model.startCall(partnerHex: partnerHex, media: .voice) }
+                    Task { await model.calls.startCall(partnerHex: partnerHex, media: .voice) }
                 } label: {
                     Label("Voice", systemImage: "phone")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                .disabled(door?.isYou == true || model.callPhase.isActive)
+                .disabled(door?.isYou == true || model.calls.callPhase.isActive)
                 Button {
-                    Task { await model.startCall(partnerHex: partnerHex, media: .video) }
+                    Task { await model.calls.startCall(partnerHex: partnerHex, media: .video) }
                 } label: {
                     Label("Video", systemImage: "video")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                .disabled(door?.isYou == true || model.callPhase.isActive)
+                .disabled(door?.isYou == true || model.calls.callPhase.isActive)
             }
         }
         .padding(14)

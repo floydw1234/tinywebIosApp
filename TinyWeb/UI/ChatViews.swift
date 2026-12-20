@@ -205,17 +205,17 @@ struct DirectThreadView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    Task { await model.startCall(partnerHex: partnerHex, media: .voice) }
+                    Task { await model.calls.startCall(partnerHex: partnerHex, media: .voice) }
                 } label: {
                     Label("Voice call", systemImage: "phone")
                 }
-                .disabled(model.callPhase.isActive)
+                .disabled(model.calls.callPhase.isActive)
                 Button {
-                    Task { await model.startCall(partnerHex: partnerHex, media: .video) }
+                    Task { await model.calls.startCall(partnerHex: partnerHex, media: .video) }
                 } label: {
                     Label("Video call", systemImage: "video")
                 }
-                .disabled(model.callPhase.isActive)
+                .disabled(model.calls.callPhase.isActive)
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -461,7 +461,7 @@ struct GroupThreadView: View {
     /// Summary line for an ended call's note, from its folded
     /// roster; nil while the call still stands.
     private func groupCallSummary(for note: GroupCallNote) -> String? {
-        guard let roster = model.groupCallRostersByGroup[group.group_id]?
+        guard let roster = model.groupCalls.groupCallRostersByGroup[group.group_id]?
             .first(where: { $0.groupCallId == note.groupCallId }),
               let endedAt = roster.endedAt else { return nil }
         return roster.summaryLine(now: endedAt)

@@ -451,8 +451,8 @@ final class PushWakeTests: XCTestCase {
         let model = await enrolledWakeModel(
             capture: capture, signalsJSON: inviteJSON(createdAt: now))
         // The wake gets there before the app's own call check.
-        model.stopCallPolling()
-        let decision = await model.handleVoIPWake()
+        model.calls.stopCallPolling()
+        let decision = await model.wakes.handleVoIPWake()
         guard case .reportInvite(let callId, _, let hasVideo) = decision else {
             return XCTFail("expected reportInvite, got \(decision)")
         }
@@ -460,12 +460,12 @@ final class PushWakeTests: XCTestCase {
         XCTAssertFalse(hasVideo)
         // The engine now rings for that call, so a CallKit
         // answer has an incoming call to accept.
-        guard case .incoming(let ringing, _, _) = model.callPhase else {
-            return XCTFail("expected incoming phase, got \(model.callPhase)")
+        guard case .incoming(let ringing, _, _) = model.calls.callPhase else {
+            return XCTFail("expected incoming phase, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(ringing, callId)
         // A second wake for the same call must not double-ring.
-        let again = await model.handleVoIPWake()
+        let again = await model.wakes.handleVoIPWake()
         XCTAssertEqual(again, .suppressDuplicate(callId: callId))
     }
 
@@ -480,13 +480,13 @@ final class PushWakeTests: XCTestCase {
         let model = await enrolledWakeModel(
             capture: capture, signalsJSON: inviteJSON(createdAt: now, fingerprint: bad))
         // The wake gets there before the app's own call check.
-        model.stopCallPolling()
-        let decision = await model.handleVoIPWake()
+        model.calls.stopCallPolling()
+        let decision = await model.wakes.handleVoIPWake()
         guard case .reportInvite(let callId, _, _) = decision else {
             return XCTFail("expected reportInvite, got \(decision)")
         }
-        guard case .incoming(let ringing, _, _) = model.callPhase else {
-            return XCTFail("expected incoming phase, got \(model.callPhase)")
+        guard case .incoming(let ringing, _, _) = model.calls.callPhase else {
+            return XCTFail("expected incoming phase, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(ringing, callId)
     }
@@ -505,15 +505,15 @@ final class PushWakeTests: XCTestCase {
         capture.inviteCreatedAt = now - 10
         let model = await enrolledWakeModel(
             capture: capture, signalsJSON: inviteJSON(createdAt: now - 10))
-        await model.pollCallSignalsOnce()
-        guard case .incoming(let ringing, _, _) = model.callPhase else {
-            return XCTFail("cold-start poll must ring the recent invite, got \(model.callPhase)")
+        await model.calls.pollCallSignalsOnce()
+        guard case .incoming(let ringing, _, _) = model.calls.callPhase else {
+            return XCTFail("cold-start poll must ring the recent invite, got \(model.calls.callPhase)")
         }
         XCTAssertEqual(ringing, twFill(0x51, 16).twHex)
-        let decision = await model.handleVoIPWake()
+        let decision = await model.wakes.handleVoIPWake()
         XCTAssertEqual(decision, .suppressDuplicate(callId: ringing))
-        guard case .incoming = model.callPhase else {
-            return XCTFail("the ringing call must survive the wake, got \(model.callPhase)")
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("the ringing call must survive the wake, got \(model.calls.callPhase)")
         }
         XCTAssertTrue(
             capture.signalQueries.contains { query in
@@ -688,9 +688,9 @@ final class PushWakeTests: XCTestCase {
         let capture = WakeCapture()
         let model = await enrolledWakeModel(
             capture: capture, signalsJSON: #"{"signals":[],"count":0}"#)
-        let decision = await model.handleVoIPWake()
+        let decision = await model.wakes.handleVoIPWake()
         XCTAssertEqual(decision, .reportPlaceholder)
-        XCTAssertEqual(model.callPhase, .idle)
+        XCTAssertEqual(model.calls.callPhase, .idle)
         XCTAssertGreaterThan(capture.signalCalls, 0)
     }
 }

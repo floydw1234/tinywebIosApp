@@ -55,7 +55,7 @@ struct GameRoomView: View {
         .task {
             model.gameRoom.startGamePolling()
             await model.gameRoom.refreshGames()
-            await model.refreshGameRoomLobbyPresence()
+            await model.lobby.refreshGameRoomLobbyPresence()
         }
     }
 
@@ -605,19 +605,19 @@ struct GameRoomVoiceLobbySection: View {
                 Text("Step in and talk while you play — a standing room, not a call. It never rings anyone.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if !model.gameRoomLobbyOccupants.isEmpty {
+            if !model.lobby.gameRoomLobbyOccupants.isEmpty {
                 Text(occupantLine)
                     .font(.subheadline)
             }
-            if model.isInGameRoomLobby {
+            if model.lobby.isInGameRoomLobby {
                 LobbyBarView(model: model)
             } else {
-                let full = model.gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants
+                let full = model.lobby.gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants
                 HStack(spacing: 10) {
                     Image(systemName: "person.3.fill")
-                        .foregroundStyle(model.isGameRoomLobbyLive ? .green : .secondary)
+                        .foregroundStyle(model.lobby.isGameRoomLobbyLive ? .green : .secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(model.isGameRoomLobbyLive ? "Someone is in the lobby" : "Quiet right now")
+                        Text(model.lobby.isGameRoomLobbyLive ? "Someone is in the lobby" : "Quiet right now")
                             .font(.subheadline).bold()
                         if full {
                             Text("Full — \(GameRoomLobby.maxOccupants) people max")
@@ -630,12 +630,12 @@ struct GameRoomVoiceLobbySection: View {
                     } else {
                         Button("Join") {
                             Task {
-                                await model.joinGameRoomLobby()
-                                if model.isInGameRoomLobby { hasJoinedLobbyOnce = true }
+                                await model.lobby.joinGameRoomLobby()
+                                if model.lobby.isInGameRoomLobby { hasJoinedLobbyOnce = true }
                             }
                         }
                             .buttonStyle(.glassProminent)
-                            .disabled(model.callPhase.isActive || model.isInGroupCall)
+                            .disabled(model.calls.callPhase.isActive || model.groupCalls.isInGroupCall)
                             .accessibilityIdentifier("gamelobby.join")
                     }
                 }
@@ -646,7 +646,7 @@ struct GameRoomVoiceLobbySection: View {
     }
 
     private var occupantLine: String {
-        let names = model.gameRoomLobbyOccupants.map {
+        let names = model.lobby.gameRoomLobbyOccupants.map {
             model.userName(forPubkeyHex: $0.member_pubkey)
         }
         return "In the lobby: \(names.joined(separator: ", "))"
@@ -683,10 +683,10 @@ struct LobbyBarView: View {
                 .frame(width: 30, height: 30)
                 .accessibilityIdentifier("gamelobby.routePicker")
                 .accessibilityLabel("Audio route")
-            Button(model.gameRoomLobbyMuted ? "Unmute" : "Mute") { model.toggleGameRoomLobbyMute() }
+            Button(model.lobby.gameRoomLobbyMuted ? "Unmute" : "Mute") { model.lobby.toggleGameRoomLobbyMute() }
                 .buttonStyle(.glass)
             Button("Leave", role: .destructive) {
-                Task { await model.leaveGameRoomLobby() }
+                Task { await model.lobby.leaveGameRoomLobby() }
             }
             .buttonStyle(.glass)
         }
