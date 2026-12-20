@@ -204,7 +204,7 @@ public final class PhoneModel: ObservableObject {
         await withTaskGroup(of: Void.self) { group in
             for family in sharing {
                 group.addTask {
-                    await family.publishCurrentLocation(
+                    await family.location.publishCurrentLocation(
                         latitude: latitude, longitude: longitude, accuracy: accuracy)
                 }
             }

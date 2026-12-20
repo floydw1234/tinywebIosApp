@@ -22,15 +22,15 @@ struct LocationSharingSection: View {
                 }
                 .pickerStyle(.segmented)
                 Toggle("Precise location", isOn: preciseBinding)
-                    .disabled(model.locationPreferences.mode == .off)
-                Text(model.locationPreferences.precise
+                    .disabled(model.location.locationPreferences.mode == .off)
+                Text(model.location.locationPreferences.precise
                      ? "Your family sees the place this phone reports."
                      : "Your family sees roughly the neighborhood — your location is rounded to about a kilometer on this phone before it is shared.")
                     .font(.caption).foregroundStyle(.secondary)
-                if model.locationPublisher.isDenied, model.locationPreferences.mode != .off {
+                if model.locationPublisher.isDenied, model.location.locationPreferences.mode != .off {
                     Label("Location is off because this phone hasn't allowed TinyWeb to use it. You can allow it in Settings — Privacy & Security — Location Services.", systemImage: "location.slash")
                         .font(.caption).foregroundStyle(.secondary)
-                } else if model.locationPreferences.mode != .off {
+                } else if model.location.locationPreferences.mode != .off {
                     Text("Updates use the phone's built-in movement alerts, so this uses almost no battery.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -40,18 +40,18 @@ struct LocationSharingSection: View {
 
     private var modeBinding: Binding<LocationSharingMode> {
         Binding(
-            get: { model.locationPreferences.mode },
+            get: { model.location.locationPreferences.mode },
             set: { newMode in
-                Task { await model.setLocationSharing(mode: newMode, precise: model.locationPreferences.precise) }
+                Task { await model.location.setLocationSharing(mode: newMode, precise: model.location.locationPreferences.precise) }
             }
         )
     }
 
     private var preciseBinding: Binding<Bool> {
         Binding(
-            get: { model.locationPreferences.precise },
+            get: { model.location.locationPreferences.precise },
             set: { newValue in
-                Task { await model.setLocationSharing(mode: model.locationPreferences.mode, precise: newValue) }
+                Task { await model.location.setLocationSharing(mode: model.location.locationPreferences.mode, precise: newValue) }
             }
         )
     }
@@ -67,7 +67,7 @@ struct BedroomLocationCard: View {
     @State private var placeLabel: String?
 
     private var location: NodeLocation? {
-        Locations.location(forMemberHex: partnerHex, in: model.locations)
+        Locations.location(forMemberHex: partnerHex, in: model.location.locations)
     }
 
     var body: some View {
@@ -129,9 +129,9 @@ struct KitchenFamilyMapCard: View {
                 Image(systemName: "map").font(.title3)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Family map").font(.subheadline).bold()
-                    Text(model.locations.isEmpty
+                    Text(model.location.locations.isEmpty
                          ? "No one is sharing a location right now."
-                         : "\(model.locations.count) sharing now")
+                         : "\(model.location.locations.count) sharing now")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -160,7 +160,7 @@ struct FamilyMapView: View {
     @State private var selectedHex: String?
 
     private var pins: [FamilyMapPin] {
-        Locations.pins(locations: model.locations, users: model.users)
+        Locations.pins(locations: model.location.locations, users: model.users)
     }
 
     private var selectedPin: FamilyMapPin? {
@@ -180,7 +180,7 @@ struct FamilyMapView: View {
         }
         .background(AppBackground())
         .navigationTitle("Family Map")
-        .task { await model.loadLocations() }
+        .task { await model.location.loadLocations() }
         .onAppear { centerInitially() }
     }
 

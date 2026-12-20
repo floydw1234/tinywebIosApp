@@ -145,16 +145,16 @@ final class PhoneModelTests: XCTestCase {
         await phone.model.bootstrap()
         let modelA = phone.model
         boxes.holdLocations()
-        let late = Task { await modelA.loadLocations() }
+        let late = Task { await modelA.location.loadLocations() }
         while boxes.heldCount() == 0 { await Task.yield() }
 
         await phone.switchFamily(id: b.id)
-        await phone.model.loadLocations()
+        await phone.model.location.loadLocations()
         boxes.release()
         await late.value
 
-        XCTAssertEqual(phone.model.locations.map(\.member_pubkey), ["node-b.test"])
-        XCTAssertEqual(modelA.locations.map(\.member_pubkey), ["node-a.test"])
+        XCTAssertEqual(phone.model.location.locations.map(\.member_pubkey), ["node-b.test"])
+        XCTAssertEqual(modelA.location.locations.map(\.member_pubkey), ["node-a.test"])
     }
 
     /// The push names no family: B's call must ring as B's although
@@ -250,7 +250,7 @@ final class PhoneModelTests: XCTestCase {
 
         // "While using the app" stays quiet in the background even
         // though B's "Always" wakes the phone.
-        await phone.model.setLocationSharing(mode: .whenInUse, precise: true)
+        await phone.model.location.setLocationSharing(mode: .whenInUse, precise: true)
         XCTAssertEqual(store.load(familyId: b.id).mode, .always)
         sent = await hostsSentTo()
         XCTAssertEqual(sent, ["node-a.test", "node-b.test"])

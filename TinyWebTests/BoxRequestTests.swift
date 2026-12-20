@@ -89,13 +89,13 @@ final class BoxRequestTests: XCTestCase {
         await model.choreChart.markChoreDone(NodeChore(
             chore_id: "1", title: "Tidy", kid_pubkey: member, repeatValue: "none", state: "open"))
         XCTAssertEqual(model.choreChart.choreNotice, FriendlyError.notConnected)
-        let revoked = await model.revokeDevice(memberPubkey: member, device: NodeDevice(
+        let revoked = await model.deviceList.revokeDevice(memberPubkey: member, device: NodeDevice(
             device_pubkey: member, label: "Phone", status: "active",
             issued_at: 1, expires_at: 0, revoked_at: nil))
         XCTAssertFalse(revoked)
-        XCTAssertEqual(model.deviceRevokeError, FriendlyError.notConnected)
-        await model.removeBackupKey()
-        XCTAssertEqual(model.backupKeyError, FriendlyError.notConnected)
+        XCTAssertEqual(model.deviceList.deviceRevokeError, FriendlyError.notConnected)
+        await model.backup.removeBackupKey()
+        XCTAssertEqual(model.backup.backupKeyError, FriendlyError.notConnected)
         // The composer clears on true, so a failure must say false.
         let commented = await model.photoWall.sendFeedComment(blobIdHex: member, text: "nice")
         XCTAssertFalse(commented)

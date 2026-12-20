@@ -246,6 +246,9 @@ public final class AppModel: ObservableObject {
     public let intercom = IntercomModel()
     public let tv = TVModel()
     public let photoWall = PhotoWallModel()
+    public let location: LocationModel
+    public let deviceList = DevicesModel()
+    public let backup = BackupModel()
     private var featureCancellables = Set<AnyCancellable>()
 
     // What this phone's person may do, as the box last said (people,
@@ -540,12 +543,6 @@ public final class AppModel: ObservableObject {
     /// is new in each room since it was last entered.
     @Published public private(set) var houseRecentMessages: [Message] = []
 
-    // Location sharing (per-device opt-in; current location only)
-    /// Latest fetched locations: only members currently sharing.
-    @Published public private(set) var locations: [NodeLocation] = []
-    /// What this phone shares with THIS family (mode +
-    /// precise/approximate).
-    @Published public private(set) var locationPreferences: LocationSharingPreferences
     public let locationSharingStore: LocationSharingStore
     /// The phone's one GPS. `PhoneModel` runs it for every family
     /// that is shared with; this model reads only its permission.
@@ -661,41 +658,6 @@ public final class AppModel: ObservableObject {
     private var householdDeviceCache: [String: [String]] = [:]
     @Published public private(set) var householdMembers: [HouseholdMember] = []
 
-    // Your devices (Settings: read-only list of my own devices)
-    /// My own devices from `GET /devices?member=`; last good list
-    /// is kept on a failed reload so a failure never looks empty.
-    /// There is no revoke action here: only the founder can
-    /// revoke a device, and never their own.
-    @Published public private(set) var myDevices: [NodeDevice] = []
-    /// Plain-words failure for the Your devices section (a failed
-    /// load); nil when the last one worked.
-    @Published public private(set) var myDevicesError: String?
-    /// Plain-words failure for the last founder revoke attempt
-    /// (local gating refusal or a box refusal); nil when the
-    /// last one worked. Never silent.
-    @Published public private(set) var deviceRevokeError: String?
-    /// True while `loadMyDevices()` is in flight.
-    @Published public private(set) var isLoadingMyDevices: Bool = false
-
-    // Backup key (Utility Room identity settings, brief BK2)
-    /// The box's registered backup-key state; nil until loaded.
-    @Published public private(set) var backupKeyStatus: BackupKeyStatus?
-    /// Plain-words failure for the Backup key section; nil when
-    /// the last backup action worked.
-    @Published public private(set) var backupKeyError: String?
-    /// True while a backup-key load/create/remove is in flight.
-    @Published public private(set) var isBackupKeyBusy: Bool = false
-    /// The newly made backup file that still has to be saved.
-    /// Non-nil means registration happened but the save step is
-    /// outstanding: success is only declared once the member
-    /// confirms the file is saved.
-    @Published public private(set) var pendingBackupFileData: Data?
-    /// On-disk copy of the pending backup file for ShareLink.
-    @Published public private(set) var pendingBackupFileURL: URL?
-    /// Plain-words failure of the last recovery attempt.
-    @Published public private(set) var backupRecoveryError: String?
-    /// True while a recovery attempt is in flight.
-    @Published public private(set) var isRecoveringWithBackup: Bool = false
     public let announcementDismissStore: AnnouncementDismissStore
 
     // Group calls (mesh v1): rosters folded from group-session
@@ -790,7 +752,8 @@ public final class AppModel: ObservableObject {
         self.familyStore = resolvedStore
         let ownFamilyId = familyId ?? resolvedStore.activeFamilyId
         self.familyId = ownFamilyId
-        self.locationPreferences = locationSharingStore.load(familyId: ownFamilyId)
+        self.location = LocationModel(
+            store: locationSharingStore, publisher: self.locationPublisher, familyId: ownFamilyId)
         if let failure = resolvedStore.openFailure {
             storeFatalMessage = failure.errorDescription
                 ?? FamilyStoreOpenException.blockingMessage
@@ -828,10 +791,15 @@ public final class AppModel: ObservableObject {
         intercom.featureHost = self
         tv.host = self
         photoWall.host = self
+        location.host = self
+        deviceList.host = self
+        backup.host = self
         Publishers.MergeMany(
             gameRoom.objectWillChange, choreChart.objectWillChange,
             calendar.objectWillChange, intercom.objectWillChange,
-            tv.objectWillChange, photoWall.objectWillChange)
+            tv.objectWillChange, photoWall.objectWillChange,
+            location.objectWillChange, deviceList.objectWillChange,
+            backup.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
         gameRoomLobbySession = LobbySession(
@@ -960,8 +928,7 @@ public final class AppModel: ObservableObject {
         selectedPartnerHex = nil; selectedGroupId = nil; gameRoom.openGameIdHex = ""
         // Shown once and never kept past the screen that made them.
         remoteInviteWords = nil
-        pendingBackupFileData = nil; pendingBackupFileURL = nil
-        FamilyStateManifest.deleteBackupTempFile()
+        backup.forgetPendingFile()
     }
 
     /// This family is no longer on this phone (or the store can't be
@@ -1734,7 +1701,7 @@ public final class AppModel: ObservableObject {
         familyId = familyStore.activeFamilyId
         phone?.adopt(self)
         locationSharingStore.adoptPhoneWideChoice(familyId: familyId)
-        locationPreferences = locationSharingStore.load(familyId: familyId)
+        location.settled(familyId: familyId)
         if let active = activeFamily {
             configuration = TinyWebClientConfiguration(
                 baseURL: active.nodeURL, apiKey: configuration.apiKey,
@@ -2013,7 +1980,7 @@ public final class AppModel: ObservableObject {
 
     /// Builds one `FamilyRecord` from a finished temp-store
     /// flow (fresh keys for the new family, read back whole).
-    private func newFamilyRecord(
+    func newFamilyRecord(
         nodeURL: URL, tempStore: InMemoryEnrollmentStore,
         kind: FamilyKind? = nil
     ) throws -> FamilyRecord {
@@ -2832,7 +2799,7 @@ public final class AppModel: ObservableObject {
         if !inNeighborhoodView {
             // Household operations stay home (Dec 3): no chores,
             // games or locations refresh against the clan dataset.
-            parallelSteps.append(RefreshStepWork(name: "Locations", idempotent: true) { await self.loadLocations() })
+            parallelSteps.append(RefreshStepWork(name: "Locations", idempotent: true) { await self.location.loadLocations() })
             parallelSteps.append(RefreshStepWork(name: "Chores", idempotent: true) { await self.choreChart.loadChores() })
             parallelSteps.append(RefreshStepWork(name: "Games", idempotent: false) { await self.gameRoom.refreshGames() })
         }
@@ -4624,73 +4591,6 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Location sharing
-
-    /// The fetched location for one member, if they are sharing.
-    public func location(forMemberHex memberHex: String) -> NodeLocation? {
-        Locations.location(forMemberHex: memberHex, in: locations)
-    }
-
-    /// Fetches `GET /locations`. Only sharing members come back;
-    /// a failure warns instead of blocking the House.
-    public func loadLocations() async {
-        guard !isClanFamily else { return } // house-only route
-        guard let client = signedClient else { return }
-        do {
-            locations = try await client.getLocations()
-        } catch {
-            warningMessage = "Could not load locations. \(FriendlyError.message(for: error))"
-            RefreshStepContext.record(error: error, message: warningMessage)
-        }
-    }
-
-    /// One significant-change fix: sign + submit a record
-    /// (approximate rounding happens before signing when the
-    /// person chose approximate).
-    public func publishCurrentLocation(latitude: Double, longitude: Double, accuracy: Double) async {
-        guard storeFatalMessage == nil else { return }
-        guard locationPreferences.mode.isOn, !locationPublisher.isDenied else { return }
-        guard let client = signedClient else { return }
-        do {
-            let identity = try activeIdentity()
-            let bytes = try Locations.buildLocationEnvelope(
-                latitude: latitude, longitude: longitude, accuracy: accuracy,
-                precise: locationPreferences.precise, identity: identity
-            )
-            try await client.submitLocation(bytes)
-            await loadLocations()
-        } catch {
-            warningMessage = "Could not share your location. \(FriendlyError.message(for: error))"
-        }
-    }
-
-    /// Best-effort tombstone: a failed publish is a warning,
-    /// never a blocker for turning sharing off on this phone.
-    public func publishLocationTombstone() async {
-        guard storeFatalMessage == nil else { return }
-        await request(failing: {
-            warningMessage = "Could not tell the family box to forget your location. \(FriendlyError.message(for: $0)) It will stop being shared when it goes stale."
-        }) { client in
-            let identity = try activeIdentity()
-            let bytes = try Locations.buildTombstoneEnvelope(identity: identity)
-            try await client.submitLocation(bytes)
-            locations.removeAll { $0.member_pubkey == identity.memberPubkeyHex }
-        }
-    }
-
-    /// Saves a new sharing choice for this family, from Settings.
-    /// Switching to Off publishes the tombstone to this family once
-    /// (best effort); other families' choices are untouched. The
-    /// phone then runs GPS for whoever is still shared with.
-    public func setLocationSharing(mode: LocationSharingMode, precise: Bool) async {
-        guard neighborhood == nil, let familyId else { return }
-        let preferences = LocationSharingPreferences(mode: mode, precise: precise)
-        locationPreferences = preferences
-        locationSharingStore.save(preferences, familyId: familyId)
-        phone?.applyLocationSharing(wantsFreshFix: mode.isOn)
-        if !mode.isOn { await publishLocationTombstone() }
-    }
-
     func nextStamp() -> UInt64 {
         monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
     }
@@ -5050,243 +4950,12 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Your devices
-
-    /// Loads my own devices (`GET /devices?member=` for my own
-    /// member pubkey). On failure the last good list stays and
-    /// `myDevicesError` says what happened in plain words, so a
-    /// failed load is never rendered as an empty list.
-    public func loadMyDevices() async {
-        guard let client = signedClient, let me = myPubkeyHex else { return }
-        isLoadingMyDevices = true
-        defer { isLoadingMyDevices = false }
-        do {
-            let fetched = try await client.listDevices(memberHex: me)
-            guard client === signedClient else { return }
-            myDevices = fetched
-            myDevicesError = nil
-        } catch {
-            guard client === signedClient else { return }
-            myDevicesError = FriendlyError.message(for: error)
-        }
-    }
-
     /// Devices the box lists for `member`, for the founder
     /// revoke list in their permissions sheet.
     public func householdDevices(forMember member: String) -> [NodeDevice] {
         householdMembers.first {
             $0.member.caseInsensitiveCompare(member) == .orderedSame
         }?.devices ?? []
-    }
-
-    /// Revokes one device of another member (`POST
-    /// /devices/revoke`, founder mode), then reloads so the
-    /// screen shows the box's state. The box says whose may be
-    /// revoked and by whom, and answers "revoked" or
-    /// "already_revoked"; both are success here. A refusal is shown
-    /// in its words. Returns true when the box accepted the revoke.
-    @discardableResult
-    public func revokeDevice(memberPubkey: String, device: NodeDevice) async -> Bool {
-        deviceRevokeError = nil
-        return await request(failing: { error in
-            deviceRevokeError = FriendlyError.message(for: error)
-            errorMessage = deviceRevokeError
-        }) { client in
-            _ = try await client.revokeDevice(
-                memberPubkey: memberPubkey, devicePubkey: device.device_pubkey)
-            await loadHouseholdMembers()
-            await loadMyDevices()
-        }
-    }
-
-    // MARK: Backup key (brief BK2)
-
-    /// True when a newly registered backup key's file still has
-    /// to be saved: registration alone is not success.
-    public var backupFileSavePending: Bool { pendingBackupFileData != nil }
-
-    /// Loads the box's registered backup-key state for the
-    /// Backup key section. Failures land in `backupKeyError` in
-    /// plain words; the last good state is kept.
-    public func loadBackupKeyStatus() async {
-        guard signedClient != nil, myPubkeyHex != nil else { return }
-        let manager = currentEnrollmentManager()
-        isBackupKeyBusy = true
-        defer { isBackupKeyBusy = false }
-        do {
-            let status = try await manager.registeredBackupKey()
-            backupKeyStatus = status
-            backupKeyError = nil
-        } catch {
-            backupKeyError = FriendlyError.message(for: error)
-        }
-    }
-
-    /// Creates (or replaces) the backup key: generates a fresh
-    /// keypair, registers it, then builds the encrypted backup
-    /// file. This does NOT declare success: the file is held as
-    /// pending until `confirmBackupFileSaved()`. Anyone with the
-    /// file + passphrase can become this member, so the save step
-    /// is required, never skippable in copy.
-    public func createBackupKey(passphrase: String) async {
-        let trimmed = passphrase
-        guard !trimmed.isEmpty else {
-            backupKeyError = "Choose a passphrase for your backup file."
-            return
-        }
-        let manager = currentEnrollmentManager()
-        isBackupKeyBusy = true
-        defer { isBackupKeyBusy = false }
-        await request(failing: { backupKeyError = Self.backupPlainMessage(for: $0) }) { _ in
-            let identity = try activeIdentity()
-            let backup = try await manager.registerNewBackupKey()
-            let file = try TinyWebBackupFile.make(
-                member: identity.member,
-                backup: backup,
-                passphrase: trimmed,
-                createdAt: UInt64(Date().timeIntervalSince1970)
-            )
-            let data = try file.encoded()
-            // One temp file for the phone: never written for a
-            // family that has left the screen.
-            guard isOnScreen else { return }
-            let url = FamilyStateManifest.backupTempFileURL()
-            try data.write(to: url, options: .atomic)
-            pendingBackupFileData = data
-            pendingBackupFileURL = url
-            backupKeyError = nil
-        }
-    }
-
-    /// The member confirms the backup file is saved somewhere
-    /// safe: only now is the new backup key treated as done.
-    /// Reloads the registered state from the box.
-    public func confirmBackupFileSaved() async {
-        pendingBackupFileData = nil
-        pendingBackupFileURL = nil
-        await loadBackupKeyStatus()
-    }
-
-    /// Drops the pending-save prompt without claiming success.
-    /// The registration (if any) stays whatever the box says, so
-    /// the registered state is reloaded to show the truth.
-    public func dismissPendingBackupFile() async {
-        pendingBackupFileData = nil
-        pendingBackupFileURL = nil
-        await loadBackupKeyStatus()
-    }
-
-    /// Removes the registered backup key (DELETE). Saved backup
-    /// files stop working. Failures are plain, never swallowed.
-    public func removeBackupKey() async {
-        let manager = currentEnrollmentManager()
-        isBackupKeyBusy = true
-        defer { isBackupKeyBusy = false }
-        await request(failing: { backupKeyError = Self.backupPlainMessage(for: $0) }) { _ in
-            try await manager.removeBackupKey()
-            pendingBackupFileData = nil
-            pendingBackupFileURL = nil
-            backupKeyError = nil
-            await loadBackupKeyStatus()
-        }
-    }
-
-    /// Plain words for backup-file failures; node/transport
-    /// failures go through the shared FriendlyError mapping.
-    public static func backupPlainMessage(for error: Error) -> String {
-        switch error {
-        case BackupFileError.emptyPassphrase:
-            return "Enter the passphrase for your backup file."
-        case BackupFileError.decryptionFailed:
-            return "That passphrase doesn't open this backup file. Check it and try again."
-        case BackupFileError.malformedFile, BackupFileError.unsupportedKind,
-             BackupFileError.unsupportedVersion, BackupFileError.unsupportedKDF,
-             BackupFileError.unsupportedCipher, BackupFileError.keyMismatch,
-             BackupFileError.invalidSeed:
-            return "That isn't a tinyweb backup file. Pick the backup file you saved and try again."
-        case BackupKeyError.backupKeyEqualsMemberKey:
-            return "That backup key is the same as your member key. Try again."
-        default:
-            return FriendlyError.message(for: error)
-        }
-    }
-
-    // MARK: Recovery with a backup (brief BK2)
-
-    /// Recovers this member on a new phone: decrypts the backup
-    /// file, restores the member key, generates a NEW device
-    /// keypair with this phone's usual label, and asks the box to
-    /// bless it with the backup key. Nothing is kept locally
-    /// unless the box accepts: the restored keys live in a
-    /// throwaway store until the blessing succeeds, so a refusal
-    /// leaves this phone exactly as unenrolled as it was.
-    public func recoverWithBackup(
-        fileData: Data, passphrase: String, displayName: String
-    ) async {
-        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else {
-            backupRecoveryError = "Enter your name."
-            return
-        }
-        guard !passphrase.isEmpty else {
-            backupRecoveryError = "Enter the passphrase for your backup file."
-            return
-        }
-        isRecoveringWithBackup = true
-        defer { isRecoveringWithBackup = false }
-        backupRecoveryError = nil
-        let keys: (member: TWSignKeyPair, backup: TWSignKeyPair)
-        do {
-            let file = try TinyWebBackupFile.decoded(from: fileData)
-            keys = try file.decrypt(passphrase: passphrase)
-        } catch {
-            backupRecoveryError = Self.backupPlainMessage(for: error)
-            return
-        }
-        // Recovery blesses against the configured box only: with
-        // no box named, refuse visibly (nothing is kept locally).
-        guard let nodeURL = configuration.baseURL else {
-            backupRecoveryError = TinyWebClientConfiguration.missingBaseURLMessage
-            return
-        }
-        let label = Self.currentDeviceLabel()
-        let tempStore = InMemoryEnrollmentStore()
-        let tempManager = currentEnrollmentManager().managerForFamily(
-            store: tempStore, nodeURL: nodeURL)
-        do {
-            let device = try SodiumKit.generateSignKeyPair()
-            let now = UInt64(Date().timeIntervalSince1970)
-            let blessing = try BackupBlessing.make(
-                memberPubkey: keys.member.publicKey,
-                devicePubkey: device.publicKey,
-                deviceLabel: label,
-                timestamp: now,
-                backup: keys.backup
-            )
-            _ = try await tempManager.backupApprove(blessing)
-            // The box trusts this phone now: persist the restored
-            // identity as an enrolled family, exactly like a
-            // completed join. Nothing before this point was kept.
-            let meta = EnrollmentMeta(
-                displayName: name,
-                deviceLabel: label,
-                memberPubkey: keys.member.publicKey.twHex,
-                devicePubkey: device.publicKey.twHex,
-                phase: .enrolled,
-                enrolledAt: now
-            )
-            try tempStore.saveMemberSeed(keys.member.seed)
-            try tempStore.saveDeviceSeed(device.seed)
-            try tempStore.saveMeta(meta)
-            let record = try newFamilyRecord(nodeURL: nodeURL, tempStore: tempStore)
-            try familyStore.addFamily(record, makeActive: false)
-            await switchFamily(id: record.id)
-            if familyStore.activeFamilyId == record.id {
-                backupRecoveryError = nil
-            }
-        } catch {
-            backupRecoveryError = Self.backupPlainMessage(for: error)
-        }
     }
 
     func devices(forMemberHex memberHex: String) async -> [String] {
