@@ -29,6 +29,8 @@ final class GamesModelTests: XCTestCase {
                     struct Reply: Encodable { let records: [NodeGameRecord] }
                     return (200, try! JSONEncoder().encode(Reply(records: _records)))
                 case "/game-chat": return (200, Data(#"{"lines":[]}"#.utf8))
+                // Sitting down starts the game poll, which asks for this too.
+                case "/lobby/presence": return (200, Data(#"{"members":[]}"#.utf8))
                 case "/content/submit" where _refuses: return (500, Data(#"{"error":"broken"}"#.utf8))
                 case "/content/submit":
                     _submitted.append(request.httpBody ?? Data())
