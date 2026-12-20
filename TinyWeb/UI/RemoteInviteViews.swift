@@ -15,19 +15,19 @@ struct RemoteInviteFounderCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Invite someone remotely").font(.title3).bold()
-                if let error = model.remoteInviteError {
+                if let error = model.remoteInvites.remoteInviteError {
                     Text(error).font(.subheadline).foregroundStyle(.red)
                 }
-                if model.remoteInviteStatus != nil {
+                if model.remoteInvites.remoteInviteStatus != nil {
                     waitingCard
-                } else if let words = model.remoteInviteWords, let link = model.remoteInviteLink {
+                } else if let words = model.remoteInvites.remoteInviteWords, let link = model.remoteInvites.remoteInviteLink {
                     wordsCard(words: words, link: link)
                 } else {
                     createForm
                 }
             }
         }
-        .onDisappear { model.hideRemoteInviteWords() }
+        .onDisappear { model.remoteInvites.hideRemoteInviteWords() }
     }
 
     private var createForm: some View {
@@ -36,17 +36,17 @@ struct RemoteInviteFounderCard: View {
                 Text("Allow remote invites")
                 Spacer()
                 Toggle("", isOn: Binding(
-                    get: { model.remoteAddEnabled ?? false },
-                    set: { newValue in Task { await model.setRemoteAdd(enabled: newValue) } }
+                    get: { model.remoteInvites.remoteAddEnabled ?? false },
+                    set: { newValue in Task { await model.remoteInvites.setRemoteAdd(enabled: newValue) } }
                 ))
                 .labelsHidden()
-                .disabled(model.isRemoteInviteBusy || !model.remoteAddCan.may(.change))
+                .disabled(model.remoteInvites.isRemoteInviteBusy || !model.remoteInvites.remoteAddCan.may(.change))
             }
-            Text(model.remoteAddEnabled == true
+            Text(model.remoteInvites.remoteAddEnabled == true
                  ? "Remote invites are on. Someone with the link and the 3 words can join."
                  : "Remote invites are off. Turn this on to invite someone who is not here.")
                 .font(.subheadline).foregroundStyle(.secondary)
-            if model.remoteAddEnabled == true {
+            if model.remoteInvites.remoteAddEnabled == true {
                 Text("Who are you inviting?").font(.subheadline).bold()
                 Picker("Role", selection: $role) {
                     Text("Member").tag(FamilyRole.user)
@@ -64,7 +64,7 @@ struct RemoteInviteFounderCard: View {
                     Text("Sponsor").font(.subheadline).bold()
                     Picker("Sponsor", selection: $sponsorHex) {
                         Text("Pick a sponsor").tag("")
-                        ForEach(model.familyRoles) { entry in
+                        ForEach(model.people.familyRoles) { entry in
                             Text(model.userName(forPubkeyHex: entry.member))
                                 .tag(entry.member)
                         }
@@ -73,7 +73,7 @@ struct RemoteInviteFounderCard: View {
                 }
                 Button {
                     Task {
-                        await model.createRemoteInvite(
+                        await model.remoteInvites.createRemoteInvite(
                             role: role, kind: kind,
                             sponsorHex: sponsorHex.isEmpty ? nil : sponsorHex)
                     }
@@ -81,7 +81,7 @@ struct RemoteInviteFounderCard: View {
                     Text("Create invite").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(model.isRemoteInviteBusy
+                .disabled(model.remoteInvites.isRemoteInviteBusy
                           || (role == .fledgling && sponsorHex.isEmpty))
             }
         }
@@ -116,7 +116,7 @@ struct RemoteInviteFounderCard: View {
                 .buttonStyle(.glass)
             }
             Button {
-                model.hideRemoteInviteWords()
+                model.remoteInvites.hideRemoteInviteWords()
             } label: {
                 Text("I have told them — hide words").frame(maxWidth: .infinity)
             }
@@ -129,11 +129,11 @@ struct RemoteInviteFounderCard: View {
 
     private var waitingCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let words = model.remoteInviteWords {
-                wordsCard(words: words, link: model.remoteInviteLink ?? "")
+            if let words = model.remoteInvites.remoteInviteWords {
+                wordsCard(words: words, link: model.remoteInvites.remoteInviteLink ?? "")
             } else {
                 Text("Waiting for them to join").font(.headline)
-                if let status = model.remoteInviteStatus {
+                if let status = model.remoteInvites.remoteInviteStatus {
                     if let roleText = status.role {
                         Text("Role: \(FamilyRole(wireValue: roleText)?.displayName ?? roleText)")
                             .font(.subheadline)
@@ -154,7 +154,7 @@ struct RemoteInviteFounderCard: View {
                     Text("Wrong-word attempts so far: \(status.failed_attempts) of \(status.failed_attempts_max)")
                         .font(.subheadline)
                 }
-                if let link = model.remoteInviteLink {
+                if let link = model.remoteInvites.remoteInviteLink {
                     Text(link).font(.caption).lineLimit(3).textSelection(.enabled)
                     HStack {
                         Button {
@@ -169,24 +169,24 @@ struct RemoteInviteFounderCard: View {
                     .sheet(isPresented: $showShare) { ShareSheet(items: [link]) }
                 }
                 Button {
-                    Task { await model.refreshRemoteInviteStatus() }
+                    Task { await model.remoteInvites.refreshRemoteInviteStatus() }
                 } label: { Text("Check again").frame(maxWidth: .infinity) }
                 .buttonStyle(.glass)
-                .disabled(model.isRemoteInviteBusy)
+                .disabled(model.remoteInvites.isRemoteInviteBusy)
             }
             Button(role: .destructive) {
-                Task { await model.cancelRemoteInvite() }
+                Task { await model.remoteInvites.cancelRemoteInvite() }
             } label: {
                 Text("Cancel invite").frame(maxWidth: .infinity)
             }
             .buttonStyle(.glass)
-            .disabled(model.isRemoteInviteBusy)
+            .disabled(model.remoteInvites.isRemoteInviteBusy)
         }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if Task.isCancelled { break }
-                await model.refreshRemoteInviteStatus()
+                await model.remoteInvites.refreshRemoteInviteStatus()
             }
         }
     }

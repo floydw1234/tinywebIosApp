@@ -100,7 +100,7 @@ final class CapabilitiesTests: XCTestCase {
                     .appendingPathComponent("tw-can-\(UUID().uuidString).json")),
             configuration: client.configuration, familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         await model.choreChart.loadChores()
         await model.intercom.loadAnnouncements()
         return model
@@ -119,8 +119,8 @@ final class CapabilitiesTests: XCTestCase {
     private func everythingIsAllowed(_ model: AppModel) -> Bool {
         model.intercom.announcementsCan.may(.post) && model.choreChart.choresCan.may(.manage)
             && model.choreChart.chores.first?.may(.markDone) == true
-            && model.houseCan.may(.representFamily) && model.remoteAddCan.may(.invite)
-            && model.familyMonitoring?.may(.use) == true
+            && model.houseCan.may(.representFamily) && model.remoteInvites.remoteAddCan.may(.invite)
+            && model.people.familyMonitoring?.may(.use) == true
     }
 
     @MainActor
@@ -140,12 +140,12 @@ final class CapabilitiesTests: XCTestCase {
         let box = Box()
         let model = try await makeModel(box)
         box.asked = []
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertFalse(box.asked.contains("GET /chores"), "\(box.asked)")
         box.myRole = "super_user"
         box.yes = true
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         await eventually("asked again") { everythingIsAllowed(model) }
     }
 

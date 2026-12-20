@@ -46,7 +46,7 @@ struct SettingsView: View {
                     await model.loadUsers()
                     await model.deviceList.loadMyDevices()
                     await model.loadSyncStatus()
-                    await model.loadFamilyPermissions()
+                    await model.people.loadFamilyPermissions()
                 }
             }
             .navigationTitle("Settings")
@@ -54,7 +54,7 @@ struct SettingsView: View {
                 if model.users.isEmpty { await model.loadUsers() }
                 await model.deviceList.loadMyDevices()
                 await model.loadSyncStatus()
-                await model.loadFamilyPermissions()
+                await model.people.loadFamilyPermissions()
             }
             .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(

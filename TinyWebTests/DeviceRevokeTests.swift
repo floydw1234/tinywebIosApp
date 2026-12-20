@@ -170,7 +170,7 @@ final class DeviceRevokeTests: XCTestCase {
         box.otherDevicesList = [
             (pubkey: Self.otherDevice, label: "Kid iPhone", status: "active"),
         ]
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         await model.loadHouseholdMembers()
         return model
     }
@@ -220,7 +220,7 @@ final class DeviceRevokeTests: XCTestCase {
         let box = StubBox()
         let model = await founderModelWithDevices(box: box)
         XCTAssertTrue(model.isFamilyFounder)
-        let target = model.familyRoles.first { $0.member == Self.otherMember }!
+        let target = model.people.familyRoles.first { $0.member == Self.otherMember }!
         XCTAssertTrue(target.may(.revokeDevices))
         let device = model.householdDevices(forMember: Self.otherMember)[0]
         let loadsBefore = box.householdLoads
@@ -275,7 +275,7 @@ final class DeviceRevokeTests: XCTestCase {
     func testNoYesFromTheBoxMeansNoRevoke() async {
         let box = StubBox()
         let model = await founderModelWithDevices(box: box)
-        let founder = model.familyRoles.first { $0.role == .founder }!
+        let founder = model.people.familyRoles.first { $0.role == .founder }!
         XCTAssertFalse(founder.may(.revokeDevices))
         XCTAssertTrue(founder.can.isEmpty, "nothing to open for this person")
     }

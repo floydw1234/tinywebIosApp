@@ -94,7 +94,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         _ = try XCTUnwrap(hoodModel(model))
         return (model, myHex, home.id, home.id)
     }
@@ -173,7 +173,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         let homeId = try XCTUnwrap(model.families.first?.id)
         XCTAssertEqual(model.families.count, 1)
         XCTAssertFalse(model.families.contains(where: \.isClan))
@@ -364,8 +364,8 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.membersJSON = "{\"members\":[\(rowJSON(founderHex, name: "Mine", nf: founderHex, status: "active")),\(rowJSON(hostHex, name: "Hosts", nf: founderHex, status: "active"))]}"
         capture.clanJSON = clanJSON(founder: founderHex)
         let hood = try XCTUnwrap(hoodModel(model))
-        await hood.loadFamilyPermissions()
-        XCTAssertTrue(hood.familyRoles.isEmpty, "the neighborhood dataset has no roles of its own")
+        await hood.people.loadFamilyPermissions()
+        XCTAssertTrue(hood.people.familyRoles.isEmpty, "the neighborhood dataset has no roles of its own")
         await hood.loadNeighborhoodMembers()
 
         XCTAssertEqual(hood.streetHouse(forFounderPubkey: founderHex)?.isYours, true,

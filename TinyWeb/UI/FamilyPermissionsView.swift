@@ -14,7 +14,7 @@ struct PeoplePermissionsCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("People & permissions").font(.title3).bold()
-                if let error = model.familyPermissionsError {
+                if let error = model.people.familyPermissionsError {
                     Text(error)
                         .font(.subheadline).foregroundStyle(.red)
                 }
@@ -31,17 +31,17 @@ struct PeoplePermissionsCard: View {
                         .disabled(model.isRosterPushing)
                     }
                 }
-                if model.isLoadingFamilyPermissions, model.familyRoles.isEmpty {
+                if model.people.isLoadingFamilyPermissions, model.people.familyRoles.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView()
                         Text("Loading people…")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
-                } else if model.familyMonitoring?.may(.use) == true {
+                } else if model.people.familyMonitoring?.may(.use) == true {
                     membersList
                 } else if let own = model.myFamilyMemberRole {
                     readOnlyCard(own: own)
-                } else if model.familyPermissionsError == nil {
+                } else if model.people.familyPermissionsError == nil {
                     Text("Your role will appear here once the box answers.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -54,7 +54,7 @@ struct PeoplePermissionsCard: View {
         // No `.task` load here: the hosting Settings view loads
         // permissions once on appearance, and the model coalesces
         // concurrent loads, so this card must not load again.
-        .task { await model.loadMonitoringFlagCounts() }
+        .task { await model.people.loadMonitoringFlagCounts() }
         .sheet(item: selectedMember) { target in
             MemberPermissionsSheet(model: model, target: target)
         }
@@ -64,10 +64,10 @@ struct PeoplePermissionsCard: View {
 
     private var membersList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(model.familyRoles) { entry in
+            ForEach(model.people.familyRoles) { entry in
                 memberRow(entry)
             }
-            if model.familyRoles.isEmpty, model.familyPermissionsError == nil {
+            if model.people.familyRoles.isEmpty, model.people.familyPermissionsError == nil {
                 Text("No one is in this household yet.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
@@ -78,7 +78,7 @@ struct PeoplePermissionsCard: View {
     private func memberRow(_ entry: FamilyMemberRole) -> some View {
         // While the last load failed the rows are stale: show them,
         // but do not let them be acted on until a load succeeds.
-        let manageable = model.familyPermissionsError == nil && !entry.can.isEmpty
+        let manageable = model.people.familyPermissionsError == nil && !entry.can.isEmpty
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayName(for: entry)).font(.subheadline)
@@ -86,7 +86,7 @@ struct PeoplePermissionsCard: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if let count = model.monitoringFlagCounts[entry.member], count > 0 {
+            if let count = model.people.monitoringFlagCounts[entry.member], count > 0 {
                 Text("\(count)")
                     .font(.caption).bold()
                     .padding(.horizontal, 6).padding(.vertical, 2)
@@ -114,10 +114,10 @@ struct PeoplePermissionsCard: View {
             if !model.isClanFamily {
                 if own.role == .user {
                     kidMonitoringSection
-                } else if let level = model.myVisibilityLevel {
+                } else if let level = model.people.myVisibilityLevel {
                     row("Your monitoring level", level.displayName)
                 }
-                if let monitoring = model.familyMonitoring {
+                if let monitoring = model.people.familyMonitoring {
                     row("Household monitoring", monitoring.enabled ? "On" : "Off")
                 }
             }
@@ -129,7 +129,7 @@ struct PeoplePermissionsCard: View {
     @ViewBuilder
     private var kidMonitoringSection: some View {
         if let me = model.myPubkeyHex {
-            let state = model.visibilityPresentation(for: me)
+            let state = model.people.visibilityPresentation(for: me)
             VStack(alignment: .leading, spacing: 6) {
                 Text("Monitoring").font(.subheadline).bold()
                 row("Monitored", state.monitored ? "On" : "Off")
@@ -151,7 +151,7 @@ struct PeoplePermissionsCard: View {
 
     @ViewBuilder
     private var monitoringRow: some View {
-        if let monitoring = model.familyMonitoring {
+        if let monitoring = model.people.familyMonitoring {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Household monitoring: \(monitoring.enabled ? "On" : "Off")")
@@ -160,8 +160,8 @@ struct PeoplePermissionsCard: View {
                     Toggle("Household monitoring", isOn: monitoringBinding)
                         .labelsHidden()
                         .disabled(!monitoring.may(.change)
-                            || model.isChangingFamilyMonitoring
-                            || model.isLoadingFamilyPermissions)
+                            || model.people.isChangingFamilyMonitoring
+                            || model.people.isLoadingFamilyPermissions)
                 }
                 if !monitoring.may(.change) {
                     Text("Only the founder can change this.")
@@ -174,9 +174,9 @@ struct PeoplePermissionsCard: View {
 
     private var monitoringBinding: Binding<Bool> {
         Binding(
-            get: { model.familyMonitoring?.enabled ?? false },
+            get: { model.people.familyMonitoring?.enabled ?? false },
             set: { newValue in
-                Task { await model.setFamilyMonitoring(enabled: newValue) }
+                Task { await model.people.setFamilyMonitoring(enabled: newValue) }
             }
         )
     }
@@ -187,7 +187,7 @@ struct PeoplePermissionsCard: View {
         Binding(
             get: {
                 guard let selectedMemberId else { return nil }
-                return model.familyRoles.first { $0.member == selectedMemberId }
+                return model.people.familyRoles.first { $0.member == selectedMemberId }
             },
             set: { selectedMemberId = $0?.member }
         )
@@ -234,7 +234,7 @@ struct MemberPermissionsSheet: View {
                                     Text("Currently: \(currentTarget.role.displayName)")
                                         .font(.subheadline).foregroundStyle(.secondary)
                                 }
-                                if let error = model.familyPermissionsError {
+                                if let error = model.people.familyPermissionsError {
                                     Text(error)
                                         .font(.subheadline).foregroundStyle(.red)
                                 }
@@ -300,7 +300,7 @@ struct MemberPermissionsSheet: View {
             ) {
                 Button("Remove from household", role: .destructive) {
                     Task {
-                        if await model.removeFamilyMember(member: target.member) {
+                        if await model.people.removeFamilyMember(member: target.member) {
                             dismiss()
                         }
                     }
@@ -340,11 +340,11 @@ struct MemberPermissionsSheet: View {
     }
 
     private var sponsorCandidates: [FamilyMemberRole] {
-        model.familyRoles.filter { $0.member != target.member }
+        model.people.familyRoles.filter { $0.member != target.member }
     }
 
     private var visibilityState: FamilyVisibilityPresentation {
-        model.visibilityPresentation(for: currentTarget.member)
+        model.people.visibilityPresentation(for: currentTarget.member)
     }
 
     /// Monitored switch + visibility level for someone the box says
@@ -376,7 +376,7 @@ struct MemberPermissionsSheet: View {
                 Text(FamilyVisibilityPresentation.storedButInactiveNote)
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let notice = model.familyVisibilityNotice {
+            if let notice = model.people.familyVisibilityNotice {
                 Text(notice)
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -455,7 +455,7 @@ struct MemberPermissionsSheet: View {
     }
 
     private var currentTarget: FamilyMemberRole {
-        model.familyRoles.first { $0.member == target.member } ?? target
+        model.people.familyRoles.first { $0.member == target.member } ?? target
     }
 
     private var roleBinding: Binding<FamilyRole> {
@@ -464,7 +464,7 @@ struct MemberPermissionsSheet: View {
             set: { newRole in
                 guard newRole != currentTarget.role else { return }
                 Task {
-                    await model.setFamilyRole(
+                    await model.people.setFamilyRole(
                         member: target.member, role: newRole,
                         fledglingSponsorMemberPubkey: newRole == .fledgling ? sponsorMemberId : nil)
                 }
@@ -476,13 +476,13 @@ struct MemberPermissionsSheet: View {
         Binding(
             get: {
                 FamilyPermissions.storedVisibilityLevel(
-                    for: currentTarget.member, in: model.familyVisibility) ?? .none
+                    for: currentTarget.member, in: model.people.familyVisibility) ?? .none
             },
             set: { newLevel in
                 let currentLevel = FamilyPermissions.storedVisibilityLevel(
-                    for: currentTarget.member, in: model.familyVisibility) ?? .none
+                    for: currentTarget.member, in: model.people.familyVisibility) ?? .none
                 guard newLevel != currentLevel else { return }
-                Task { await model.setFamilyVisibility(member: currentTarget.member, level: newLevel) }
+                Task { await model.people.setFamilyVisibility(member: currentTarget.member, level: newLevel) }
             }
         )
     }
@@ -492,7 +492,7 @@ struct MemberPermissionsSheet: View {
             get: { visibilityState.monitored },
             set: { newValue in
                 guard newValue != visibilityState.monitored else { return }
-                Task { await model.setFamilyMonitored(member: currentTarget.member, monitored: newValue) }
+                Task { await model.people.setFamilyMonitored(member: currentTarget.member, monitored: newValue) }
             }
         )
     }

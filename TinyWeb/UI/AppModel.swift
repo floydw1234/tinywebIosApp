@@ -236,10 +236,6 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var syncStatus: SyncStatus?
     @Published public private(set) var syncStatusError: String?
 
-    // People & permissions (Utility Room)
-    @Published public private(set) var familyRoles: [FamilyMemberRole] = []
-    @Published public private(set) var familyVisibility: [FamilyVisibilitySetting] = []
-    @Published public private(set) var familyMonitoring: FamilyMonitoring?
     // Each feature keeps its own state; its changes pass through here.
     public let choreChart = ChoresModel()
     public let calendar = CalendarModel()
@@ -249,39 +245,17 @@ public final class AppModel: ObservableObject {
     public let location: LocationModel
     public let deviceList = DevicesModel()
     public let backup = BackupModel()
+    public let people = PeopleModel()
+    public let remoteInvites = RemoteInvitesModel()
     private var featureCancellables = Set<AnyCancellable>()
 
     // What this phone's person may do, as the box last said (people,
     // chores, knocks, member families and monitoring carry their
     // own). Nothing until it has; never saved on the phone.
     @Published public private(set) var houseCan = Capabilities.nothing
-    @Published public private(set) var remoteAddCan = Capabilities.nothing
     @Published public private(set) var approvalsCan = Capabilities.nothing
     @Published public private(set) var neighborhoodCan = Capabilities.nothing
     private var permissionsTask: Task<Void, Never>?
-    /// `monitoring_enabled` as the visibility responses report
-    /// it — the dormancy truth for the Monitored controls.
-    @Published public private(set) var familyVisibilityMonitoringEnabled: Bool?
-    /// Plain note (not an error) when the box refuses a
-    /// visibility write because household monitoring is off.
-    @Published public private(set) var familyVisibilityNotice: String?
-    /// Plain-words failure for the People & permissions card or
-    /// detail sheet; nil when the last load/change succeeded.
-    @Published public private(set) var familyPermissionsError: String?
-    @Published public private(set) var isLoadingFamilyPermissions: Bool = false
-    /// True while a monitoring toggle write is in flight; toggle
-    /// writes are serialized so quick flips cannot race.
-    @Published public private(set) var isChangingFamilyMonitoring: Bool = false
-
-    // Remote invites (link + 3 words)
-    @Published public private(set) var remoteAddEnabled: Bool?
-    @Published public private(set) var remoteInviteStatus: RemoteInviteStatus?
-    /// The 3 words for a just-created invite. Cleared when the
-    /// founder leaves the create screen or hides them; never stored.
-    @Published public var remoteInviteWords: [String]?
-    @Published public private(set) var remoteInviteLink: String?
-    @Published public private(set) var remoteInviteError: String?
-    @Published public private(set) var isRemoteInviteBusy: Bool = false
     /// Joiner side: the parsed link waiting for words.
     @Published public var remoteJoinLink: RemoteInviteLink?
     @Published public var remoteJoinError: String?
@@ -794,12 +768,15 @@ public final class AppModel: ObservableObject {
         location.host = self
         deviceList.host = self
         backup.host = self
+        people.host = self
+        remoteInvites.host = self
         Publishers.MergeMany(
             gameRoom.objectWillChange, choreChart.objectWillChange,
             calendar.objectWillChange, intercom.objectWillChange,
             tv.objectWillChange, photoWall.objectWillChange,
             location.objectWillChange, deviceList.objectWillChange,
-            backup.objectWillChange)
+            backup.objectWillChange, people.objectWillChange,
+            remoteInvites.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
         gameRoomLobbySession = LobbySession(
@@ -927,7 +904,7 @@ public final class AppModel: ObservableObject {
         housePath = []; chatPath = []
         selectedPartnerHex = nil; selectedGroupId = nil; gameRoom.openGameIdHex = ""
         // Shown once and never kept past the screen that made them.
-        remoteInviteWords = nil
+        remoteInvites.hideRemoteInviteWords()
         backup.forgetPendingFile()
     }
 
@@ -2007,7 +1984,7 @@ public final class AppModel: ObservableObject {
 
     /// Caches this phone's membership kind on the active record
     /// so the helper caption survives a switch or relaunch.
-    private func persistMyMembershipKind(_ kind: String?) {
+    func persistMyMembershipKind(_ kind: String?) {
         guard var record = activeFamily,
               record.myMembershipKind != kind else { return }
         record.myMembershipKind = kind
@@ -2794,7 +2771,7 @@ public final class AppModel: ObservableObject {
         ]
         if let householdStep { parallelSteps.append(householdStep) }
         parallelSteps.append(announcementsStep)
-        parallelSteps.append(RefreshStepWork(name: "People & permissions", idempotent: true) { await self.loadFamilyPermissions() })
+        parallelSteps.append(RefreshStepWork(name: "People & permissions", idempotent: true) { await self.people.loadFamilyPermissions() })
         parallelSteps.append(RefreshStepWork(name: "Photo wall", idempotent: true) { await self.photoWall.refreshPhotoPosts() })
         if !inNeighborhoodView {
             // Household operations stay home (Dec 3): no chores,
@@ -2958,7 +2935,7 @@ public final class AppModel: ObservableObject {
     /// judges neighborhood actions by family founder and family roster
     /// too). Empty until the family's list has loaded.
     private var myFamilyRolesList: [FamilyMemberRole] {
-        neighborhood == nil ? familyRoles : (home?.familyRoles ?? [])
+        neighborhood == nil ? people.familyRoles : (home?.people.familyRoles ?? [])
     }
 
     /// This phone's own household role, once roles are loaded.
@@ -2985,7 +2962,7 @@ public final class AppModel: ObservableObject {
     /// neighborhood dataset. nil until the family list has loaded.
     var familyFounderPubkeyHex: String? {
         let family = neighborhood == nil ? self : home
-        return family?.familyRoles.first(where: { $0.role == .founder })?.member
+        return family?.people.familyRoles.first(where: { $0.role == .founder })?.member
     }
 
     /// Knocks waiting at this family's door that this person may answer.
@@ -3082,127 +3059,6 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// This phone's own monitoring level, when the box sent it.
-    public var myVisibilityLevel: FamilyVisibilityLevel? {
-        guard let me = myPubkeyHex else { return nil }
-        return FamilyPermissions.visibilityLevel(for: me, in: familyVisibility)
-    }
-
-    /// This phone's own visibility row (kid read-only section).
-    public var myVisibilitySetting: FamilyVisibilitySetting? {
-        guard let me = myPubkeyHex else { return nil }
-        return FamilyPermissions.setting(for: me, in: familyVisibility)
-    }
-
-    /// Dormancy truth: the visibility responses' own
-    /// `monitoring_enabled`, falling back to the monitoring row.
-    public var visibilityMonitoringEnabled: Bool {
-        familyVisibilityMonitoringEnabled ?? familyMonitoring?.enabled ?? false
-    }
-
-    public func visibilityPresentation(for member: String) -> FamilyVisibilityPresentation {
-        FamilyPermissions.presentation(
-            for: member, in: familyVisibility,
-            monitoringEnabled: visibilityMonitoringEnabled)
-    }
-
-    /// Loads roles, visibility and household monitoring for the
-    /// People & permissions section, atomically: either the whole
-    /// fresh trio is published or the previous trio stays, flagged
-    /// stale by `familyPermissionsError`.
-    public func loadFamilyPermissions() async {
-        guard let client = signedClient else { return }
-        // Coalesce concurrent callers (Settings view + embedded
-        // card): one fetch trio in flight at a time.
-        guard !isLoadingFamilyPermissions else { return }
-        isLoadingFamilyPermissions = true
-        defer { isLoadingFamilyPermissions = false }
-        // Atomic: fetch all three into locals and publish them
-        // together only when every fetch succeeded, so the pickers
-        // never pair roles from one time with visibility from
-        // another. On any failure the previous trio stays, flagged
-        // stale by `familyPermissionsError` (views disable actions
-        // while it is set).
-        var firstError: String?
-        var firstErrorObject: Error?
-        var fetchedRoles: [FamilyMemberRole]?
-        var fetchedVisibility: [FamilyVisibilitySetting]?
-        var fetchedVisibilityMonitoringEnabled: Bool?
-        var fetchedMonitoring: FamilyMonitoring?
-        do { fetchedRoles = try await client.getFamilyRoles() } catch {
-            if firstError == nil { firstError = FriendlyError.message(for: error) }
-            if firstErrorObject == nil { firstErrorObject = error }
-        }
-        if isClanFamily {
-            // Clan: roster only. No visibility/monitoring fetch —
-            // there are no monitoring concepts in the neighborhood,
-            // and a home visibility level never leaks in here (the
-            // Dec 9 carry rule lives in NeighborhoodPolicy).
-            guard client === signedClient else { return }
-            if let firstError {
-                familyPermissionsError = firstError
-                if let firstErrorObject {
-                    RefreshStepContext.record(error: firstErrorObject, message: nil)
-                }
-                return
-            }
-            if let fetchedRoles {
-                familyRoles = fetchedRoles
-                familyVisibility = []
-                familyMonitoring = nil
-                familyVisibilityMonitoringEnabled = nil
-                // The membership kind on the family record is the
-                // FAMILY roster's answer; never written from here.
-            }
-            familyPermissionsError = nil
-            return
-        }
-        // Monitoring first: that answer says whose settings may be read.
-        do {
-            let monitoring = try await client.getFamilyMonitoring()
-            fetchedMonitoring = monitoring
-            if let reply = try await visibilityReply(client, monitoring: monitoring) {
-                fetchedVisibility = reply.settings
-                fetchedVisibilityMonitoringEnabled = reply.monitoringEnabled
-            }
-        } catch {
-            if firstError == nil { firstError = FriendlyError.message(for: error) }
-            if firstErrorObject == nil { firstErrorObject = error }
-        }
-        guard client === signedClient else { return }
-        if let firstError {
-            familyPermissionsError = firstError
-            if let firstErrorObject {
-                RefreshStepContext.record(error: firstErrorObject, message: nil)
-            }
-            return
-        }
-        if let fetchedRoles, let fetchedVisibility, let fetchedMonitoring {
-            let before = myFamilyMemberRole
-            familyRoles = fetchedRoles
-            familyVisibility = fetchedVisibility
-            familyMonitoring = fetchedMonitoring
-            familyVisibilityMonitoringEnabled = fetchedVisibilityMonitoringEnabled
-            let now = myFamilyMemberRole
-            persistMyMembershipKind(now?.membershipKind)
-            // A new role changes what they may do everywhere.
-            if let before, before.role != now?.role || before.membershipKind != now?.membershipKind {
-                refreshPermissions()
-            }
-        }
-        familyPermissionsError = nil
-    }
-
-    /// The whole family's settings for whoever may use monitoring;
-    /// anyone else reads their own through the `?member=` form.
-    private func visibilityReply(
-        _ client: TinyWebClient, monitoring: FamilyMonitoring
-    ) async throws -> FamilyVisibilityResponse? {
-        if monitoring.may(.use) { return try await client.getFamilyVisibilityResponse() }
-        guard let me = myPubkeyHex else { return nil }
-        return try await client.getMyFamilyVisibility(member: me)
-    }
-
     /// Asks the box again what this person may do, in the house and
     /// in its neighborhoods: on coming back to the app, after a
     /// refusal, and when their role changes. It touches no error
@@ -3233,7 +3089,7 @@ public final class AppModel: ObservableObject {
             return
         }
         if let read = await reread("roles", client, { try await $0.getFamilyRoles() }) {
-            familyRoles = read
+            people.take(roles: read)
         }
         if let read = await reread("chores", client, { try await $0.getChores() }) {
             choreChart.take(read)
@@ -3242,15 +3098,13 @@ public final class AppModel: ObservableObject {
             houseCan = read.can
         }
         if let read = await reread("remote invites", client, { try await $0.getRemoteAdd() }) {
-            remoteAddEnabled = read.enabled
-            remoteAddCan = read.can
+            remoteInvites.take(read)
         }
         if let monitoring = await reread("monitoring", client, { try await $0.getFamilyMonitoring() }) {
-            familyMonitoring = monitoring
-            if let read = await reread("visibility", client, { try await self.visibilityReply($0, monitoring: monitoring) }),
+            people.take(monitoring: monitoring)
+            if let read = await reread("visibility", client, { try await self.people.visibilityReply($0, monitoring: monitoring) }),
                let reply = read {
-                familyVisibility = reply.settings
-                familyVisibilityMonitoringEnabled = reply.monitoringEnabled
+                people.take(visibility: reply)
             }
         }
     }
@@ -3269,239 +3123,6 @@ public final class AppModel: ObservableObject {
             return nil
         }
     }
-
-    /// A box refusal of a visibility write: the master-off 403
-    /// becomes the plain dormant note; anything else is an error.
-    private func surfaceVisibilityRefusal(_ error: Error) {
-        let message = FriendlyError.message(for: error)
-        if message == "Monitoring is disabled" {
-            familyVisibilityNotice = FamilyVisibilityPresentation.dormantNote
-            familyPermissionsError = nil
-        } else {
-            familyPermissionsError = message
-        }
-    }
-
-    private func applyVisibilityWrite(_ result: FamilyVisibilityWriteResult) {
-        guard let index = familyVisibility.firstIndex(where: {
-            $0.member.caseInsensitiveCompare(result.memberPubkey) == .orderedSame
-        }) else { return }
-        familyVisibility[index].level = result.level
-        familyVisibility[index].monitored = result.monitored
-    }
-
-    /// Sets a member's role, then re-fetches so the screen shows
-    /// the box's state, not just the local pick.
-    public func setFamilyRole(
-        member: String, role: FamilyRole,
-        fledglingSponsorMemberPubkey: String? = nil
-    ) async {
-        familyPermissionsError = nil
-        let saved = await request(failing: { familyPermissionsError = FriendlyError.message(for: $0) }) { client in
-            try await client.setFamilyRole(
-                member: member, role: role,
-                fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey)
-        }
-        guard saved else { return }
-        await loadFamilyPermissions()
-        await pushFamilyRosterToNeighborhoods()
-    }
-
-    /// Sets a member's visibility level (omits `monitored`, so
-    /// the box keeps the switch), then re-reads the stored state.
-    public func setFamilyVisibility(member: String, level: FamilyVisibilityLevel) async {
-        familyPermissionsError = nil
-        familyVisibilityNotice = nil
-        let saved = await request(failing: surfaceVisibilityRefusal) { client in
-            let written = try await client.setFamilyVisibility(
-                member: member, level: level, monitored: nil)
-            applyVisibilityWrite(written)
-        }
-        guard saved else { return }
-        await loadFamilyPermissions()
-    }
-
-    /// Flips a kid's Monitored switch: the PUT carries the kid's
-    /// current stored level with the new switch value, then the
-    /// confirmed stored state is re-read.
-    public func setFamilyMonitored(member: String, monitored: Bool) async {
-        guard let current = FamilyPermissions.storedVisibilityLevel(
-            for: member, in: familyVisibility) else {
-            familyPermissionsError = "That person's settings have not loaded yet."
-            return
-        }
-        familyPermissionsError = nil
-        familyVisibilityNotice = nil
-        let saved = await request(failing: surfaceVisibilityRefusal) { client in
-            let written = try await client.setFamilyVisibility(
-                member: member, level: current, monitored: monitored)
-            applyVisibilityWrite(written)
-        }
-        guard saved else { return }
-        await loadFamilyPermissions()
-    }
-
-    /// Turns household monitoring on or off (founder only on the
-    /// box), then re-fetches.
-    public func setFamilyMonitoring(enabled: Bool) async {
-        // Serialize toggle writes: a flip while one is in flight
-        // is dropped rather than racing a second concurrent PUT.
-        guard !isChangingFamilyMonitoring else { return }
-        guard enabled != (familyMonitoring?.enabled ?? false) else { return }
-        isChangingFamilyMonitoring = true
-        defer { isChangingFamilyMonitoring = false }
-        familyPermissionsError = nil
-        let saved = await request(failing: { familyPermissionsError = FriendlyError.message(for: $0) }) { client in
-            try await client.setFamilyMonitoring(enabled: enabled)
-        }
-        guard saved else { return }
-        await loadFamilyPermissions()
-    }
-
-    // MARK: Remote invites
-
-    /// Box refusal text verbatim when it is a node error, else plain words.
-    static func remoteBoxMessage(for error: Error) -> String {
-        if let clientError = error as? TinyWebClientError {
-            if case .node(_, let message) = clientError {
-                let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return trimmed }
-            }
-            if let status = clientError.status, status == 409 {
-                return FriendlyError.message(for: error)
-            }
-        }
-        return FriendlyError.message(for: error)
-    }
-
-    public func loadRemoteInviteState() async {
-        guard let client = signedClient else { return }
-        isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
-        remoteInviteError = nil
-        do {
-            let remoteAdd = try await client.getRemoteAdd()
-            remoteAddEnabled = remoteAdd.enabled
-            remoteAddCan = remoteAdd.can
-        } catch { remoteInviteError = Self.remoteBoxMessage(for: error); return }
-        if remoteAddCan.may(.invite) { await refreshRemoteInviteStatus() }
-    }
-
-    public func refreshRemoteInviteStatus() async {
-        guard let client = signedClient else { return }
-        do {
-            let status = try await client.getRemoteInviteStatus()
-            remoteInviteStatus = status.hasInvite ? status : nil
-            if let status = remoteInviteStatus, let sealed = status.sealed_payload,
-               let inviteId = status.invite_id,
-               let nodeBase = configuration.baseURL?.absoluteString {
-                remoteInviteLink = RemoteInviteLinkCodec.buildLink(
-                    nodeBase: nodeBase,
-                    inviteId: inviteId, sealedPayload: sealed)
-            }
-        } catch let error as TinyWebClientError where error.status == 404 {
-            remoteInviteStatus = nil
-        } catch {
-            // A status refresh failure keeps the last known card.
-            if remoteInviteStatus == nil {
-                remoteInviteError = Self.remoteBoxMessage(for: error)
-            }
-        }
-    }
-
-    public func setRemoteAdd(enabled: Bool) async {
-        isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
-        remoteInviteError = nil
-        await request(failing: { remoteInviteError = Self.remoteBoxMessage(for: $0) }) { client in
-            try await client.setRemoteAdd(enabled: enabled)
-            remoteAddEnabled = enabled
-        }
-    }
-
-    public func createRemoteInvite(
-        role: FamilyRole, kind: RemoteInviteKind, sponsorHex: String?
-    ) async {
-        if role == .fledgling, (sponsorHex ?? "").isEmpty {
-            remoteInviteError = "Pick a sponsor for the fledgling first."
-            return
-        }
-        isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
-        remoteInviteError = nil
-        var alreadyOpen = false
-        await request(failing: { error in
-            remoteInviteError = Self.remoteBoxMessage(for: error)
-            alreadyOpen = (error as? TinyWebClientError)?.status == 409
-        }) { client in
-            guard let me = myPubkeyHex else { throw TinyWebClientError.missingIdentity }
-            let identity = try activeIdentity()
-            let inviteId = try RemoteInviteCrypto.makeInviteId()
-            let inviteIdHex = inviteId.twHex
-            let words = RemoteInviteWords.pickThree()
-            guard words.count == 3 else {
-                remoteInviteError = "The word list is missing. Reinstall the app and try again."
-                return
-            }
-            let normalized = RemoteInviteWords.normalize(words: words)
-            let wordKey = RemoteInviteCrypto.wordKey(inviteId: inviteId, normalizedWords: normalized)
-            let verifier = RemoteInviteCrypto.verifierHash(wordKey: wordKey)
-            let householdId = activeFamilyId ?? me
-            let sponsor = role == .fledgling ? (sponsorHex ?? "") : me
-            guard let sponsorData = try? TinyWebHex.decode(sponsor), sponsorData.count == 32 else {
-                remoteInviteError = "The sponsor is not valid. Pick a sponsor from the list."
-                return
-            }
-            let expiresAt = UInt64(Date().timeIntervalSince1970) + RemoteInviteCrypto.expirySeconds
-            let digest = try RemoteInviteCrypto.founderDigest(
-                inviteId: inviteId, role: role, sponsorPubkey: sponsorData,
-                kind: kind, householdId: householdId,
-                expiresAt: expiresAt, verifierHash: verifier)
-            let signature = try SodiumKit.signDetached(
-                message: digest, secretKey: identity.member.secretKey)
-            let payload = RemoteSealedPayload(
-                invite_id: inviteIdHex, household_id: householdId,
-                role: role.rawValue, membership_kind: kind.rawValue,
-                sponsor: sponsor, issuer: me,
-                expires_at: expiresAt, signature: signature.twHex)
-            let sealed = try RemoteInviteCrypto.seal(payload: payload, wordKey: wordKey)
-            let body = RemoteInviteIssueBody(
-                invite_id: inviteIdHex, role: role.rawValue,
-                membership_kind: kind.rawValue,
-                fledgling_sponsor_member_pubkey: role == .fledgling ? sponsor : nil,
-                expires_at: expiresAt, signature: signature.twHex,
-                household_id: householdId, verifier_hash: verifier.twHex,
-                sealed_payload: sealed)
-            try await client.issueRemoteInvite(body)
-            remoteInviteWords = words
-            if let nodeBase = configuration.baseURL?.absoluteString {
-                remoteInviteLink = RemoteInviteLinkCodec.buildLink(
-                    nodeBase: nodeBase,
-                    inviteId: inviteIdHex, sealedPayload: sealed)
-            }
-            remoteInviteStatus = RemoteInviteStatus(
-                invite_id: inviteIdHex, role: role.rawValue,
-                membership_kind: kind.rawValue, sponsor: sponsor, issuer: me,
-                household_id: householdId, expires_at: expiresAt,
-                failed_attempts: 0, failed_attempts_max: 5,
-                sealed_payload: sealed)
-        }
-        if alreadyOpen { await refreshRemoteInviteStatus() }
-    }
-
-    public func cancelRemoteInvite() async {
-        guard let inviteId = remoteInviteStatus?.invite_id else {
-            remoteInviteError = "There is no open invite to cancel."
-            return
-        }
-        isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
-        remoteInviteError = nil
-        await request(failing: { remoteInviteError = Self.remoteBoxMessage(for: $0) }) { client in
-            try await client.cancelRemoteInvite(inviteId: inviteId)
-            remoteInviteStatus = nil
-            remoteInviteLink = nil
-            remoteInviteWords = nil
-        }
-    }
-
-    public func hideRemoteInviteWords() { remoteInviteWords = nil }
 
     // MARK: Neighborhood founding
 
@@ -3543,7 +3164,7 @@ public final class AppModel: ObservableObject {
     /// Everything the family's Front Door shows or offers.
     public func loadFrontDoor() async {
         guard !isClanFamily else { return }
-        await loadRemoteInviteState()
+        await remoteInvites.loadRemoteInviteState()
         await loadFrontDoorInbox()
         // Each neighborhood says whether this person may invite families to it.
         for membership in activeFamilyNeighborhoodMemberships {
@@ -4238,7 +3859,7 @@ public final class AppModel: ObservableObject {
 
     static func foundingBoxMessage(for error: Error) -> String {
         if let clientError = error as? TinyWebClientError {
-            return remoteBoxMessage(for: clientError)
+            return RemoteInvitesModel.remoteBoxMessage(for: clientError)
         }
         return FriendlyError.message(for: error)
     }
@@ -4323,81 +3944,8 @@ public final class AppModel: ObservableObject {
         } catch {
             // Box refusal text is shown verbatim (expired, used,
             // cancelled, burned, wrong words).
-            remoteJoinError = Self.remoteBoxMessage(for: error)
+            remoteJoinError = RemoteInvitesModel.remoteBoxMessage(for: error)
         }
-    }
-
-    // MARK: Parent monitoring (brief A2)
-
-    /// Flag counts per kid member for the member-row badge.
-    @Published public private(set) var monitoringFlagCounts: [String: Int] = [:]
-
-    /// Loads flag counts for everyone this person may monitor (best
-    /// effort).
-    public func loadMonitoringFlagCounts() async {
-        guard !isClanFamily else { monitoringFlagCounts = [:]; return }
-        guard let client = signedClient else { return }
-        var counts: [String: Int] = [:]
-        for entry in familyRoles where entry.may(.monitor) {
-            if let reply = try? await client.getMonitoringFlags(member: entry.member) {
-                counts[entry.member] = reply.flags.count
-            }
-        }
-        guard client === signedClient else { return }
-        monitoringFlagCounts = counts
-    }
-
-    public func monitoringConversations(member: String) async throws -> MonitoringConversationsResponse {
-        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
-        return try await client.getMonitoringConversations(member: member)
-    }
-
-    public func monitoringFlags(member: String) async throws -> MonitoringFlagsResponse {
-        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
-        return try await client.getMonitoringFlags(member: member)
-    }
-
-    public func monitoringMessages(member: String) async throws -> MonitoringMessagesResponse {
-        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
-        return try await client.getMonitoringMessages(member: member)
-    }
-
-    public func monitoringThread(member: String, group: String, before: Int64? = nil) async throws -> MonitoringThreadResponse {
-        guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
-        return try await client.getMonitoringThread(member: member, group: group, before: before)
-    }
-
-    /// Decrypts one monitoring record by reusing the existing
-    /// chat path: the envelope is rebuilt as the existing
-    /// `Message` wire type, then decrypted with
-    /// `Messaging.decryptText` (keywrap records) or
-    /// `GroupSessionManager.decryptGroupMessage` (sender-session
-    /// records). Returns nil when the record cannot be decrypted
-    /// with held keys — callers render a placeholder, never drop.
-    public func decryptMonitoringText(_ record: MonitoringRecord) -> String? {
-        guard let message = try? record.envelope.makeMessage() else { return nil }
-        if message.sessionId.isEmpty {
-            guard let identity = try? activeIdentity() else { return nil }
-            guard let raw = Messaging.decryptText(of: message, ourKeyPair: identity.member) else { return nil }
-            return MessagePayload.decode(raw).text
-        }
-        let result = groupSessions.decryptGroupMessage(message)
-        guard let raw = result.text else { return nil }
-        return MessagePayload.decode(raw).text
-    }
-
-    /// Removes a member from the household, then re-fetches.
-    /// Returns true when the box accepted the removal.
-    @discardableResult
-    public func removeFamilyMember(member: String) async -> Bool {
-        familyPermissionsError = nil
-        let saved = await request(failing: { familyPermissionsError = FriendlyError.message(for: $0) }) { client in
-            try await client.removeFamilyMember(member: member)
-        }
-        guard saved else { return false }
-        await loadFamilyPermissions()
-        await pushFamilyRosterToNeighborhoods()
-        return true
     }
 
     // MARK: Neighborhood roster push
@@ -4427,14 +3975,14 @@ public final class AppModel: ObservableObject {
             rosterPushError = "Your founder identity is unavailable, so the neighborhood roster could not be updated. Tap Retry."
             return
         }
-        await loadFamilyPermissions()
+        await people.loadFamilyPermissions()
         // `loadFamilyPermissions` publishes fresh roles only when
         // the whole fetch succeeded; on failure the previous roles
         // stay in place, flagged by `familyPermissionsError`.
         // Signing those stale roles would push wrong membership
         // with a newer `updated_at`, so abort before building,
         // stamping, or signing anything.
-        if let loadError = familyPermissionsError {
+        if let loadError = people.familyPermissionsError {
             rosterPushError = "Your family changed, but the neighborhood roster could not be updated: \(loadError) Tap Retry to push it again."
             return
         }
@@ -4444,7 +3992,7 @@ public final class AppModel: ObservableObject {
         let body: [String: Any]
         do {
             body = try FamilyRosterBuilder.body(
-                identity: identity, roles: familyRoles, updatedAt: updatedAt)
+                identity: identity, roles: people.familyRoles, updatedAt: updatedAt)
         } catch {
             rosterPushError = "The neighborhood roster could not be built. Tap Retry."
             return

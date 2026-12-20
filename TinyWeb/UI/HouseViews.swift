@@ -888,7 +888,7 @@ struct FrontDoorView: View {
     private var familyDoorCards: some View {
         familiesCard
         joinOrSetUpCard
-        if model.remoteAddCan.may(.invite) {
+        if model.remoteInvites.remoteAddCan.may(.invite) {
             RemoteInviteFounderCard(model: model)
         }
         if model.houseCan.may(.representFamily), !model.hasNeighborhoodMembership {
