@@ -33,7 +33,9 @@ final class MessagesModelTests: XCTestCase {
 
         await model.messages.sendDirectMessage(to: friend, text: " hello ", replyTo: "earlier")
         let message = try XCTUnwrap(submitted(box).first)
-        XCTAssertEqual(message.header.recipientsPubkey.map(\.twHex), [friend])
+        // Its sender is on it too, to read it back.
+        XCTAssertEqual(
+            message.header.recipientsPubkey.map(\.twHex), [friend, message.header.senderPubkey.twHex])
         box.answer("/messages/conversation", MessageList(messages: [message]).encoded())
         box.answer("/reactions", #"{"context":"c","reactions":[]}"#)
         model.errorMessage = nil
