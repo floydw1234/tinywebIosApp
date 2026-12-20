@@ -88,6 +88,16 @@ public final class LobbyModel: ObservableObject, CallFeature {
         await refreshGameRoomLobbyPresence()
     }
 
+    /// A call takes the audio: out of the lobby at once,
+    /// without asking. Telling the box never holds the call up.
+    func leaveForCall() {
+        guard let goodbye = gameRoomLobbySession.stepOut() else { return }
+        isInGameRoomLobby = false
+        gameRoomLobbyMuted = false
+        Self.lobbyLog.info("Left the game-room lobby for a call")
+        Task { await goodbye() }
+    }
+
     public func toggleGameRoomLobbyMute() {
         gameRoomLobbyMuted.toggle()
         gameRoomLobbySession.setMuted(gameRoomLobbyMuted)

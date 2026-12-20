@@ -143,10 +143,6 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
     /// for others to join. Never rings anyone.
     public func startGroupCall(group: NodeGroup, media: CallMedia) async {
         guard host?.isInAnyCall == false else { return }
-        guard host?.lobby.isInGameRoomLobby != true else {
-            errorMessage = "Leave the game-room lobby before making a call."
-            return
-        }
         guard liveGroupCall(for: group.group_id) == nil else {
             errorMessage = "A group call is already going on here — join it instead."
             return
@@ -165,6 +161,8 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
         let groupCallId = GroupCallNote.freshGroupCallId()
         await postGroupCallNote(group: group, note: GroupCallNote(kind: .start, groupCallId: groupCallId, media: media))
         guard errorMessage == nil else { return }
+        // The lobby lets go of the audio before the call takes it.
+        callHost?.leaveLobbyForCall()
         groupCallGroupId = group.group_id
         groupCallMedia = media
         groupSharedVideo = media == .video ? SharedLocalVideo() : nil
@@ -184,10 +182,6 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
     /// then connects a pair to everyone currently in the call.
     public func joinGroupCall(group: NodeGroup) async {
         guard host?.isInAnyCall == false else { return }
-        guard host?.lobby.isInGameRoomLobby != true else {
-            errorMessage = "Leave the game-room lobby before making a call."
-            return
-        }
         guard let me = myPubkeyHex, let roster = liveGroupCall(for: group.group_id) else { return }
         guard roster.canJoin(memberHex: me) else {
             errorMessage = roster.isFull
@@ -207,6 +201,8 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
         }
         await postGroupCallNote(group: group, note: GroupCallNote(kind: .join, groupCallId: roster.groupCallId))
         guard errorMessage == nil else { return }
+        // The lobby lets go of the audio before the call takes it.
+        callHost?.leaveLobbyForCall()
         groupCallGroupId = group.group_id
         groupCallMedia = roster.media
         groupSharedVideo = roster.media == .video ? SharedLocalVideo() : nil

@@ -376,12 +376,6 @@ public final class CallsModel: ObservableObject, CallFeature {
         guard callPhase == .idle, !isStartingOutgoingCall else { return }
         isStartingOutgoingCall = true
         defer { isStartingOutgoingCall = false }
-        // The lobby owns the shared audio session while joined
-        // (H19); a call must not stomp that claim.
-        guard host?.lobby.isInGameRoomLobby != true else {
-            errorMessage = "Leave the game-room lobby before making a call."
-            return
-        }
         guard signedClient != nil else {
             surface(BoxRequestError.notConnected)
             return
@@ -403,6 +397,9 @@ public final class CallsModel: ObservableObject, CallFeature {
             errorMessage = "No device found for them yet — they may not have the app open."
             return
         }
+        // The lobby owns the shared audio session while joined
+        // (H19), so it lets go before the call asks for audio.
+        callHost?.leaveLobbyForCall()
         let callId = Data((0..<16).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
         let callIdHex = callId.twHex
         // Address the call BEFORE the peer connection exists, so
@@ -507,6 +504,8 @@ public final class CallsModel: ObservableObject, CallFeature {
             errorMessage = "Microphone permission is needed for a call."
             return
         }
+        // Before CallKit turns the call's audio on.
+        callHost?.leaveLobbyForCall()
         // Resolve CallKit at the tap, before any network or
         // media setup: answering in the app performs the
         // CallKit answer action for the bound UUID at once, so

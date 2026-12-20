@@ -61,6 +61,9 @@ public final class PhoneModel: ObservableObject {
         voIPPushManager.wakeHandler = { [weak self] in
             await self?.handleVoIPWake() ?? .reportPlaceholder
         }
+        voIPPushManager.onWillAnswer = { [weak self] in
+            self?.leaveLobbiesForCall()
+        }
         voIPPushManager.onAnswer = { [weak self] callId in
             Task { @MainActor in self?.modelWithCall.calls.answerFromCallKit(callId: callId) }
         }
@@ -246,6 +249,8 @@ public final class PhoneModel: ObservableObject {
     func hasCall(outside asking: AppModel) -> Bool {
         models.values.contains { $0 !== asking && $0.isInAnyCall }
     }
+
+    func leaveLobbiesForCall() { models.values.forEach { $0.lobby.leaveForCall() } }
 
     /// A family's call began, moved on, or ended. One that is not on
     /// screen listens to its box only while its call lasts.

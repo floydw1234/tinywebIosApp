@@ -182,6 +182,31 @@ final class CallModelsTests: XCTestCase {
         XCTAssertEqual(model.lobby.gameRoomLobbyOccupants.count, GameRoomLobby.maxOccupants)
     }
 
+    /// Starting a group call and joining one both take you out.
+    @MainActor
+    func testAGroupCallTakesYouOutOfTheLobby() async throws {
+        for joining in [false, true] {
+            let box = PretendBox()
+            let (model, _, group) = try await inAGroup(box)
+            box.answer("/lobby/signals", #"{"signals":[],"count":0}"#)
+            if joining {
+                try give(box, notes: [GroupCallNoteRecords.buildEnvelope(
+                    groupId: try TinyWebHex.decode(groupId), groupCallId: try TinyWebHex.decode(callId),
+                    kind: .start, identity: try person(), now: UInt64(Date().timeIntervalSince1970) - 5)])
+                await model.groupCalls.refreshGroupCallNotes()
+            }
+            await model.lobby.joinGameRoomLobby()
+            XCTAssertTrue(model.lobby.isInGameRoomLobby)
+            model.errorMessage = nil
+            await model.groupCalls.joinOrStartGroupCall(group: group)
+            XCTAssertNil(model.errorMessage)
+            XCTAssertTrue(model.groupCalls.isInGroupCall)
+            XCTAssertFalse(model.lobby.isInGameRoomLobby)
+            XCTAssertFalse(LobbyAudioEngine.sessionClaimed)
+            await model.groupCalls.leaveGroupCall()
+        }
+    }
+
     // MARK: Missed calls
 
     @MainActor

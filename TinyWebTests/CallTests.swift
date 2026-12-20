@@ -1080,6 +1080,93 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(model.calls.callPhase, .idle)
     }
 
+    // MARK: A call takes you out of the voice lobby
+
+    private func lobbyActions(_ capture: CallCapture) throws -> [String] {
+        try capture.submitBodies
+            .filter { try Envelope(decoding: $0).header.contentType == TinyWebContentType.lobbyPresence }
+            .map { try LobbyRecords.presencePayload(inEnvelopeBytes: $0).action }
+    }
+
+    @MainActor
+    private func modelInTheLobby(_ capture: CallCapture) async -> AppModel {
+        let model = await enrolledCallModel(capture: capture)
+        model.mediaPermissionRequester = { _ in true }
+        await model.lobby.joinGameRoomLobby()
+        XCTAssertTrue(model.lobby.isInGameRoomLobby)
+        model.errorMessage = nil
+        return model
+    }
+
+    /// The leave record goes out beside the call, not before it.
+    @MainActor
+    private func waitForLeave(_ capture: CallCapture) async throws {
+        for _ in 0..<100 {
+            if try lobbyActions(capture).contains("leave") { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(try lobbyActions(capture).filter { $0 == "leave" }.count, 1)
+    }
+
+    @MainActor
+    func testPlacingACallLeavesTheLobby() async throws {
+        let capture = CallCapture()
+        let model = await modelInTheLobby(capture)
+        await model.calls.startCall(partnerHex: twFill(0x61, 32).twHex, media: .voice)
+        guard case .outgoing = model.calls.callPhase else {
+            return XCTFail("expected outgoing, got \(model.calls.callPhase)")
+        }
+        XCTAssertFalse(model.lobby.isInGameRoomLobby)
+        XCTAssertFalse(LobbyAudioEngine.sessionClaimed)
+        XCTAssertNil(model.errorMessage)
+        try await waitForLeave(capture)
+        model.calls.endCall()
+    }
+
+    @MainActor
+    func testARingLeavesYouInTheLobbyUntilYouAnswer() async throws {
+        let capture = CallCapture()
+        let model = await modelInTheLobby(capture)
+        // An offer WebRTC refuses, so this proves only that answering
+        // leaves the lobby. A real answer here hung in the simulator's
+        // audio service on 2 of 4 CI runs (AURemoteIO RPC timeout), cause
+        // not proven: lobby to live call audio needs checking on a phone.
+        await model.calls.handleCallSignal(
+            invite(idByte: 0x51, createdAt: UInt64(Date().timeIntervalSince1970)))
+        guard case .incoming = model.calls.callPhase else {
+            return XCTFail("expected incoming, got \(model.calls.callPhase)")
+        }
+        XCTAssertTrue(model.lobby.isInGameRoomLobby)
+        await model.calls.answerCall()
+        XCTAssertEqual(model.errorMessage?.hasPrefix("Could not answer the call."), true)
+        XCTAssertFalse(model.lobby.isInGameRoomLobby)
+        XCTAssertFalse(LobbyAudioEngine.sessionClaimed)
+        try await waitForLeave(capture)
+        model.calls.endCall()
+    }
+
+    /// CallKit turns audio on once the answer is accepted, so the lobby
+    /// has to be out before `fulfill`, not when the app gets to it.
+    @MainActor
+    func testACallKitAnswerReleasesTheLobbyBeforeItIsAccepted() async throws {
+        let capture = CallCapture()
+        let model = await modelInTheLobby(capture)
+        let phone = PhoneModel(first: model)
+        phone.voIPPushManager.onWillAnswer?()
+        XCTAssertFalse(model.lobby.isInGameRoomLobby)
+        XCTAssertFalse(LobbyAudioEngine.sessionClaimed)
+
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("TinyWeb/Calls/PushWake.swift"), encoding: .utf8)
+        let answer = try XCTUnwrap(source.range(of: "perform action: CXAnswerCallAction"))
+        let rest = source[answer.upperBound...]
+        let letGo = try XCTUnwrap(rest.range(of: "onWillAnswer?()"))
+        let accept = try XCTUnwrap(rest.range(of: "action.fulfill()"))
+        XCTAssertLessThan(letGo.lowerBound, accept.lowerBound)
+    }
+
     @MainActor
     func testDoubleStartCallPostsExactlyOneInviteAndCreatesOnePeerConnection() async throws {
         // Mirror risk on the calling side: `startCall` also used

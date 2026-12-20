@@ -81,29 +81,37 @@ public final class LobbySession {
     }
 
     public func leave() async {
-        guard isJoined else { return }
+        await stepOut()?()
+    }
+
+    /// Everything on this phone ends now: voice, audio, heartbeat.
+    /// What comes back tells the box, and may take as long as the
+    /// network does. Nil when not in the lobby.
+    public func stepOut() -> (() async -> Void)? {
+        guard isJoined else { return nil }
         isJoined = false
         heartbeatTask?.cancel()
         heartbeatTask = nil
         tearDownEngines()
         // The one audio teardown for the whole lobby (H19).
         LobbyAudioEngine.releaseSession()
-        if let client = joinedClient,
-           let identity = joinedIdentity,
-           let envelope = try? LobbyRecords.buildPresenceEnvelope(action: "leave", identity: identity) {
-            do {
-                try await client.submitContent(envelope)
-            } catch {
-                Self.log.error("Lobby leave record failed: \(error.localizedDescription, privacy: .public)")
-                onError(FriendlyError.message(for: error))
-            }
-        }
+        let (client, identity) = (joinedClient, joinedIdentity)
         joinedClient = nil
         joinedIdentity = nil
         processedSignalKeys = []
         processedSignalOrder = []
         currentOccupants = []
         Self.log.info("Left game-room lobby")
+        return { [onError = self.onError] in
+            guard let client, let identity else { return }
+            do {
+                try await client.submitContent(
+                    LobbyRecords.buildPresenceEnvelope(action: "leave", identity: identity))
+            } catch {
+                Self.log.error("Lobby leave record failed: \(error.localizedDescription, privacy: .public)")
+                onError(FriendlyError.message(for: error))
+            }
+        }
     }
 
     public func setMuted(_ muted: Bool) {
