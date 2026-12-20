@@ -40,8 +40,8 @@ final class HoodTileTests: XCTestCase {
                 baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
             transport: { request in
                 let path = request.url?.path ?? ""
-                if path.hasSuffix("/neighborhood/found") {
-                    return (Data(#"{"clan_config":{"neighborhood_name":"Oak","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"}}"#.utf8),
+                if path.hasSuffix("/neighborhoods/create") {
+                    return (Data(#"{"neighborhood_dataset":"hood","clan_config":{"neighborhood_name":"Oak","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"}}"#.utf8),
                             HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
                 }
                 if path.hasSuffix("/family/roles") {
