@@ -6,6 +6,9 @@ public enum GameRoomLobby {
     public static let maxOccupants = 6
     public static let heartbeatIntervalSeconds: UInt64 = 20
     public static let pollIntervalSeconds: UInt64 = 3
+    /// How long the box lists someone it has stopped hearing from
+    /// (`LOBBY_PRESENCE_TTL_SECONDS` in lobby.rs).
+    public static let presenceLifetimeSeconds: TimeInterval = 60
 }
 
 /// JSON payload for lobby presence records (content type 177).

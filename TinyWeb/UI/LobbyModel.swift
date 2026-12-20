@@ -32,6 +32,11 @@ public final class LobbyModel: ObservableObject, CallFeature {
                 // nothing the person can act on.
                 guard let self, self.isInGameRoomLobby else { return }
                 self.errorMessage = message
+            },
+            onDropped: { [weak self] message in
+                self?.isInGameRoomLobby = false
+                self?.gameRoomLobbyMuted = false
+                self?.errorMessage = message
             }
         )
     }
@@ -39,10 +44,15 @@ public final class LobbyModel: ObservableObject, CallFeature {
     /// Who is in the game-room voice lobby right now.
     public func refreshGameRoomLobbyPresence() async {
         guard let client = signedClient else { return }
+        let visit = gameRoomLobbySession.visit
         do {
             let occupants = try await client.getLobbyPresence()
-            gameRoomLobbyOccupants = occupants
-            await gameRoomLobbySession.poll(occupants: occupants)
+            // The box lists this phone for a minute after the app was
+            // closed in the lobby. That isn't being in it.
+            let me = gameRoomLobbySession.isJoined
+                ? nil : (try? activeIdentity())?.devicePubkeyHex.lowercased()
+            gameRoomLobbyOccupants = occupants.filter { $0.device_pubkey.lowercased() != me }
+            await gameRoomLobbySession.poll(occupants: occupants, visit: visit)
         } catch {
             Self.lobbyLog.error("Lobby presence fetch failed: \(error.localizedDescription, privacy: .public)")
             errorMessage = FriendlyError.message(for: error)
@@ -58,11 +68,7 @@ public final class LobbyModel: ObservableObject, CallFeature {
             return
         }
         if isInGameRoomLobby { return }
-        let deviceHex = (try? activeIdentity().devicePubkeyHex)?.lowercased() ?? ""
-        let alreadyListed = gameRoomLobbyOccupants.contains {
-            $0.device_pubkey.lowercased() == deviceHex
-        }
-        if gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants, !alreadyListed {
+        if gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants {
             errorMessage = "The voice lobby is full — it holds up to \(GameRoomLobby.maxOccupants) people."
             return
         }
@@ -72,9 +78,16 @@ public final class LobbyModel: ObservableObject, CallFeature {
         }
         do {
             try await gameRoomLobbySession.join()
+            guard gameRoomLobbySession.isJoined else { return }
             isInGameRoomLobby = true
             gameRoomLobbyMuted = false
             await refreshGameRoomLobbyPresence()
+        } catch is CancellationError {
+            // A call began first.
+        } catch LobbySessionError.audioBusy {
+            errorMessage = "Finish your call before joining the game-room lobby."
+        } catch LobbySessionError.audioFailed {
+            errorMessage = "Your phone's sound didn't start, so you're not in the voice lobby. Try again."
         } catch {
             Self.lobbyLog.error("Lobby join failed: \(error.localizedDescription, privacy: .public)")
             surface(error)
