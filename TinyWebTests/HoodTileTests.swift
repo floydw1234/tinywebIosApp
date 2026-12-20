@@ -73,7 +73,7 @@ final class HoodTileTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         let before = model.activeFamilyId
-        await model.foundNeighborhood(named: "Oak")
+        await model.frontDoor.foundNeighborhood(named: "Oak")
         XCTAssertEqual(model.activeFamilyId, before)
         XCTAssertEqual(model.families.count, 1)
         XCTAssertFalse(model.families.contains(where: \.isClan))

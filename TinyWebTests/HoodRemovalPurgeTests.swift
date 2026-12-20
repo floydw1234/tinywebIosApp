@@ -6,6 +6,10 @@ import XCTest
 /// box has lost, with no server round-trip, and founding must be
 /// unblocked afterwards — without deleting the family enrollment.
 final class HoodRemovalPurgeTests: XCTestCase {
+    /// The phone holds its family; a neighborhood only looks at it.
+    private var kept: AppModel?
+    override func tearDown() { kept = nil }
+
     override func setUp() { super.setUp(); SodiumKit.initialize() }
 
     private final class Capture {
@@ -96,6 +100,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         await model.bootstrap()
         await model.people.loadFamilyPermissions()
         _ = try XCTUnwrap(hoodModel(model))
+        kept = model
         return (model, myHex, home.id, home.id)
     }
 
@@ -116,11 +121,9 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertNotNil(model.signedClient, file: file, line: line)
         XCTAssertNil(hoodModel(model), file: file, line: line)
         XCTAssertFalse(model.families.contains(where: \.isClan), file: file, line: line)
-        XCTAssertTrue(model.neighborhoodMembers.isEmpty, file: file, line: line)
-        XCTAssertNil(model.cachedClanConfig, file: file, line: line)
-        XCTAssertNil(model.neighborhoodName, file: file, line: line)
+        XCTAssertNil(model.hood, "a family holds no neighborhood state", file: file, line: line)
         XCTAssertTrue(model.isFamilyFounder, file: file, line: line)
-        XCTAssertNotNil(model.foundingNotice, file: file, line: line)
+        XCTAssertNotNil(model.frontDoor.foundingNotice, file: file, line: line)
     }
 
     /// Legacy clan-only record migrates to a home record plus
@@ -181,7 +184,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let membership = try XCTUnwrap(model.activeFamilyNeighborhoodMemberships.first)
         XCTAssertEqual(membership.hoodBaseURLString, "https://hood.test/api/d/hood")
 
-        await hoodModel(model)?.forgetNeighborhoodLocally(serverCall: {})
+        await hoodModel(model)?.hood?.forgetNeighborhoodLocally(serverCall: {})
 
         XCTAssertEqual(model.families.count, 1)
         assertFamilyIntactAfterNeighborhoodCleared(model, familyId: homeId)
@@ -195,10 +198,9 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let capture = Capture()
         let (model, _, clanId, _) = try await makeModel(capture: capture)
         XCTAssertEqual(hoodModel(model)?.isClanFamily, true)
-        XCTAssertEqual(hoodModel(model)?.canForgetNeighborhoodLocally, true)
         XCTAssertFalse(model.families.contains(where: \.isClan))
 
-        await hoodModel(model)?.forgetNeighborhoodLocally(serverCall: {})
+        await hoodModel(model)?.hood?.forgetNeighborhoodLocally(serverCall: {})
 
         assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clanId)
     }
@@ -210,7 +212,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         var serverCallRan = false
         var neighborhoodAlreadyClearedAtServerCall = false
 
-        await hoodModel(model)?.forgetNeighborhoodLocally(serverCall: {
+        await hoodModel(model)?.hood?.forgetNeighborhoodLocally(serverCall: {
             serverCallRan = true
             neighborhoodAlreadyClearedAtServerCall = !model.hasNeighborhoodMembership
             throw NSError(domain: "HoodRemovalPurgeTests", code: 1)
@@ -220,7 +222,6 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertTrue(neighborhoodAlreadyClearedAtServerCall,
                       "the local clear happens before the server call")
         assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clanId)
-        XCTAssertNil(model.neighborhoodMembersError)
     }
 
     @MainActor
@@ -231,10 +232,10 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let (model, _, clanId, _) = try await makeModel(capture: capture)
         XCTAssertEqual(hoodModel(model)?.isClanFamily, true)
 
-        await hoodModel(model)?.loadNeighborhoodMembers()
+        await hoodModel(model)?.hood?.loadNeighborhoodMembers()
 
         assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clanId)
-        let notice = try XCTUnwrap(model.foundingNotice,
+        let notice = try XCTUnwrap(model.frontDoor.foundingNotice,
                                    "reconcile must leave a plain-language notice, not vanish silently")
         XCTAssertTrue(notice.contains("no longer on your box"))
         XCTAssertFalse(notice.lowercased().contains("clan"),
@@ -250,7 +251,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(otherHex)\",\"household_id\":\"\(otherHex)\",\"founding_household_name\":\"Others\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
         XCTAssertNotEqual(myHex, otherHex)
 
-        await hoodModel(model)?.loadNeighborhoodMembers()
+        await hoodModel(model)?.hood?.loadNeighborhoodMembers()
 
         assertFamilyIntactAfterNeighborhoodCleared(model, familyId: clanId)
     }
@@ -262,13 +263,13 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.membersJSON = "{\"members\":[\(rowJSON(myHex, name: "Mine", nf: myHex, status: "active"))]}"
         capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"Mine\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
 
-        await hoodModel(model)?.loadNeighborhoodMembers()
+        await hoodModel(model)?.hood?.loadNeighborhoodMembers()
 
         XCTAssertTrue(model.hasNeighborhoodMembership,
                       "a healthy neighborhood is never reconciled away")
         XCTAssertFalse(model.families.contains(where: \.isClan))
-        XCTAssertEqual(hoodModel(model)?.neighborhoodName, "Maple Street")
-        XCTAssertEqual(hoodModel(model)?.neighborhoodMembers.count, 1)
+        XCTAssertEqual(hoodModel(model)?.hood?.neighborhoodName, "Maple Street")
+        XCTAssertEqual(hoodModel(model)?.hood?.neighborhoodMembers.count, 1)
     }
 
     private func clanJSON(founder: String) -> String {
@@ -298,15 +299,15 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.membersJSON = "{\"members\":[\(rowJSON(founderHex, name: "Mine", nf: founderHex, status: "active"))]}"
         capture.clanJSON = clanJSON(founder: founderHex)
 
-        let hood = try XCTUnwrap(hoodModel(model))
-        XCTAssertEqual(hood.familyFounderPubkeyHex, founderHex,
+        let hood = try XCTUnwrap(hoodModel(model)?.hood)
+        XCTAssertEqual(hoodModel(model)?.familyFounderPubkeyHex, founderHex,
                        "a neighborhood model reads the family's founder, not its own dataset's roles")
         await hood.loadNeighborhoodMembers()
 
         XCTAssertTrue(model.hasNeighborhoodMembership,
                       "a member family's non-founder phone must keep its neighborhood")
-        XCTAssertNil(model.foundingNotice)
-        XCTAssertEqual(hoodModel(model)?.neighborhoodMembers.count, 1)
+        XCTAssertNil(model.frontDoor.foundingNotice)
+        XCTAssertEqual(hoodModel(model)?.hood?.neighborhoodMembers.count, 1)
     }
 
     /// A non-founder phone still drops a neighborhood its family was
@@ -321,12 +322,12 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.membersJSON = "{\"members\":[\(rowJSON(otherHex, name: "Others", nf: otherHex, status: "active")),\(rowJSON(founderHex, name: "Mine", nf: otherHex, status: "removed"))]}"
         capture.clanJSON = clanJSON(founder: otherHex)
 
-        await hoodModel(model)?.loadNeighborhoodMembers()
+        await hoodModel(model)?.hood?.loadNeighborhoodMembers()
 
         XCTAssertFalse(model.hasNeighborhoodMembership)
         XCTAssertNil(hoodModel(model))
         XCTAssertNotNil(model.familyStore.record(id: homeId), "the family itself stays")
-        XCTAssertNotNil(model.foundingNotice)
+        XCTAssertNotNil(model.frontDoor.foundingNotice)
     }
 
     /// With the family's founder unknown (no founder in the family
@@ -342,11 +343,11 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.membersJSON = #"{"members":[]}"#
         capture.clanJSON = #"{"clan_config":null,"members":[]}"#
 
-        await hoodModel(model)?.loadNeighborhoodMembers()
+        await hoodModel(model)?.hood?.loadNeighborhoodMembers()
 
         XCTAssertTrue(model.hasNeighborhoodMembership,
                       "an unknown founder is not proof the neighborhood is gone")
-        XCTAssertNil(model.foundingNotice)
+        XCTAssertNil(model.frontDoor.foundingNotice)
     }
 
     // MARK: - Knocks name the family by its founder
@@ -363,9 +364,10 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let (model, myHex, _, _) = try await makeModel(capture: capture)
         capture.membersJSON = "{\"members\":[\(rowJSON(founderHex, name: "Mine", nf: founderHex, status: "active")),\(rowJSON(hostHex, name: "Hosts", nf: founderHex, status: "active"))]}"
         capture.clanJSON = clanJSON(founder: founderHex)
-        let hood = try XCTUnwrap(hoodModel(model))
-        await hood.people.loadFamilyPermissions()
-        XCTAssertTrue(hood.people.familyRoles.isEmpty, "the neighborhood dataset has no roles of its own")
+        let hood = try XCTUnwrap(hoodModel(model)?.hood)
+        let hoodPeople = try XCTUnwrap(hoodModel(model)).people
+        await hoodPeople.loadFamilyPermissions()
+        XCTAssertTrue(hoodPeople.familyRoles.isEmpty, "the neighborhood dataset has no roles of its own")
         await hood.loadNeighborhoodMembers()
 
         XCTAssertEqual(hood.streetHouse(forFounderPubkey: founderHex)?.isYours, true,
@@ -392,7 +394,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let (model, myHex, _, _) = try await makeModel(capture: capture)
         capture.membersJSON = "{\"members\":[\(rowJSON(myHex, name: "Mine", nf: myHex, status: "active")),\(rowJSON(hostHex, name: "Hosts", nf: myHex, status: "active"))]}"
         capture.clanJSON = clanJSON(founder: myHex)
-        let hood = try XCTUnwrap(hoodModel(model))
+        let hood = try XCTUnwrap(hoodModel(model)?.hood)
         await hood.loadNeighborhoodMembers()
         XCTAssertEqual(hood.streetHouse(forFounderPubkey: myHex)?.isYours, true)
 
@@ -414,12 +416,12 @@ final class HoodRemovalPurgeTests: XCTestCase {
         }
         let (model, _, _, _) = try await makeModel(capture: capture)
         XCTAssertNil(model.familyFounderPubkeyHex)
-        let hood = try XCTUnwrap(hoodModel(model))
+        let hood = try XCTUnwrap(hoodModel(model)?.hood)
 
         await hood.knockOnHouse(hostHouseholdFounderHex: hostHex)
 
         XCTAssertNil(capture.knockBody, "no knock may be sent without the family's founder")
-        XCTAssertEqual(hood.streetVisitError, AppModel.familyNotLoadedForKnock)
+        XCTAssertEqual(hood.streetVisitError, NeighborhoodModel.familyNotLoadedForKnock)
     }
 
     // MARK: - What this person may do here is the box's to say
@@ -440,10 +442,10 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.membersJSON = "{\"capabilities\":{\"can_approve_families\":true},\"members\":[\(row),\"capabilities\":{\"can_remove\":true,\"can_withdraw\":true}}]}"
         capture.clanJSON = clanJSON(founder: founderHex)
         capture.visitsJSON = "{\"visits\":[\(visitJSON("v1", canDecide: true)),\(visitJSON("v2", canDecide: false))]}"
-        let hood = try XCTUnwrap(hoodModel(model))
+        let hood = try XCTUnwrap(hoodModel(model)?.hood)
         await hood.loadNeighborhoodMembers()
 
-        XCTAssertEqual(hood.myFamilyRole, .user)
+        XCTAssertEqual(hoodModel(model)?.myFamilyRole, .user)
         XCTAssertTrue(hood.neighborhoodCan.may(.approveFamilies))
         XCTAssertTrue(hood.canWithdrawFromNeighborhood)
         XCTAssertEqual(hood.neighborhoodMembers.first?.may(.remove), true)
@@ -461,10 +463,10 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.membersJSON = "{\"members\":[\(rowJSON(myHex, name: "Mine", nf: myHex, status: "active"))]}"
         capture.clanJSON = clanJSON(founder: myHex)
         capture.visitsJSON = "{\"visits\":[\(visitJSON("v1", canDecide: false))]}"
-        let hood = try XCTUnwrap(hoodModel(model))
+        let hood = try XCTUnwrap(hoodModel(model)?.hood)
         await hood.loadNeighborhoodMembers()
 
-        XCTAssertEqual(hood.myFamilyRole, .founder)
+        XCTAssertEqual(hoodModel(model)?.myFamilyRole, .founder)
         XCTAssertEqual(hood.neighborhoodCan, .nothing)
         XCTAssertFalse(hood.canWithdrawFromNeighborhood)
         XCTAssertTrue(hood.hostPendingVisits.isEmpty)

@@ -7,6 +7,7 @@ import SwiftUI
 /// HouseViews.
 struct StreetView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var hood: NeighborhoodModel
 
     var body: some View {
         ZStack {
@@ -14,37 +15,37 @@ struct StreetView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     ErrorBanner(model: model)
-                    if let err = model.neighborhoodMembersError {
+                    if let err = hood.neighborhoodMembersError {
                         Text(err).font(.footnote).foregroundStyle(.red)
                     }
-                    if let notice = model.streetVisitNotice {
+                    if let notice = hood.streetVisitNotice {
                         Text(notice).font(.footnote).foregroundStyle(.tint)
                     }
-                    if !model.hostPendingVisits.isEmpty {
+                    if !hood.hostPendingVisits.isEmpty {
                         Text("Knocks at your door").font(.headline)
-                        ForEach(model.hostPendingVisits) { visit in
+                        ForEach(hood.hostPendingVisits) { visit in
                             hostPendingCard(visit)
                         }
                     }
-                    if model.streetHouses.isEmpty {
+                    if hood.streetHouses.isEmpty {
                         Text("No houses on this street yet. When another family joins the neighborhood, their house will appear here.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     } else {
-                        ForEach(model.streetHouses) { house in
+                        ForEach(hood.streetHouses) { house in
                             streetHouseCard(house)
                         }
                     }
                 }
                 .padding()
             }
-            .refreshable { await model.loadNeighborhoodMembers() }
+            .refreshable { await hood.loadNeighborhoodMembers() }
         }
-        .navigationTitle(model.neighborhoodName ?? "Street")
-        .task { await model.loadNeighborhoodMembers() }
+        .navigationTitle(hood.neighborhoodName ?? "Street")
+        .task { await hood.loadNeighborhoodMembers() }
     }
 
     private func hostPendingCard(_ visit: NeighborhoodGuestVisit) -> some View {
-        let guestName = model.streetHouses.first {
+        let guestName = hood.streetHouses.first {
             $0.householdFounderPubkey == visit.visitor_household_founder_pubkey
         }?.householdName ?? "A family"
         return VStack(alignment: .leading, spacing: 8) {
@@ -53,13 +54,13 @@ struct StreetView: View {
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 Button("Admit") {
-                    Task { await model.admitHostVisit(visit) }
+                    Task { await hood.admitHostVisit(visit) }
                 }
-                .disabled(model.streetVisitBusy)
+                .disabled(hood.streetVisitBusy)
                 Button("Decline", role: .cancel) {
-                    Task { await model.denyHostVisit(visit) }
+                    Task { await hood.denyHostVisit(visit) }
                 }
-                .disabled(model.streetVisitBusy)
+                .disabled(hood.streetVisitBusy)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -116,10 +117,11 @@ struct StreetView: View {
 /// show that family's private household data.
 struct StreetHouseView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var hood: NeighborhoodModel
     let founderPubkey: String
 
     private var house: StreetHouse? {
-        StreetViewModel.house(forFounderPubkey: founderPubkey, in: model.streetHouses)
+        StreetViewModel.house(forFounderPubkey: founderPubkey, in: hood.streetHouses)
     }
 
     var body: some View {
@@ -129,10 +131,10 @@ struct StreetHouseView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let house, house.isVisitable {
                         header(house)
-                        if let err = model.streetVisitError {
+                        if let err = hood.streetVisitError {
                             Text(err).font(.footnote).foregroundStyle(.red)
                         }
-                        if model.streetVisitBusy {
+                        if hood.streetVisitBusy {
                             Text("Knocking…").font(.subheadline).foregroundStyle(.secondary)
                         }
                         Text(visitBodyText(for: house))
@@ -169,8 +171,8 @@ struct StreetHouseView: View {
         }
         .navigationTitle(house?.householdName ?? "House")
         .task {
-            await model.loadNeighborhoodMembers()
-            await model.beginStreetHouseVisit(hostHouseholdFounderHex: founderPubkey)
+            await hood.loadNeighborhoodMembers()
+            await hood.beginStreetHouseVisit(hostHouseholdFounderHex: founderPubkey)
         }
     }
 
@@ -178,7 +180,7 @@ struct StreetHouseView: View {
         // Not everyone on a visit may post on the board, so this only says what it is.
         let bulletin =
             "The whole street shares one Bulletin Board, and this house has no separate chat or photos."
-        switch model.streetVisit?.status {
+        switch hood.streetVisit?.status {
         case "pending":
             return "Knock sent — waiting for the host family to let you in. \(bulletin)"
         case "active":

@@ -16,7 +16,7 @@ house = (root / "TinyWeb/UI/House.swift").read_text()
 house_views = (root / "TinyWeb/UI/HouseViews.swift").read_text()
 # Tile world: the Street entry lives on the neighborhood home screen.
 nh_views = (root / "TinyWeb/UI/NeighborhoodViews.swift").read_text()
-model = (root / "TinyWeb/UI/AppModel.swift").read_text()
+model = (root / "TinyWeb/UI/NeighborhoodModel.swift").read_text()
 tests = (root / "TinyWebTests/StreetTests.swift").read_text()
 
 checks = []
@@ -63,7 +63,7 @@ for name, txt in [
     ("Digests.swift", digests),
     ("NeighborhoodVisits.swift", visits),
     ("StreetViews.swift", views),
-    ("AppModel.swift", model),
+    ("NeighborhoodModel.swift", model),
 ]:
     ck(f"braces balanced {name}", txt.count("{") == txt.count("}"))
 

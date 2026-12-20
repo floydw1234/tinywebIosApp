@@ -202,7 +202,8 @@ final class CapabilitiesTests: XCTestCase {
         for file in files {
             let source = try String(contentsOf: file, encoding: .utf8)
             let uses = source.components(separatedBy: "isFamilyFounder").count - 1
-            XCTAssertEqual(uses, file.lastPathComponent == "AppModel.swift" ? 2 : 0, file.lastPathComponent)
+            let allowed = ["AppModel.swift": 1, "RosterPushModel.swift": 2][file.lastPathComponent] ?? 0
+            XCTAssertEqual(uses, allowed, file.lastPathComponent)
             XCTAssertFalse(source.contains(".isAdmin"), file.lastPathComponent)
         }
     }

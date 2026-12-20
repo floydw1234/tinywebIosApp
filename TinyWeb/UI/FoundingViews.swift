@@ -25,15 +25,15 @@ struct FoundNeighborhoodCard: View {
                 }
                 TextField("Neighborhood name", text: $neighborhoodName)
                     .textInputAutocapitalization(.words)
-                if let err = model.foundingError {
+                if let err = model.frontDoor.foundingError {
                     Text(err).font(.footnote).foregroundStyle(.red)
                 }
-                if let note = model.foundingNotice {
+                if let note = model.frontDoor.foundingNotice {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
                 Button {
                     Task {
-                        await model.foundNeighborhood(
+                        await model.frontDoor.foundNeighborhood(
                             named: neighborhoodName,
                             familyName: familyName.isEmpty ? nil : familyName)
                     }
@@ -42,7 +42,7 @@ struct FoundNeighborhoodCard: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(model.isFoundingBusy
+                .disabled(model.frontDoor.isFoundingBusy
                             || neighborhoodName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || (familyNeedsName
                                 && familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
@@ -51,14 +51,14 @@ struct FoundNeighborhoodCard: View {
     }
 }
 
-/// Invites a family into one neighborhood: `model` is that
-/// neighborhood's, at its own door and at the family's.
+/// Invites a family into one neighborhood, at its own door and at the
+/// family's.
 struct NeighborhoodInviteCard: View {
-    @ObservedObject var model: AppModel
+    @ObservedObject var hood: NeighborhoodModel
     @State private var targetURL = ""
 
     private var title: String {
-        guard let name = model.neighborhoodName ?? model.neighborhood?.neighborhoodName
+        guard let name = hood.neighborhoodName ?? hood.membership.neighborhoodName
         else { return "Invite a family" }
         return "Invite a family to \(name)"
     }
@@ -72,10 +72,10 @@ struct NeighborhoodInviteCard: View {
                 TextField("Their box URL", text: $targetURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                if let transport = model.lastInviteTransportMessage {
+                if let transport = hood.lastInviteTransportMessage {
                     Text(transport).font(.footnote).foregroundStyle(.secondary)
                 }
-                if let words = model.foundingInviteWords, let link = model.foundingInviteLink {
+                if let words = hood.foundingInviteWords, let link = hood.foundingInviteLink {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Share these three words:").font(.subheadline).bold()
                         Text(words.joined(separator: " "))
@@ -85,15 +85,15 @@ struct NeighborhoodInviteCard: View {
                             .textSelection(.enabled)
                     }
                 }
-                if let err = model.foundingError {
+                if let err = hood.foundingError {
                     Text(err).font(.footnote).foregroundStyle(.red)
                 }
-                if let note = model.foundingNotice {
+                if let note = hood.foundingNotice {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
                 Button {
                     Task {
-                        await model.inviteFamilyToNeighborhood(
+                        await hood.inviteFamilyToNeighborhood(
                             targetBoxURL: targetURL)
                     }
                 } label: {
@@ -101,12 +101,9 @@ struct NeighborhoodInviteCard: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(model.isFoundingBusy
+                .disabled(hood.isFoundingBusy
                             || targetURL.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-        }
-        .onAppear {
-            if targetURL.isEmpty { targetURL = model.inviteTargetBoxURL }
         }
     }
 }
@@ -114,11 +111,11 @@ struct NeighborhoodInviteCard: View {
 /// The invite card for one neighborhood, once that neighborhood says
 /// this person may invite families to it.
 struct NeighborhoodInviteIfAllowed: View {
-    @ObservedObject var hood: AppModel
+    @ObservedObject var hood: NeighborhoodModel
 
     var body: some View {
         if hood.neighborhoodCan.may(.approveFamilies) {
-            NeighborhoodInviteCard(model: hood)
+            NeighborhoodInviteCard(hood: hood)
         }
     }
 }
@@ -133,7 +130,7 @@ struct FrontDoorInboxCard: View {
                 Text("Founder inbox").font(.title3).bold()
                 Text("Pending neighborhood joins for your family.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if let err = model.frontDoorInboxError {
+                if let err = model.frontDoor.frontDoorInboxError {
                     Text(err).font(.footnote).foregroundStyle(.red)
                 }
                 if viewModel.incoming.isEmpty && viewModel.outgoing.isEmpty {
@@ -148,14 +145,18 @@ struct FrontDoorInboxCard: View {
                         inboxRow(invite, incoming: false)
                     }
                 }
-                TextField("Received founding invite link", text: $model.redeemFoundingLink)
+                TextField("Received founding invite link", text: Binding(
+                    get: { model.frontDoor.redeemFoundingLink },
+                    set: { model.frontDoor.redeemFoundingLink = $0 }))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("Three words from the invite", text: $model.redeemFoundingWords)
+                TextField("Three words from the invite", text: Binding(
+                    get: { model.frontDoor.redeemFoundingWords },
+                    set: { model.frontDoor.redeemFoundingWords = $0 }))
                 Button("Add invite to inbox") {
-                    Task { await model.redeemFoundingInviteWords() }
+                    Task { await model.frontDoor.redeemFoundingInviteWords() }
                 }
-                .disabled(model.isFoundingBusy)
+                .disabled(model.frontDoor.isFoundingBusy)
             }
         }
     }
@@ -177,11 +178,11 @@ struct FrontDoorInboxCard: View {
             if incoming {
                 HStack {
                     Button("Accept") {
-                        Task { await model.acceptFrontDoorInvite(invite) }
+                        Task { await model.frontDoor.acceptFrontDoorInvite(invite) }
                     }
                     .buttonStyle(.glassProminent)
                     Button("Decline", role: .destructive) {
-                        Task { await model.declineFrontDoorInvite(invite) }
+                        Task { await model.frontDoor.declineFrontDoorInvite(invite) }
                     }
                 }
             }
@@ -193,23 +194,23 @@ struct FrontDoorInboxCard: View {
 // MARK: - Neighborhood membership
 
 struct NeighborhoodMembersCard: View {
-    @ObservedObject var model: AppModel
+    @ObservedObject var hood: NeighborhoodModel
     @State private var showForgetConfirmation = false
 
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Member families").font(.title3).bold()
-                if let err = model.neighborhoodMembersError {
+                if let err = hood.neighborhoodMembersError {
                     Text(err).font(.footnote).foregroundStyle(.red)
                 }
-                if let note = model.neighborhoodMembersNotice {
+                if let note = hood.neighborhoodMembersNotice {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
-                if model.neighborhoodMembers.isEmpty {
+                if hood.neighborhoodMembers.isEmpty {
                     Text("No families on the member list yet.").font(.subheadline).foregroundStyle(.secondary)
                 } else {
-                    ForEach(model.neighborhoodMembers) { row in
+                    ForEach(hood.neighborhoodMembers) { row in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.household_name).font(.headline)
@@ -217,49 +218,46 @@ struct NeighborhoodMembersCard: View {
                             }
                             Spacer()
                             if row.may(.remove),
-                               row.household_founder_pubkey != model.myPubkeyHex,
+                               row.household_founder_pubkey != hood.myPubkeyHex,
                                row.status == "active" || row.status == "pending" {
                                 Button("Remove", role: .destructive) {
-                                    Task { await model.removeNeighborhoodFamily(row) }
+                                    Task { await hood.removeNeighborhoodFamily(row) }
                                 }
                             }
                         }
                     }
                 }
-                if model.canWithdrawFromNeighborhood {
+                if hood.canWithdrawFromNeighborhood {
                     Button("Withdraw our family") {
-                        Task { await model.withdrawFromNeighborhood() }
+                        Task { await hood.withdrawFromNeighborhood() }
                     }
                     .buttonStyle(.glass)
                 }
-                // Local forget: always offered while a neighborhood
-                // is displayed, even when the box no longer lists
+                // Local forget: always offered, even when the box no longer lists
                 // this family (then Withdraw never appears). It
                 // removes the neighborhood from this phone only;
                 // no box answer is needed for it to work.
-                if model.canForgetNeighborhoodLocally {
-                    Button(model.forgetNeighborhoodButtonTitle, role: .destructive) {
-                        showForgetConfirmation = true
-                    }
-                    .buttonStyle(.glass)
-                    .confirmationDialog(
-                        model.forgetNeighborhoodButtonTitle,
-                        isPresented: $showForgetConfirmation,
-                        titleVisibility: .visible
-                    ) {
-                        Button(model.forgetNeighborhoodButtonTitle, role: .destructive) {
-                            Task { await model.forgetNeighborhoodLocally() }
-                        }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.")
-                    }
+                Button(hood.forgetNeighborhoodButtonTitle, role: .destructive) {
+                    showForgetConfirmation = true
                 }
-                if model.neighborhoodCan.may(.approveFamilies) {
-                    NeighborhoodInviteCard(model: model)
+                .buttonStyle(.glass)
+                .confirmationDialog(
+                    hood.forgetNeighborhoodButtonTitle,
+                    isPresented: $showForgetConfirmation,
+                    titleVisibility: .visible
+                ) {
+                    Button(hood.forgetNeighborhoodButtonTitle, role: .destructive) {
+                        Task { await hood.forgetNeighborhoodLocally() }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.")
+                }
+                if hood.neighborhoodCan.may(.approveFamilies) {
+                    NeighborhoodInviteCard(hood: hood)
                 }
             }
         }
-        .task { await model.loadNeighborhoodMembers() }
+        .task { await hood.loadNeighborhoodMembers() }
     }
 }

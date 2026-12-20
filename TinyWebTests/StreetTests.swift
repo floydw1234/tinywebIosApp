@@ -267,8 +267,9 @@ final class StreetNavigationTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await home.bootstrap()
+        defer { withExtendedLifetime(home) {} }
         let model = try XCTUnwrap(home.neighborhoodModel(
-            hoodBaseURLString: try XCTUnwrap(home.activeFamilyNeighborhoodMemberships.first).hoodBaseURLString))
+            hoodBaseURLString: try XCTUnwrap(home.activeFamilyNeighborhoodMemberships.first).hoodBaseURLString)?.hood)
         XCTAssertTrue(model.streetHouses.isEmpty, "no houses before the roster loads")
         await model.loadNeighborhoodMembers()
         XCTAssertEqual(model.streetHouses.map(\.householdName), ["Founders", "Mine"])
@@ -344,8 +345,9 @@ final class StreetNavigationTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await home.bootstrap()
+        defer { withExtendedLifetime(home) {} }
         let model = try XCTUnwrap(home.neighborhoodModel(
-            hoodBaseURLString: try XCTUnwrap(home.activeFamilyNeighborhoodMemberships.first).hoodBaseURLString))
+            hoodBaseURLString: try XCTUnwrap(home.activeFamilyNeighborhoodMemberships.first).hoodBaseURLString)?.hood)
         XCTAssertNil(model.neighborhoodName)
         XCTAssertFalse(model.streetHouses.contains(where: \.isFounding))
 

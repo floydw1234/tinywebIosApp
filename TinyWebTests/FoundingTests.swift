@@ -286,14 +286,14 @@ final class FoundingRecordTests: XCTestCase {
         await model.bootstrap()
         await model.people.loadFamilyPermissions()
         let activeBefore = model.activeFamilyId
-        await model.foundNeighborhood(named: "Maple")
+        await model.frontDoor.foundNeighborhood(named: "Maple")
         XCTAssertTrue(sawFound)
         XCTAssertEqual(model.families.count, 1)
         XCTAssertFalse(model.families.contains(where: { $0.isClan }))
         XCTAssertEqual(model.activeFamilyId, activeBefore)
         XCTAssertTrue(model.hasNeighborhoodMembership)
-        XCTAssertEqual(model.foundingNotice, "“Maple” is ready.")
-        XCTAssertNil(model.foundingError)
+        XCTAssertEqual(model.frontDoor.foundingNotice, "“Maple” is ready.")
+        XCTAssertNil(model.frontDoor.foundingError)
     }
 
     @MainActor
@@ -356,13 +356,13 @@ final class FoundingRecordTests: XCTestCase {
             neighborhood_founder_pubkey: nfHex,
             invited_household_name: "House B")
         let activeBefore = model.activeFamilyId
-        await model.acceptFrontDoorInvite(invite)
+        await model.frontDoor.acceptFrontDoorInvite(invite)
         XCTAssertFalse(model.families.contains(where: { $0.isClan }))
         XCTAssertEqual(model.activeFamilyId, activeBefore)
         XCTAssertEqual(
             model.activeFamilyNeighborhoodMemberships.first?.hoodBaseURLString,
             "https://home.test/api/d/hood")
-        XCTAssertNil(model.foundingError)
+        XCTAssertNil(model.frontDoor.foundingError)
     }
 
     /// Box-URL only (Williams decision, Dec 15, 2026): the invite
@@ -441,8 +441,9 @@ final class FoundingRecordTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.people.loadFamilyPermissions()
+        defer { withExtendedLifetime(model) {} }
         let hood = try XCTUnwrap(
-            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))
+            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood")?.hood)
         calls = []
         await hood.inviteFamilyToNeighborhood(
             targetBoxURL: "https://target.test/api")
@@ -724,7 +725,7 @@ final class RosterPushTriggerTests: XCTestCase {
         XCTAssertTrue(members.contains(otherHex))
         XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)),
                        "helpers never propagate to a neighborhood")
-        XCTAssertNil(model.rosterPushError)
+        XCTAssertNil(model.rosterPush.rosterPushError)
     }
 
     @MainActor
@@ -738,16 +739,16 @@ final class RosterPushTriggerTests: XCTestCase {
         let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
         let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
         XCTAssertFalse(members.contains(otherHex))
-        XCTAssertNil(model.rosterPushError)
+        XCTAssertNil(model.rosterPush.rosterPushError)
     }
 
     @MainActor
     func testNonFounderNeverPushes() async throws {
         let capture = Capture()
         let model = try await makeModel(myRole: "user", withClan: true, capture: capture)
-        await model.pushFamilyRosterToNeighborhoods()
+        await model.rosterPush.pushFamilyRosterToNeighborhoods()
         XCTAssertTrue(capture.rosterBodies.isEmpty)
-        XCTAssertNil(model.rosterPushError)
+        XCTAssertNil(model.rosterPush.rosterPushError)
     }
 
     @MainActor
@@ -757,7 +758,7 @@ final class RosterPushTriggerTests: XCTestCase {
         let otherHex = String(repeating: "bb", count: 32)
         await model.people.setFamilyRole(member: otherHex, role: .superUser)
         XCTAssertTrue(capture.rosterBodies.isEmpty)
-        XCTAssertNil(model.rosterPushError)
+        XCTAssertNil(model.rosterPush.rosterPushError)
     }
 
     @MainActor
@@ -768,11 +769,11 @@ final class RosterPushTriggerTests: XCTestCase {
         let otherHex = String(repeating: "bb", count: 32)
         let removed = await model.people.removeFamilyMember(member: otherHex)
         XCTAssertTrue(removed, "the removal itself still succeeds")
-        XCTAssertNotNil(model.rosterPushError)
-        XCTAssertTrue(model.rosterPushError?.contains("not newer") == true)
+        XCTAssertNotNil(model.rosterPush.rosterPushError)
+        XCTAssertTrue(model.rosterPush.rosterPushError?.contains("not newer") == true)
         capture.rosterStatus = 200
-        await model.retryRosterPush()
-        XCTAssertNil(model.rosterPushError)
+        await model.rosterPush.retryRosterPush()
+        XCTAssertNil(model.rosterPush.rosterPushError)
         XCTAssertEqual(capture.rosterBodies.count, 2)
         let first = try XCTUnwrap(
             ((capture.rosterBodies[0]["family_roster"] as? [String: Any])?["updated_at"] as? NSNumber)?.uint64Value)
@@ -796,13 +797,13 @@ final class RosterPushTriggerTests: XCTestCase {
         XCTAssertTrue(capture.rosterBodies.isEmpty,
                       "no roster may be signed or sent from stale roles")
         XCTAssertFalse(capture.paths.contains { $0.hasSuffix("/neighborhood/roster") })
-        let pushError = try XCTUnwrap(model.rosterPushError)
+        let pushError = try XCTUnwrap(model.rosterPush.rosterPushError)
         XCTAssertTrue(pushError.contains("neighborhood roster could not be updated"))
         // Once roles load again, Retry pushes the fresh roster
         // (without the removed member) and clears the error.
         capture.failRoles = false
-        await model.retryRosterPush()
-        XCTAssertNil(model.rosterPushError)
+        await model.rosterPush.retryRosterPush()
+        XCTAssertNil(model.rosterPush.rosterPushError)
         XCTAssertEqual(capture.rosterBodies.count, 1)
         let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
         let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
@@ -839,7 +840,7 @@ final class RosterPushTriggerTests: XCTestCase {
         XCTAssertTrue(members.contains(joinerHex),
                       "the newly approved member must reach the neighborhood roster")
         XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)))
-        XCTAssertNil(model.rosterPushError)
+        XCTAssertNil(model.rosterPush.rosterPushError)
     }
 
     @MainActor
@@ -859,7 +860,7 @@ final class RosterPushTriggerTests: XCTestCase {
             XCTAssertTrue(members.contains(otherHex))
             XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)))
         }
-        XCTAssertNil(model.rosterPushError)
+        XCTAssertNil(model.rosterPush.rosterPushError)
     }
 }
 
@@ -1077,8 +1078,8 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         let recorder = Recorder()
         let model = try await makeModel(
             initialHouseholdName: "", recorder: recorder)
-        await model.foundNeighborhood(named: "Maple", familyName: " The Smiths ")
-        XCTAssertNil(model.foundingError)
+        await model.frontDoor.foundNeighborhood(named: "Maple", familyName: " The Smiths ")
+        XCTAssertNil(model.frontDoor.foundingError)
         XCTAssertEqual(recorder.saveBodies.count, 1)
         XCTAssertEqual(recorder.saveBodies.first?["household_name"] as? String, "The Smiths")
         XCTAssertEqual(recorder.foundBodies.count, 1)
@@ -1098,10 +1099,10 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         let recorder = Recorder()
         let model = try await makeModel(
             initialHouseholdName: "", saveStatus: 403, recorder: recorder)
-        await model.foundNeighborhood(named: "Maple", familyName: "The Smiths")
+        await model.frontDoor.foundNeighborhood(named: "Maple", familyName: "The Smiths")
         XCTAssertFalse(recorder.calls.contains { $0.hasSuffix("/neighborhood/found") },
                        "founding must not proceed when the name save fails")
-        let error = try XCTUnwrap(model.foundingError)
+        let error = try XCTUnwrap(model.frontDoor.foundingError)
         XCTAssertTrue(error.contains("Could not save your family name"))
         XCTAssertTrue(error.contains("household admin"))
     }
@@ -1111,8 +1112,8 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         let recorder = Recorder()
         let model = try await makeModel(
             initialHouseholdName: "The Smiths", recorder: recorder)
-        await model.foundNeighborhood(named: "Maple")
-        XCTAssertNil(model.foundingError)
+        await model.frontDoor.foundNeighborhood(named: "Maple")
+        XCTAssertNil(model.frontDoor.foundingError)
         XCTAssertFalse(recorder.calls.contains {
             $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
         XCTAssertTrue(recorder.calls.contains { $0.hasSuffix("/neighborhood/found") })
@@ -1193,8 +1194,9 @@ final class NeighborhoodInviteGateTests: XCTestCase {
         await model.bootstrap()
         await model.people.loadFamilyPermissions()
         XCTAssertFalse(model.isFamilyFounder, "scenario requires NOT a family founder")
+        defer { withExtendedLifetime(model) {} }
         let hood = try XCTUnwrap(
-            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))
+            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood")?.hood)
         await hood.inviteFamilyToNeighborhood(
             targetBoxURL: "https://target.test/api")
         XCTAssertNil(hood.foundingError)
@@ -1266,8 +1268,9 @@ final class NeighborhoodInviteGateTests: XCTestCase {
         await model.bootstrap()
         await model.people.loadFamilyPermissions()
         XCTAssertTrue(model.isFamilyFounder, "scenario: family founder but NOT neighborhood founder")
+        defer { withExtendedLifetime(model) {} }
         let hood = try XCTUnwrap(
-            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))
+            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood")?.hood)
         await hood.inviteFamilyToNeighborhood(
             targetBoxURL: "https://target.test/api")
         XCTAssertEqual(hood.foundingError, "Only the neighborhood founder can send invites.")

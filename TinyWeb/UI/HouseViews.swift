@@ -296,9 +296,11 @@ struct HouseRoomView: View {
         case .photoWall:
             PhotoWallFeedView(model: model)
         case .street:
-            StreetView(model: model)
+            if let hood = model.hood { StreetView(model: model, hood: hood) }
         case .streetHouse(let founderPubkey):
-            StreetHouseView(model: model, founderPubkey: founderPubkey)
+            if let hood = model.hood {
+                StreetHouseView(model: model, hood: hood, founderPubkey: founderPubkey)
+            }
         case .neighborhoodList:
             NeighborhoodListView(model: model)
         case .group(let groupId):
@@ -858,11 +860,12 @@ struct FrontDoorView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     ErrorBanner(model: model)
-                    if NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: model.isClanFamily) {
+                    if NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: model.isClanFamily),
+                       let hood = model.hood {
                         // A neighborhood is not a family: its door has
                         // member families and invites, and none of the
                         // family's joining, switching or approval tools.
-                        NeighborhoodMembersCard(model: model)
+                        NeighborhoodMembersCard(hood: hood)
                     } else {
                         familyDoorCards
                     }
@@ -874,7 +877,7 @@ struct FrontDoorView: View {
         .navigationTitle("Front Door")
         .onAppear { model.enterHouseRoom(.frontDoor) }
         // Again when the box's answer about this person arrives or changes.
-        .task(id: model.houseCan) { await model.loadFrontDoor() }
+        .task(id: model.houseCan) { await model.frontDoor.loadFrontDoor() }
         .sheet(isPresented: $showEntryScanner) {
             CodeScannerSheet(
                 title: "Scan a code",
@@ -897,13 +900,13 @@ struct FrontDoorView: View {
         // One card per neighborhood, each sending as that one.
         ForEach(model.activeFamilyNeighborhoodMemberships) { membership in
             if let hood = model.neighborhoodModel(
-                hoodBaseURLString: membership.hoodBaseURLString) {
+                hoodBaseURLString: membership.hoodBaseURLString)?.hood {
                 NeighborhoodInviteIfAllowed(hood: hood)
             }
         }
-        if model.frontDoorInboxViewModel.showsInbox {
+        if model.frontDoor.frontDoorInboxViewModel.showsInbox {
             FrontDoorInboxCard(
-                model: model, viewModel: model.frontDoorInboxViewModel)
+                model: model, viewModel: model.frontDoor.frontDoorInboxViewModel)
         }
         ApproveJoinCard(model: model)
         if model.isPending {

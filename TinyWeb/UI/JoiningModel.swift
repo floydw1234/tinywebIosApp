@@ -18,9 +18,7 @@ protocol JoiningHost: FeatureHost {
     func newFamilyRecord(
         nodeURL: URL, tempStore: InMemoryEnrollmentStore, kind: FamilyKind?
     ) throws -> FamilyRecord
-    func upsertNeighborhoodMembership(
-        hoodBaseURL: String, neighborhoodName: String?, dataset: String?, on familyId: String
-    ) throws
+    var frontDoor: FrontDoorModel { get }
     func switchFamily(id: String) async
     func refreshAll() async
     func resetEnrollment()
@@ -224,7 +222,7 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                     nodeURL: primaryURL, tempStore: tempStore, kind: nil)
                 try host.familyStore.addFamily(record, makeActive: false)
                 do {
-                    try host.upsertNeighborhoodMembership(
+                    try host.frontDoor.upsertNeighborhoodMembership(
                         hoodBaseURL: hoodBase,
                         neighborhoodName: nil,
                         dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
@@ -265,7 +263,7 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                 let record = try host.newFamilyRecord(
                     nodeURL: primaryURL, tempStore: tempStore, kind: nil)
                 try host.familyStore.addFamily(record, makeActive: false)
-                try host.upsertNeighborhoodMembership(
+                try host.frontDoor.upsertNeighborhoodMembership(
                     hoodBaseURL: hoodBase,
                     neighborhoodName: nil,
                     dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),

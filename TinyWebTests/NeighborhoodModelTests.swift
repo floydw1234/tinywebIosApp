@@ -30,7 +30,7 @@ final class NeighborhoodModelTests: XCTestCase {
     @MainActor
     private func inANeighborhood(
         _ box: PretendBox
-    ) async throws -> (family: AppModel, hood: AppModel, me: String) {
+    ) async throws -> (family: AppModel, hood: NeighborhoodModel, me: String) {
         let (family, me) = try await box.phone()
         box.answer("/family/roles", #"{"members":[{"member_pubkey":"\#(me)","username":"Me","role":"founder","membership_kind":"resident"}]}"#)
         box.answer("/family/visibility", #"{"visibility":[],"monitoring_enabled":false}"#)
@@ -39,10 +39,10 @@ final class NeighborhoodModelTests: XCTestCase {
         box.answer("/d/hood/neighborhood/clan", #"{"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(other)","household_id":"\#(other)","founding_household_name":"Others","founded_at":1,"signature":"sig"},"members":[]}"#)
         box.answer("/d/hood/neighborhood/visits", "{\"visits\":[\(visit)]}")
         await family.people.loadFamilyPermissions()
-        try family.upsertNeighborhoodMembership(
+        try family.frontDoor.upsertNeighborhoodMembership(
             hoodBaseURL: hoodURL, neighborhoodName: "Maple Street", dataset: "hood",
             on: try XCTUnwrap(family.activeFamilyId))
-        let hood = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL))
+        let hood = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL)?.hood)
         kept = family
         return (family, hood, me)
     }
@@ -59,31 +59,31 @@ final class NeighborhoodModelTests: XCTestCase {
     func testDecliningAnInvite() async throws {
         let box = PretendBox()
         let (model, me) = try await box.phone()
-        await model.declineFrontDoorInvite(invite())
+        await model.frontDoor.declineFrontDoorInvite(invite())
         let sent = try body(box, "POST /frontdoor/inbox/decline")
         XCTAssertEqual(sent["invite_id"] as? String, invite().invite_id)
         XCTAssertEqual(sent["household_founder_pubkey"] as? String, me)
-        XCTAssertEqual(model.foundingNotice, "Declined the invitation to “Maple Street”.")
-        XCTAssertNil(model.foundingError)
-        XCTAssertFalse(model.isFoundingBusy)
+        XCTAssertEqual(model.frontDoor.foundingNotice, "Declined the invitation to “Maple Street”.")
+        XCTAssertNil(model.frontDoor.foundingError)
+        XCTAssertFalse(model.frontDoor.isFoundingBusy)
 
         box.reply(to: "POST /frontdoor/inbox/decline", 200, #"{"error":"too late"}"#)
-        await model.declineFrontDoorInvite(invite())
-        XCTAssertEqual(model.foundingError, "too late")
+        await model.frontDoor.declineFrontDoorInvite(invite())
+        XCTAssertEqual(model.frontDoor.foundingError, "too late")
     }
 
     @MainActor
     func testRedeemingAnInviteNeedsItsLinkAndThreeWords() async throws {
         let box = PretendBox()
         let (model, _) = try await box.phone()
-        await model.redeemFoundingInviteWords()
-        XCTAssertEqual(model.foundingError, "Enter the three words from the invite.")
-        model.redeemFoundingWords = "one two"
-        await model.redeemFoundingInviteWords()
-        XCTAssertEqual(model.foundingError, "Enter exactly three words.")
-        model.redeemFoundingWords = "one two three"
-        await model.redeemFoundingInviteWords()
-        XCTAssertEqual(model.foundingError, "Paste the received founding invite link first, then the three words.")
+        await model.frontDoor.redeemFoundingInviteWords()
+        XCTAssertEqual(model.frontDoor.foundingError, "Enter the three words from the invite.")
+        model.frontDoor.redeemFoundingWords = "one two"
+        await model.frontDoor.redeemFoundingInviteWords()
+        XCTAssertEqual(model.frontDoor.foundingError, "Enter exactly three words.")
+        model.frontDoor.redeemFoundingWords = "one two three"
+        await model.frontDoor.redeemFoundingInviteWords()
+        XCTAssertEqual(model.frontDoor.foundingError, "Paste the received founding invite link first, then the three words.")
         XCTAssertTrue(box.sent.isEmpty)
 
         let founder = TinyWebIdentity(
@@ -92,16 +92,16 @@ final class NeighborhoodModelTests: XCTestCase {
             identity: founder, neighborhoodName: "Maple Street", neighborhoodDataset: "hood",
             foundingBoxURL: "https://other.test/api", targetBoxURL: "https://home.test/api",
             memberFamilies: [], now: UInt64(Date().timeIntervalSince1970))
-        model.redeemFoundingLink = try XCTUnwrap(built.link)
-        model.redeemFoundingWords = try XCTUnwrap(built.words).joined(separator: " ")
-        await model.redeemFoundingInviteWords()
-        XCTAssertNil(model.foundingError)
+        model.frontDoor.redeemFoundingLink = try XCTUnwrap(built.link)
+        model.frontDoor.redeemFoundingWords = try XCTUnwrap(built.words).joined(separator: " ")
+        await model.frontDoor.redeemFoundingInviteWords()
+        XCTAssertNil(model.frontDoor.foundingError)
         XCTAssertEqual(
             try body(box, "POST /frontdoor/inbox/redeem")["neighborhood_founder_pubkey"] as? String,
             founder.memberPubkeyHex)
-        XCTAssertEqual(model.foundingNotice, "Invite landed in your Front Door inbox.")
-        XCTAssertEqual(model.redeemFoundingLink, "")
-        XCTAssertEqual(model.redeemFoundingWords, "")
+        XCTAssertEqual(model.frontDoor.foundingNotice, "Invite landed in your Front Door inbox.")
+        XCTAssertEqual(model.frontDoor.redeemFoundingLink, "")
+        XCTAssertEqual(model.frontDoor.redeemFoundingWords, "")
     }
 
     @MainActor
@@ -111,24 +111,24 @@ final class NeighborhoodModelTests: XCTestCase {
         box.answer("/frontdoor/inbox", #"{"incoming":[{"invite_id":"i1","neighborhood_name":"Oak","neighborhood_founder_pubkey":"\#(other)"}],"outgoing":[]}"#)
         box.answer("/household/config", #"{"household_name":"Mine"}"#)
         await family.refreshFamilyConfig()
-        await family.loadFrontDoor()
-        XCTAssertNil(family.frontDoorInbox)
-        XCTAssertFalse(family.frontDoorInboxViewModel.showsInbox)
+        await family.frontDoor.loadFrontDoor()
+        XCTAssertNil(family.frontDoor.frontDoorInbox)
+        XCTAssertFalse(family.frontDoor.frontDoorInboxViewModel.showsInbox)
         XCTAssertFalse(box.asked.contains("/frontdoor/inbox"))
         // Each neighborhood is asked who may invite families to it.
         XCTAssertEqual(hood.neighborhoodMembers.map(\.household_name), ["Mine", "Others"])
 
         box.answer("/household/config", #"{"household_name":"Mine","capabilities":{"can_represent_family":true}}"#)
         await family.refreshFamilyConfig()
-        await family.loadFrontDoor()
-        XCTAssertTrue(family.frontDoorInboxViewModel.showsInbox)
-        XCTAssertEqual(family.frontDoorInboxViewModel.incoming.map(\.neighborhood_name), ["Oak"])
+        await family.frontDoor.loadFrontDoor()
+        XCTAssertTrue(family.frontDoor.frontDoorInboxViewModel.showsInbox)
+        XCTAssertEqual(family.frontDoor.frontDoorInboxViewModel.incoming.map(\.neighborhood_name), ["Oak"])
 
         box.broken = ["/frontdoor/inbox"]
-        await family.loadFrontDoorInbox()
-        XCTAssertNil(family.frontDoorInbox)
-        XCTAssertNotNil(family.frontDoorInboxError)
-        XCTAssertNil(family.foundingError)
+        await family.frontDoor.loadFrontDoorInbox()
+        XCTAssertNil(family.frontDoor.frontDoorInbox)
+        XCTAssertNotNil(family.frontDoor.frontDoorInboxError)
+        XCTAssertNil(family.frontDoor.foundingError)
     }
 
     // MARK: One neighborhood
@@ -176,7 +176,7 @@ final class NeighborhoodModelTests: XCTestCase {
         XCTAssertEqual(sent["neighborhood_founder_pubkey"] as? String, other)
         XCTAssertEqual(sent["household_founder_pubkey"] as? String, me)
         XCTAssertEqual(hood.foundingNotice, "Your family withdrew from the neighborhood.")
-        XCTAssertNil(family.foundingNotice)
+        XCTAssertNil(family.frontDoor.foundingNotice)
         XCTAssertNil(hood.neighborhoodMembersError)
     }
 
