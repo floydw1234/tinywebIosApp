@@ -332,6 +332,10 @@ public final class VoIPPushManager: NSObject {
     /// feeds any live invite to the call engine, and answers
     /// what CallKit should show.
     public var wakeHandler: (() async -> WakeDecision)?
+    /// An answer is about to be accepted. CallKit turns the call's
+    /// audio on as soon as it is, so anything else holding the audio
+    /// must let go here, before this returns.
+    public var onWillAnswer: (@MainActor () -> Void)?
     /// The person answered in the CallKit UI.
     public var onAnswer: ((String) -> Void)?
     /// The person declined or hung up in the CallKit UI.
@@ -778,6 +782,8 @@ extension VoIPPushManager: CXProviderDelegate {
 
     public func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         let callId = reportedCallIdHex
+        // The provider's queue is the main queue (see `setDelegate`).
+        MainActor.assumeIsolated { onWillAnswer?() }
         action.fulfill()
         Self.callsLog.info("Calls CallKit answer action fulfilled uuid \(action.callUUID.uuidString, privacy: .public); banner should stop")
         if let callId {

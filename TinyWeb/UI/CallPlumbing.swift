@@ -16,6 +16,8 @@ protocol CallHost: FeatureHost {
     func userName(forPubkeyHex hex: String) -> String
     func devices(forMemberHex memberHex: String) async -> [String]
     func requestMediaPermission(_ type: AVMediaType) async -> Bool
+    /// Out of the voice lobby, whichever family's it is.
+    func leaveLobbyForCall()
     func relayIceServers() async -> [IceServerConfig]
     func sendSignal(
         kind: String, callId: Data, toMember: Data, toDevice: Data,
@@ -65,6 +67,10 @@ extension CallFeature {
 }
 
 extension AppModel {
+    func leaveLobbyForCall() {
+        if let phone { phone.leaveLobbiesForCall() } else { lobby.leaveForCall() }
+    }
+
     func sendSignal(
         kind: String, callId: Data, toMember: Data, toDevice: Data,
         fingerprint: String, payload: String
