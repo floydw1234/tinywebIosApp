@@ -16,11 +16,11 @@ struct HouseView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         ErrorBanner(model: model)
-                        if let banner = model.houseAnnouncementBanner {
+                        if let banner = model.intercom.houseAnnouncementBanner {
                             AnnouncementBanner(
                                 announcement: banner,
                                 authorName: model.userName(forPubkeyHex: banner.member_pubkey),
-                                onDismiss: { model.dismissHouseAnnouncement(banner) }
+                                onDismiss: { model.intercom.dismissHouseAnnouncement(banner) }
                             )
                         }
                         // Room visibility comes from the family
@@ -59,10 +59,10 @@ struct HouseView: View {
             }
             .navigationTitle("House")
             .toolbar {
-                if model.announcementsCan.may(.post) {
+                if model.intercom.announcementsCan.may(.post) {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
-                            model.intercomNotice = nil
+                            model.intercom.intercomNotice = nil
                             showIntercom = true
                         } label: {
                             Label("Intercom", systemImage: "megaphone.fill")
@@ -356,7 +356,7 @@ struct IntercomSheet: View {
                     TextField("Announcement", text: $draft, axis: .vertical)
                         .lineLimit(2...6)
                 }
-                if let notice = model.intercomNotice {
+                if let notice = model.intercom.intercomNotice {
                     Text(notice).font(.footnote).foregroundStyle(.red)
                 }
             }
@@ -369,8 +369,8 @@ struct IntercomSheet: View {
                     Button("Announce") {
                         let text = draft
                         Task {
-                            await model.postAnnouncement(text: text)
-                            if model.intercomNotice == nil { dismiss() }
+                            await model.intercom.postAnnouncement(text: text)
+                            if model.intercom.intercomNotice == nil { dismiss() }
                         }
                     }
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -629,7 +629,7 @@ struct KitchenView: View {
         .background(AppBackground())
         .navigationTitle(model.isClanFamily ? "Events" : "Kitchen")
         .onAppear { model.enterHouseRoom(.kitchen) }
-        .task { if !model.isClanFamily { await model.loadChores() } }
+        .task { if !model.isClanFamily { await model.choreChart.loadChores() } }
     }
 
     private var listsCard: some View {
@@ -664,7 +664,7 @@ struct ChoreChartCard: View {
                 Label("Chore chart", systemImage: "checklist")
                     .font(.subheadline).bold()
                 Spacer()
-                if model.choresCan.may(.manage) {
+                if model.choreChart.choresCan.may(.manage) {
                     Button {
                         showAddChore = true
                     } label: {
@@ -674,23 +674,23 @@ struct ChoreChartCard: View {
                     .buttonStyle(.plain)
                 }
             }
-            if let notice = model.choreNotice {
+            if let notice = model.choreChart.choreNotice {
                 Text(notice).font(.footnote).foregroundStyle(.red)
             }
-            if let error = model.choresError, model.chores.isEmpty {
+            if let error = model.choreChart.choresError, model.choreChart.chores.isEmpty {
                 Text("Chores couldn't load: \(error)")
                     .font(.subheadline).foregroundStyle(.red)
-            } else if model.chores.isEmpty {
+            } else if model.choreChart.chores.isEmpty {
                 Text("No chores yet — the chart is clear.")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
-                if let error = model.choresError {
+                if let error = model.choreChart.choresError {
                     Text("Couldn't refresh the chart: \(error)")
                         .font(.footnote).foregroundStyle(.red)
                 }
-                ForEach(model.chores) { chore in
+                ForEach(model.choreChart.chores) { chore in
                     ChoreRow(model: model, chore: chore)
-                    if chore.id != model.chores.last?.id {
+                    if chore.id != model.choreChart.chores.last?.id {
                         Divider()
                     }
                 }
@@ -718,9 +718,9 @@ struct ChoreRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(chore.title).font(.subheadline).bold()
                 Spacer()
-                if model.choresCan.may(.manage) {
+                if model.choreChart.choresCan.may(.manage) {
                     Button {
-                        Task { await model.deleteChore(chore) }
+                        Task { await model.choreChart.deleteChore(chore) }
                     } label: {
                         Image(systemName: "trash")
                             .font(.subheadline)
@@ -735,19 +735,19 @@ struct ChoreRow: View {
             HStack(spacing: 8) {
                 if chore.may(.markDone), chore.state == "open" {
                     Button("Mark done") {
-                        Task { await model.markChoreDone(chore) }
+                        Task { await model.choreChart.markChoreDone(chore) }
                     }
                     .buttonStyle(.glass)
                     .font(.subheadline)
                 }
-                if model.choresCan.may(.manage), chore.state == "awaiting_confirmation" {
+                if model.choreChart.choresCan.may(.manage), chore.state == "awaiting_confirmation" {
                     Button("Confirm") {
-                        Task { await model.confirmChore(chore) }
+                        Task { await model.choreChart.confirmChore(chore) }
                     }
                     .buttonStyle(.glassProminent)
                     .font(.subheadline)
                     Button("Send back") {
-                        Task { await model.reopenChore(chore) }
+                        Task { await model.choreChart.reopenChore(chore) }
                     }
                     .buttonStyle(.glass)
                     .font(.subheadline)
@@ -807,7 +807,7 @@ struct AddChoreSheet: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                if let notice = model.choreNotice {
+                if let notice = model.choreChart.choreNotice {
                     Text(notice).font(.footnote).foregroundStyle(.red)
                 }
             }
@@ -822,10 +822,10 @@ struct AddChoreSheet: View {
                         let kid = kidPubkeyHex
                         let kind = repeatKind
                         Task {
-                            await model.createChore(
+                            await model.choreChart.createChore(
                                 title: choreTitle, kidPubkeyHex: kid,
                                 repeatKind: kind)
-                            if model.choreNotice == nil { dismiss() }
+                            if model.choreChart.choreNotice == nil { dismiss() }
                         }
                     }
                     .disabled(
@@ -835,7 +835,7 @@ struct AddChoreSheet: View {
                 }
             }
             .onAppear {
-                model.choreNotice = nil
+                model.choreChart.choreNotice = nil
                 if kidPubkeyHex.isEmpty {
                     kidPubkeyHex = model.users.first?.pubkey ?? ""
                 }

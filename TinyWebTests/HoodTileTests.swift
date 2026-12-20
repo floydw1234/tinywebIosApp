@@ -132,7 +132,7 @@ final class HoodTileTests: XCTestCase {
         await hood.refreshAll()
         // The house-only loaders themselves refuse to run here.
         await hood.loadHouseholdMembers()
-        await hood.loadChores()
+        await hood.choreChart.loadChores()
         await hood.loadLocations()
         XCTAssertFalse(seen.paths.isEmpty)
         XCTAssertEqual(seen.paths.filter { !$0.contains("/d/hood/") }, [])

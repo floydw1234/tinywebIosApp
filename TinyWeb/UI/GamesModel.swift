@@ -4,16 +4,11 @@ import os
 
 /// What the game room needs from the family it belongs to.
 @MainActor
-protocol GamesHost: AnyObject {
-    var signedClient: TinyWebClient? { get }
+protocol GamesHost: FeatureHost {
     var activeFamilyId: String? { get }
-    var myPubkeyHex: String? { get }
     var isOnScreen: Bool { get }
     var housePath: [HouseDestination] { get set }
     var errorMessage: String? { get set }
-    func activeIdentity() throws -> TinyWebIdentity
-    @discardableResult
-    func request(_ work: @MainActor (TinyWebClient) async throws -> Void) async -> Bool
     func refreshGameRoomLobbyPresence() async
 }
 
@@ -22,31 +17,20 @@ extension AppModel: GamesHost {}
 /// The game room of one family: its tables, the open match and its
 /// chat, and everything this phone sends for them.
 @MainActor
-public final class GamesModel: ObservableObject {
+public final class GamesModel: ObservableObject, FeatureModel {
     private static let log = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Games")
 
     /// The family this room belongs to, which owns it. Once it is gone
     /// the room acts like a phone with no connection to its box.
     weak var host: (any GamesHost)?
+    var featureHost: (any FeatureHost)? { host }
 
-    private var signedClient: TinyWebClient? { host?.signedClient }
     private var activeFamilyId: String? { host?.activeFamilyId }
-    private var myPubkeyHex: String? { host?.myPubkeyHex }
     private var isOnScreen: Bool { host?.isOnScreen ?? false }
     private var housePath: [HouseDestination] {
         get { host?.housePath ?? [] }
         set { host?.housePath = newValue }
-    }
-
-    private func activeIdentity() throws -> TinyWebIdentity {
-        guard let host else { throw BoxRequestError.notConnected }
-        return try host.activeIdentity()
-    }
-
-    @discardableResult
-    private func request(_ work: @MainActor (TinyWebClient) async throws -> Void) async -> Bool {
-        await host?.request(work) ?? false
     }
 
     // MARK: The tables

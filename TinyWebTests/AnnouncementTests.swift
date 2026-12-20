@@ -291,25 +291,25 @@ final class AnnouncementTests: XCTestCase {
             familyStore: families, manager: manager, client: client, dismissStore: dismissStore)
 
         await model.bootstrap()
-        await model.loadAnnouncements()
+        await model.intercom.loadAnnouncements()
 
-        let showing = try XCTUnwrap(model.houseAnnouncementBanner)
+        let showing = try XCTUnwrap(model.intercom.houseAnnouncementBanner)
         XCTAssertEqual(showing.announcement_id, "")
         XCTAssertEqual(showing.id, "aa|100|dinner")
 
-        model.dismissHouseAnnouncement(showing)
-        XCTAssertNil(model.houseAnnouncementBanner)
+        model.intercom.dismissHouseAnnouncement(showing)
+        XCTAssertNil(model.intercom.houseAnnouncementBanner)
         XCTAssertEqual(
             dismissStore.dismissedAnnouncementId(familyId: record.id), "aa|100|dinner")
         XCTAssertNil(
             HouseAnnouncements.bannerCandidate(
-                announcements: model.announcements,
+                announcements: model.intercom.announcements,
                 dismissedId: dismissStore.dismissedAnnouncementId(familyId: record.id)))
 
         stub.json =
             #"{"announcements":[{"text":"movie","created_at":200,"member_pubkey":"aa","device_pubkey":"bb"},{"text":"dinner","created_at":100,"member_pubkey":"aa","device_pubkey":"bb"}],"count":2}"#
-        await model.loadAnnouncements()
-        let newer = try XCTUnwrap(model.houseAnnouncementBanner)
+        await model.intercom.loadAnnouncements()
+        let newer = try XCTUnwrap(model.intercom.houseAnnouncementBanner)
         XCTAssertEqual(newer.text, "movie")
         XCTAssertEqual(newer.id, "aa|200|movie")
     }

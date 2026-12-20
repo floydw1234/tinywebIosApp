@@ -101,8 +101,8 @@ final class CapabilitiesTests: XCTestCase {
             configuration: client.configuration, familyStore: families)
         await model.bootstrap()
         await model.loadFamilyPermissions()
-        await model.loadChores()
-        await model.loadAnnouncements()
+        await model.choreChart.loadChores()
+        await model.intercom.loadAnnouncements()
         return model
     }
 
@@ -117,8 +117,8 @@ final class CapabilitiesTests: XCTestCase {
 
     @MainActor
     private func everythingIsAllowed(_ model: AppModel) -> Bool {
-        model.announcementsCan.may(.post) && model.choresCan.may(.manage)
-            && model.chores.first?.may(.markDone) == true
+        model.intercom.announcementsCan.may(.post) && model.choreChart.choresCan.may(.manage)
+            && model.choreChart.chores.first?.may(.markDone) == true
             && model.houseCan.may(.representFamily) && model.remoteAddCan.may(.invite)
             && model.familyMonitoring?.may(.use) == true
     }
@@ -129,9 +129,9 @@ final class CapabilitiesTests: XCTestCase {
         let model = try await makeModel(box)
         XCTAssertFalse(everythingIsAllowed(model))
         box.yes = true
-        await model.postAnnouncement(text: "dinner")
+        await model.intercom.postAnnouncement(text: "dinner")
         await eventually("asked again") { everythingIsAllowed(model) }
-        XCTAssertEqual(model.intercomNotice, "Only a parent may post a house announcement",
+        XCTAssertEqual(model.intercom.intercomNotice, "Only a parent may post a house announcement",
                        "asking again must not wipe the reason")
     }
 
