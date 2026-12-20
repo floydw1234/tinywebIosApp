@@ -21,27 +21,6 @@ public enum ChatDestination: Hashable {
     case group(String) // group id hex
 }
 
-/// One decrypted (or visibly undecryptable) group thread row.
-public struct GroupThreadItem: Identifiable, Equatable {
-    public var id: String
-    public var text: String?
-    public var error: String?
-    public var isMine: Bool
-    public var senderHex: String
-    public var timestamp: UInt64
-    public var replyTo: String?
-
-    public init(id: String, text: String?, error: String?, isMine: Bool, senderHex: String, timestamp: UInt64, replyTo: String? = nil) {
-        self.id = id
-        self.text = text
-        self.error = error
-        self.isMine = isMine
-        self.senderHex = senderHex
-        self.timestamp = timestamp
-        self.replyTo = replyTo
-    }
-}
-
 /// One person nearby whose Bluetooth sighting matches a
 /// pending enrollment this parent can see (cross-checked through
 /// the signed `GET /enroll/pending` lookup that produced
@@ -163,6 +142,7 @@ public final class AppModel: ObservableObject {
     public let remoteInvites = RemoteInvitesModel()
     public let lettingIn: LettingInModel
     public let joining = JoiningModel()
+    public let messages = MessagesModel()
     private var featureCancellables = Set<AnyCancellable>()
 
     // What this phone's person may do, as the box last said (people,
@@ -206,14 +186,6 @@ public final class AppModel: ObservableObject {
 
     // Data (in-memory only, modest server limits)
     @Published public private(set) var users: [NodeUser] = []
-    @Published public private(set) var conversations: [ConversationSummary] = []
-    @Published public private(set) var groups: [NodeGroup] = []
-    @Published public private(set) var directThread: [DecodedDirectMessage] = []
-    @Published public private(set) var groupThread: [GroupThreadItem] = []
-    /// Resolved reactions for the open thread, by target id.
-    @Published public private(set) var reactionsByTarget: [String: [ReactionBadge]] = [:]
-    @Published public private(set) var resolvedReactions: [NodeReaction] = []
-    private var lastReactionUpdatedAt: [String: UInt64] = [:]
     @Published public private(set) var isLoading: Bool = false
     /// Number of top-level operations currently running; the
     /// honest backing for `isLoading` under overlap (the first
@@ -410,8 +382,6 @@ public final class AppModel: ObservableObject {
     @Published public var errorMessage: String?
     @Published public var warningMessage: String?
     @Published public var selectedFeatureId: String = FeatureRegistry.peopleId
-    @Published public var selectedPartnerHex: String?
-    @Published public var selectedGroupId: String?
     @Published public var chatPath: [ChatDestination] = []
 
     // House
@@ -657,6 +627,7 @@ public final class AppModel: ObservableObject {
         remoteInvites.host = self
         lettingIn.host = self
         joining.host = self
+        messages.host = self
         Publishers.MergeMany(
             gameRoom.objectWillChange, choreChart.objectWillChange,
             calendar.objectWillChange, intercom.objectWillChange,
@@ -664,7 +635,7 @@ public final class AppModel: ObservableObject {
             location.objectWillChange, deviceList.objectWillChange,
             backup.objectWillChange, people.objectWillChange,
             remoteInvites.objectWillChange, lettingIn.objectWillChange,
-            joining.objectWillChange)
+            joining.objectWillChange, messages.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
         gameRoomLobbySession = LobbySession(
@@ -790,7 +761,7 @@ public final class AppModel: ObservableObject {
     func leaveScreen() {
         stopEngines()
         housePath = []; chatPath = []
-        selectedPartnerHex = nil; selectedGroupId = nil; gameRoom.openGameIdHex = ""
+        messages.closeThreads(); gameRoom.openGameIdHex = ""
         // Shown once and never kept past the screen that made them.
         remoteInvites.hideRemoteInviteWords()
         backup.forgetPendingFile()
@@ -1160,7 +1131,7 @@ public final class AppModel: ObservableObject {
     /// loaded family data. A helper gets no bedroom doors.
     public var houseLayout: HouseLayout {
         HouseViewModel.layout(
-            users: users, groups: groups, conversations: conversations,
+            users: users, groups: messages.groups, conversations: messages.conversations,
             myPubkeyHex: myPubkeyHex,
             includeBedrooms: !isHelperMembership && !isClanFamily)
     }
@@ -1196,7 +1167,7 @@ public final class AppModel: ObservableObject {
         }
         let livingSince = houseBadgeStore.lastEntered(familyId: familyId, room: .livingRoom)
         var livingTimestamps: [UInt64] = []
-        for group in groups {
+        for group in messages.groups {
             livingTimestamps += HouseBadges.groupTimestamps(
                 messages: houseRecentMessages, groupId: group.group_id,
                 myPubkeyHex: myPubkeyHex)
@@ -1867,8 +1838,8 @@ public final class AppModel: ObservableObject {
         }
         var parallelSteps: [RefreshStepWork] = [
             RefreshStepWork(name: "People", idempotent: true) { await self.loadUsers() },
-            RefreshStepWork(name: "Conversations", idempotent: true) { await self.loadConversations() },
-            RefreshStepWork(name: "Groups", idempotent: true) { await self.loadGroups() },
+            RefreshStepWork(name: "Conversations", idempotent: true) { await self.messages.loadConversations() },
+            RefreshStepWork(name: "Groups", idempotent: true) { await self.messages.loadGroups() },
             RefreshStepWork(name: "Events", idempotent: true) { await self.calendar.loadEvents() },
             RefreshStepWork(name: "New messages", idempotent: true) { await self.loadHouseRecentMessages() },
         ]
@@ -3044,125 +3015,17 @@ public final class AppModel: ObservableObject {
         await pushFamilyRosterToNeighborhoods()
     }
 
-    public func loadConversations() async {
-        guard let client = signedClient, let me = myPubkeyHex else { return }
-        do {
-            let fetched = try await client.getConversations(userPubkeyHex: me)
-            guard client === signedClient else { return }
-            // A conversation with yourself is never surfaced.
-            conversations = fetched.filter { $0.partnerPubkeyHex != me }
-        } catch {
-            guard client === signedClient else { return }
-            surface(error)
-        }
-    }
-
-    public func loadGroups() async {
-        guard let client = signedClient else { return }
-        do {
-            let fetched = try await client.getGroups()
-            guard client === signedClient else { return }
-            groups = fetched
-            for group in groups { groupSessions.noteGroupMembers(group) }
-        } catch {
-            guard client === signedClient else { return }
-            surface(error)
-        }
-    }
-
-    // MARK: People / direct messages
-
-    public func selectPerson(_ user: NodeUser) async {
-        // You cannot open your own room.
-        guard user.pubkey != myPubkeyHex else { return }
-        housePath = [.bedroom(user.pubkey)]
-        chatPath = [.direct(user.pubkey)]
-        await loadDirectThread(partnerHex: user.pubkey)
-    }
-
-    public func loadDirectThread(partnerHex: String) async {
-        guard let client = signedClient, let me = myPubkeyHex else { return }
-        do {
-            let identity = try activeIdentity()
-            let messages = try await client.getConversation(
-                userPubkeyHex: me, withPubkeyHex: partnerHex
-            )
-            let decoded = Messaging.decodeDirect(messages: messages, ourKeyPair: identity.member)
-            guard client === signedClient else { return }
-            // Set the "current" pointer only on success, so a
-            // failed load never shows the previous person's
-            // messages under the new name.
-            selectedPartnerHex = partnerHex
-            directThread = decoded
-            await loadReactions(context: partnerHex)
-        } catch {
-            guard client === signedClient else { return }
-            surface(error)
-        }
-    }
-
-    public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        await request { client in
-            let identity = try activeIdentity()
-            let message = try Messaging.makeDirectMessage(
-                recipientPubkey: TinyWebHex.decode(partnerHex),
-                text: trimmed, identity: identity, replyTo: replyTo
-            )
-            try await client.submitMessage(message.encoded())
-            await loadDirectThread(partnerHex: partnerHex)
-        }
-    }
-
-    // MARK: Reactions
-
-    public func loadReactions(context: String) async {
-        guard let client = signedClient else { return }
-        do {
-            let fetched = try await client.getReactions(context: context)
-            resolvedReactions = Reactions.resolve(fetched)
-            var byTarget: [String: [ReactionBadge]] = [:]
-            for targetId in Set(resolvedReactions.map(\.target_id)) {
-                byTarget[targetId] = Reactions.badges(for: targetId, in: resolvedReactions, myMemberHex: myPubkeyHex)
-            }
-            reactionsByTarget = byTarget
-            for reaction in resolvedReactions where reaction.actor_member_pubkey == myPubkeyHex {
-                lastReactionUpdatedAt[reaction.target_id] = max(lastReactionUpdatedAt[reaction.target_id] ?? 0, reaction.updated_at)
-            }
-        } catch { surface(error) }
-    }
-
-    public func badges(for targetId: String) -> [ReactionBadge] { reactionsByTarget[targetId] ?? [] }
-
-    public func myReactionEmoji(for targetId: String) -> String? {
-        Reactions.myEmoji(for: targetId, in: resolvedReactions, myMemberHex: myPubkeyHex)
-    }
-
-    /// Tapping your own existing reaction removes it; any other
-    /// pick sets (or replaces) yours on that message.
-    public func toggleReaction(targetId: String, context: String, emoji: String) async {
-        await request { client in
-            let identity = try activeIdentity()
-            let removing = myReactionEmoji(for: targetId) == emoji
-            let now = UInt64(Date().timeIntervalSince1970)
-            let updatedAt = max(now, (lastReactionUpdatedAt[targetId] ?? 0) + 1)
-            lastReactionUpdatedAt[targetId] = updatedAt
-            let bytes = try Reactions.buildReactionEnvelope(
-                targetId: targetId, context: context,
-                emoji: removing ? "" : emoji, removed: removing,
-                identity: identity, now: updatedAt
-            )
-            try await client.submitReaction(bytes)
-            await loadReactions(context: context)
-        }
+    /// This person is out of the group: its room closes wherever it
+    /// is open. One navigation path, owned by the family model.
+    func closeGroup(_ groupId: String) {
+        chatPath.removeAll { $0 == .group(groupId) }
+        let closed = destination(.group(groupId))
+        (home ?? self).housePath.removeAll { $0 == closed }
     }
 
     func nextStamp() -> UInt64 {
         monotonicStamper.next(now: UInt64(Date().timeIntervalSince1970))
     }
-
-    // MARK: Groups
 
     // MARK: Calls (1:1 voice/video)
 
@@ -4498,7 +4361,7 @@ public final class AppModel: ObservableObject {
             else { continue }
             recordsByGroup[record.groupId.twHex, default: []].append(record)
         }
-        for group in groups {
+        for group in messages.groups {
             groupCallRostersByGroup[group.group_id] = GroupCallRosters.fold(
                 records: recordsByGroup[group.group_id] ?? [],
                 groupId: group.group_id)
@@ -4633,7 +4496,7 @@ public final class AppModel: ObservableObject {
     /// and the room keeps the summary line.
     public func leaveGroupCall() async {
         guard let groupId = groupCallGroupId, groupCallMesh != nil,
-              let group = groups.first(where: { $0.group_id == groupId }) else {
+              let group = messages.groups.first(where: { $0.group_id == groupId }) else {
             teardownGroupCallLocally()
             return
         }
@@ -4668,7 +4531,7 @@ public final class AppModel: ObservableObject {
     /// other participant's side and leaves the summary line.
     public func endGroupCallForEveryone() async {
         guard let groupId = groupCallGroupId, let mesh = groupCallMesh,
-              let group = groups.first(where: { $0.group_id == groupId }) else { return }
+              let group = messages.groups.first(where: { $0.group_id == groupId }) else { return }
         guard groupCallIAmStarter else {
             errorMessage = "Only the person who started this call can end it for everyone."
             return
@@ -4934,107 +4797,6 @@ public final class AppModel: ObservableObject {
             groupSharedVideo.flipCamera()
         } else {
             for engine in groupCallEngines.values { engine.flipCamera() }
-        }
-    }
-
-    public func createGroup(name: String, memberPubkeys: [String]) async {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !memberPubkeys.isEmpty else { return }
-        await request { client in
-            _ = try await client.createGroup(name: trimmed, members: memberPubkeys)
-            await loadGroups()
-        }
-    }
-
-    public func addGroupMember(groupId: String, memberPubkey: String) async {
-        await request { client in
-            let updated = try await client.addGroupMember(groupId: groupId, memberPubkey: memberPubkey)
-            await loadGroups()
-            await loadGroupThread(group: groups.first(where: { $0.group_id == groupId }) ?? updated)
-        }
-    }
-
-    public func removeGroupMember(groupId: String, memberPubkey: String) async {
-        await request { client in
-            let updated = try await client.removeGroupMember(groupId: groupId, memberPubkey: memberPubkey)
-            await loadGroups()
-            if memberPubkey == myPubkeyHex {
-                if selectedGroupId == groupId {
-                    selectedGroupId = nil
-                    groupThread = []
-                }
-                chatPath.removeAll { $0 == .group(groupId) }
-                // One navigation path, owned by the family model.
-                let closed = destination(.group(groupId))
-                (home ?? self).housePath.removeAll { $0 == closed }
-            } else {
-                await loadGroupThread(group: groups.first(where: { $0.group_id == groupId }) ?? updated)
-            }
-        }
-    }
-
-    public func selectGroup(_ group: NodeGroup) async {
-        await loadGroupThread(group: group)
-    }
-
-    /// Accepts pending shares first (warnings surfaced), then
-    /// loads recent messages, filters to the group and decrypts
-    /// each. Undecryptable messages stay visible with a reason.
-    public func loadGroupThread(group: NodeGroup) async {
-        guard let client = signedClient, let me = myPubkeyHex else { return }
-        do {
-            let accepted = try await groupSessions.acceptPendingShares(using: client)
-            if !accepted.warnings.isEmpty {
-                for warning in accepted.warnings {
-                    Self.groupLog.error("Group share warning: \(warning, privacy: .public)")
-                }
-                warningMessage = "A group key couldn't be used, so some messages may not show yet. Try reopening the group."
-            }
-            let recent = try await client.getRecentMessages(userPubkeyHex: me, limit: 100)
-            let mine = recent
-                .filter { $0.header.groupId?.twHex == group.group_id }
-                .sorted { $0.header.timestamp < $1.header.timestamp }
-            let items = mine.map { message in
-                let result = groupSessions.decryptGroupMessage(message)
-                let payload = result.text.map { MessagePayload.decode($0) }
-                return GroupThreadItem(
-                    id: message.threadItemId,
-                    text: payload?.text ?? result.text,
-                    error: result.error,
-                    isMine: message.header.senderPubkey.twHex == me,
-                    senderHex: message.header.senderPubkey.twHex,
-                    timestamp: message.header.timestamp,
-                    replyTo: payload?.replyTo
-                )
-            }
-            guard client === signedClient else { return }
-            // Set the "current" pointer only on success (see
-            // `loadDirectThread`).
-            selectedGroupId = group.group_id
-            groupThread = items
-            await refreshGroupCallNotes()
-            await loadReactions(context: group.group_id)
-        } catch {
-            guard client === signedClient else { return }
-            surface(error)
-        }
-    }
-
-    /// On sessionRetired the draft is kept by the view and the
-    /// user presses Send again — never silently resent.
-    public func sendGroupMessage(group: NodeGroup, text: String, replyTo: String? = nil) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        await request { client in
-            let sent = try await groupSessions.sendGroupText(using: client, group: group, text: trimmed, replyTo: replyTo)
-            let warnings = sent.shareWarnings + sent.metadataWarnings
-            if !warnings.isEmpty {
-                for warning in warnings {
-                    Self.groupLog.error("Group send warning: \(warning, privacy: .public)")
-                }
-                warningMessage = "Your message was sent, but it may not reach everyone yet."
-            }
-            await loadGroupThread(group: group)
         }
     }
 

@@ -174,7 +174,7 @@ struct GroupCallOverlayView: View {
 
     private var title: String {
         if let groupId = model.groupCallGroupId,
-           let group = model.groups.first(where: { $0.group_id == groupId }) {
+           let group = model.messages.groups.first(where: { $0.group_id == groupId }) {
             return group.name
         }
         return "Group call"
