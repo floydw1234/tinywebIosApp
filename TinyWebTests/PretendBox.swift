@@ -10,6 +10,7 @@ final class PretendBox: @unchecked Sendable {
     private var _broken: Set<String> = []
     private var _sent: [(what: String, body: Data)] = []
     private var _asked: [String] = []
+    private var _replies: [String: (Int, Data)] = [:]
 
     private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
     /// Paths that answer 500.
@@ -25,6 +26,12 @@ final class PretendBox: @unchecked Sendable {
         answer(path, try JSONEncoder().encode([name: rows]))
     }
 
+    /// What "METHOD /path" answers when the phone sends it something;
+    /// otherwise a plain ok.
+    func reply(to what: String, _ status: Int, _ json: String) {
+        locked { _replies[what] = (status, Data(json.utf8)) }
+    }
+
     private func handle(_ request: URLRequest) -> (Int, Data) {
         let path = String((request.url?.path ?? "").dropFirst("/api".count))
         let method = request.httpMethod ?? "GET"
@@ -33,7 +40,7 @@ final class PretendBox: @unchecked Sendable {
             if _broken.contains(path) { return (500, Data(#"{"error":"broken"}"#.utf8)) }
             if method != "GET" {
                 _sent.append(("\(method) \(path)", request.httpBody ?? Data()))
-                return (200, Data(#"{"ok":true}"#.utf8))
+                return _replies["\(method) \(path)"] ?? (200, Data(#"{"ok":true}"#.utf8))
             }
             if let answer = _answers[path] { return (200, answer) }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
