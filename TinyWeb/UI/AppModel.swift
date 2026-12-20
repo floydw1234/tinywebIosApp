@@ -4277,7 +4277,7 @@ public final class AppModel: ObservableObject {
             errorMessage = "The voice lobby is full — it holds up to \(GameRoomLobby.maxOccupants) people."
             return
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        guard await requestMediaPermission(.audio) else {
             errorMessage = "Microphone permission is needed for the voice lobby."
             return
         }
@@ -4415,12 +4415,12 @@ public final class AppModel: ObservableObject {
         }
         guard let me = myPubkeyHex else { return }
         if media == .video {
-            guard await AVCaptureDevice.requestAccess(for: .video) else {
+            guard await requestMediaPermission(.video) else {
                 errorMessage = "Camera permission is needed for a video call."
                 return
             }
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        guard await requestMediaPermission(.audio) else {
             errorMessage = "Microphone permission is needed for a call."
             return
         }
@@ -4459,12 +4459,12 @@ public final class AppModel: ObservableObject {
             return
         }
         if roster.media == .video {
-            guard await AVCaptureDevice.requestAccess(for: .video) else {
+            guard await requestMediaPermission(.video) else {
                 errorMessage = "Camera permission is needed for a video call."
                 return
             }
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        guard await requestMediaPermission(.audio) else {
             errorMessage = "Microphone permission is needed for a call."
             return
         }
