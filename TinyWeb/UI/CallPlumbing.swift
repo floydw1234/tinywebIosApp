@@ -13,6 +13,8 @@ protocol CallHost: FeatureHost {
     var errorMessage: String? { get set }
     var voIPPushManager: VoIPPushManager { get }
     var isInAnyCall: Bool { get }
+    /// In a call here, or in another family's: the phone takes one at a time.
+    var isBusyWithACall: Bool { get }
     func userName(forPubkeyHex hex: String) -> String
     func devices(forMemberHex memberHex: String) async -> [String]
     func requestMediaPermission(_ type: AVMediaType) async -> Bool

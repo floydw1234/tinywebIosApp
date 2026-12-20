@@ -155,6 +155,73 @@ final class CallModelsTests: XCTestCase {
         XCTAssertTrue(try notes(box).isEmpty)
     }
 
+    /// An error still showing from before must not stop a group call
+    /// from opening once its note is posted, starting or joining.
+    @MainActor
+    func testAnOldErrorDoesNotStopAGroupCall() async throws {
+        for joining in [false, true] {
+            let box = PretendBox()
+            let (model, _, group) = try await inAGroup(box)
+            if joining {
+                try give(box, notes: [GroupCallNoteRecords.buildEnvelope(
+                    groupId: try TinyWebHex.decode(groupId), groupCallId: try TinyWebHex.decode(callId),
+                    kind: .start, identity: try person(), now: UInt64(Date().timeIntervalSince1970) - 5)])
+                await model.groupCalls.refreshGroupCallNotes()
+            }
+            model.errorMessage = "Something from earlier went wrong."
+            await model.groupCalls.joinOrStartGroupCall(group: group)
+            XCTAssertTrue(model.groupCalls.isInGroupCall, joining ? "join" : "start")
+            XCTAssertEqual(model.groupCalls.groupCallGroupId, groupId)
+            XCTAssertEqual(try notes(box).map(\.kind), [joining ? "joined" : "started"])
+            await model.groupCalls.leaveGroupCall()
+        }
+    }
+
+    /// When the box does not take the note, no call opens.
+    @MainActor
+    func testAGroupCallTheBoxRefusedDoesNotOpen() async throws {
+        for joining in [false, true] {
+            let box = PretendBox()
+            let (model, _, group) = try await inAGroup(box)
+            if joining {
+                try give(box, notes: [GroupCallNoteRecords.buildEnvelope(
+                    groupId: try TinyWebHex.decode(groupId), groupCallId: try TinyWebHex.decode(callId),
+                    kind: .start, identity: try person(), now: UInt64(Date().timeIntervalSince1970) - 5)])
+                await model.groupCalls.refreshGroupCallNotes()
+            }
+            box.broken = ["/content/submit"]
+            await model.groupCalls.joinOrStartGroupCall(group: group)
+            XCTAssertFalse(model.groupCalls.isInGroupCall, joining ? "join" : "start")
+            XCTAssertNotNil(model.errorMessage)
+        }
+    }
+
+    /// A one-to-one call cannot start during a group call, and a
+    /// group call cannot start or be joined during a one-to-one call.
+    @MainActor
+    func testOneCallAtATime() async throws {
+        let box = PretendBox()
+        let (model, _, group) = try await inAGroup(box)
+        await model.groupCalls.joinOrStartGroupCall(group: group)
+        XCTAssertTrue(model.groupCalls.isInGroupCall)
+        await model.calls.startCall(partnerHex: try person().memberPubkeyHex, media: .voice)
+        XCTAssertEqual(model.calls.callPhase, .idle)
+        XCTAssertEqual(model.errorMessage, GroupCallsModel.busyMessage)
+        XCTAssertTrue(try signals(box).isEmpty)
+        XCTAssertTrue(model.groupCalls.isInGroupCall)
+        await model.groupCalls.leaveGroupCall()
+
+        // In a one-to-one call: no group call starts.
+        let other = PretendBox()
+        let (busy, _, room) = try await inAGroup(other)
+        busy.calls.callPhase = .inCall(callId: callId, partnerHex: try person().memberPubkeyHex, media: .voice)
+        await busy.groupCalls.joinOrStartGroupCall(group: room)
+        XCTAssertFalse(busy.groupCalls.isInGroupCall)
+        XCTAssertEqual(busy.errorMessage, GroupCallsModel.busyMessage)
+        XCTAssertTrue(try notes(other).isEmpty)
+        busy.calls.callPhase = .idle
+    }
+
     // MARK: The voice lobby
 
     @MainActor
