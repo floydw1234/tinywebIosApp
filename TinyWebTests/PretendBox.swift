@@ -49,7 +49,9 @@ final class PretendBox: @unchecked Sendable {
 
     /// A phone already in one family on this box.
     @MainActor
-    func phone() async throws -> (model: AppModel, me: String) {
+    func phone(
+        exchange: AppModel.PresenceExchangeHandler? = nil
+    ) async throws -> (model: AppModel, me: String) {
         SodiumKit.initialize()
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
@@ -80,7 +82,9 @@ final class PretendBox: @unchecked Sendable {
                 identityProvider: { try manager.identity() },
                 stateFileURL: FileManager.default.temporaryDirectory
                     .appendingPathComponent("tw-box-\(UUID().uuidString).json")),
-            configuration: client.configuration, familyStore: families)
+            configuration: client.configuration, familyStore: families,
+            parentInviteDefaults: try XCTUnwrap(UserDefaults(suiteName: "tw-box-\(UUID().uuidString)")),
+            presenceExchangeHandler: exchange)
         await model.bootstrap()
         XCTAssertNotNil(model.signedClient)
         model.errorMessage = nil
