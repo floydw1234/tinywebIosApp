@@ -489,6 +489,9 @@ final class CallTests: XCTestCase {
             if path.hasSuffix("/calls/signals") {
                 return (200, Data(#"{"signals":[],"count":0}"#.utf8))
             }
+            if path.hasSuffix("/lobby/signals") {
+                return (200, Data(#"{"signals":[],"count":0}"#.utf8))
+            }
             if path.hasSuffix("/household/devices") {
                 let member = twFill(0x61, 32).twHex
                 let device = twFill(0x62, 32).twHex

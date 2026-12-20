@@ -3,6 +3,31 @@ import Foundation
 import os
 import WebRTC
 
+/// One person's voice in the lobby, as `LobbySession` drives it.
+protocol LobbyVoice: AnyObject {
+    var onLocalCandidate: ((String) -> Void)? { get set }
+    var onConnectionState: ((CallConnectionState) -> Void)? { get set }
+    /// Their offer or answer is in place: this voice is spoken for.
+    var hasRemoteDescription: Bool { get }
+    func prepare(iceServers: [IceServerConfig])
+    func setMuted(_ muted: Bool)
+    func makeOffer() async throws -> String
+    func makeAnswer() async throws -> String
+    func setRemoteOffer(_ sdp: String) async throws
+    func setRemoteAnswer(_ sdp: String) async throws
+    func addCandidate(json: String) async
+    func close()
+}
+
+/// The phone's sound, taken for the lobby and given back.
+struct LobbyAudio {
+    var claim: () throws -> Void
+    var release: () -> Void
+
+    static let phone = LobbyAudio(
+        claim: LobbyAudioEngine.claimSession, release: LobbyAudioEngine.releaseSession)
+}
+
 /// Audio-only WebRTC peer for the game-room lobby. Never uses
 /// CallKit, video, or the 1:1 / group-call engines.
 ///
@@ -16,7 +41,7 @@ import WebRTC
 /// while a call engine is live, and `CallEngine` logs loudly if
 /// it ever configures while the lobby holds the claim, so the
 /// two can never interleave on the singleton.
-public final class LobbyAudioEngine: NSObject {
+public final class LobbyAudioEngine: NSObject, LobbyVoice {
     public static let log = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Lobby")
 
@@ -30,6 +55,7 @@ public final class LobbyAudioEngine: NSObject {
     private var localAudioTrack: RTCAudioTrack?
     private var muteState = CallMuteState()
     public var isMuted: Bool { muteState.isMuted }
+    public var hasRemoteDescription: Bool { peerConnection?.remoteDescription != nil }
 
     public override init() {
         RTCInitializeSSL()
@@ -71,21 +97,29 @@ public final class LobbyAudioEngine: NSObject {
     public static private(set) var sessionClaimed = false
 
     /// Claims and configures the shared audio session once for
-    /// a lobby join. Returns false (and changes nothing) while
-    /// a call engine is live — lobby and call never own the
-    /// singleton at the same time.
-    public static func claimSession() -> Bool {
-        if sessionClaimed { return true }
+    /// a lobby join. Throws, holding nothing, while a call engine
+    /// is live (lobby and call never own the singleton at the same
+    /// time) or when the sound won't start: a lobby nobody can hear
+    /// is not joined.
+    public static func claimSession() throws {
+        if sessionClaimed { return }
         guard !CallEngine.hasLiveAudioEngines else {
             log.error("Lobby cannot claim the audio session while a call is live")
-            return false
+            throw LobbySessionError.audioBusy
         }
         let voiceConfig = CallAudioSessionConfig.forLobby()
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.useManualAudio = true
         rtcSession.lockForConfiguration()
+        defer { rtcSession.unlockForConfiguration() }
         do {
             try rtcSession.setConfiguration(voiceConfig.rtcConfiguration, active: true)
+        } catch {
+            log.error("Lobby audio session failed: \(error.localizedDescription, privacy: .public)")
+            throw LobbySessionError.audioFailed
+        }
+        sessionClaimed = true
+        do {
             rtcSession.audioSessionDidActivate(rtcSession.session)
             rtcSession.isAudioEnabled = true
             // Lobby default is speakerphone: the phone sits on
@@ -97,14 +131,10 @@ public final class LobbyAudioEngine: NSObject {
             try rtcSession.overrideOutputAudioPort(.speaker)
             log.info("Lobby audio session active (voice chat, speaker default, no CallKit; claimed once per join)")
         } catch {
-            // The claim is logical ownership, not hardware
-            // success: still hold it (and release it on leave)
-            // so a call cannot interleave, and log the failure.
-            log.error("Lobby audio session failed: \(error.localizedDescription, privacy: .public)")
+            // Sound is on, only not through the speaker; the route
+            // picker can still change that.
+            log.error("Lobby speaker route failed: \(error.localizedDescription, privacy: .public)")
         }
-        sessionClaimed = true
-        rtcSession.unlockForConfiguration()
-        return true
     }
 
     /// The one lobby audio teardown: disables the unit and
