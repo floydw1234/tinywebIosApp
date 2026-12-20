@@ -88,7 +88,7 @@ public final class LobbyModel: ObservableObject, CallFeature {
         await refreshGameRoomLobbyPresence()
     }
 
-    /// A one-to-one call takes the audio: out of the lobby at once,
+    /// A call takes the audio: out of the lobby at once,
     /// without asking. Telling the box never holds the call up.
     func leaveForCall() {
         guard let goodbye = gameRoomLobbySession.stepOut() else { return }
