@@ -283,24 +283,24 @@ final class JoinRequestApprovalTests: XCTestCase {
 
         // Remembering/showing the joiner must not run any
         // presence exchange or approval.
-        model.rememberPendingJoiner(pending)
+        model.lettingIn.rememberPendingJoiner(pending)
         XCTAssertFalse(paths.contains { $0.hasSuffix("/enroll/presence-challenge") })
         XCTAssertFalse(paths.contains { $0.hasSuffix("/enroll/approve") })
-        XCTAssertNil(model.joinApprovalError(for: nearby))
+        XCTAssertNil(model.lettingIn.joinApprovalError(for: nearby))
 
         // The Allow action is the one approval path: it mints
         // the server challenge, then the exchange fails here
         // (no Bluetooth central in tests), so no approval is
         // submitted and the plain failure lands on this
         // joiner's row with the button left available to retry.
-        await model.approveNearbyJoin(nearby)
+        await model.lettingIn.approveNearbyJoin(nearby)
 
         XCTAssertTrue(paths.contains { $0.hasSuffix("/enroll/presence-challenge") })
         XCTAssertFalse(paths.contains { $0.hasSuffix("/enroll/approve") })
-        let rowError = try XCTUnwrap(model.joinApprovalError(for: nearby))
+        let rowError = try XCTUnwrap(model.lettingIn.joinApprovalError(for: nearby))
         XCTAssertFalse(rowError.isEmpty)
-        XCTAssertFalse(model.isPresenceApproving)
-        XCTAssertEqual(model.knownPendingJoiners.map(\.code), [code])
+        XCTAssertFalse(model.lettingIn.isPresenceApproving)
+        XCTAssertEqual(model.lettingIn.knownPendingJoiners.map(\.code), [code])
     }
 
     @MainActor
@@ -324,11 +324,11 @@ final class JoinRequestApprovalTests: XCTestCase {
         let nearby = NearbyJoiner(
             pending: pending, peripheralId: UUID(), displayName: "Alex", rssi: -50)
 
-        await model.approveNearbyJoin(nearby, role: .fledgling, fledglingSponsorMemberPubkey: nil)
+        await model.lettingIn.approveNearbyJoin(nearby, role: .fledgling, fledglingSponsorMemberPubkey: nil)
 
         XCTAssertFalse(paths.contains { $0.hasSuffix("/enroll/approve") })
         XCTAssertEqual(
-            model.joinApprovalError(for: nearby),
+            model.lettingIn.joinApprovalError(for: nearby),
             "A fledgling needs a sponsor: pick a sponsor first.")
     }
 }

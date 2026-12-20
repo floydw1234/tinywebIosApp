@@ -878,7 +878,7 @@ struct FrontDoorView: View {
         .sheet(isPresented: $showEntryScanner) {
             CodeScannerSheet(
                 title: "Scan a code",
-                onCode: { model.handleSettingsScannedCode($0) },
+                onCode: { model.joining.handleSettingsScannedCode($0) },
                 onUnavailable: { model.showError($0) }
             )
         }
@@ -961,7 +961,7 @@ struct FrontDoorView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
-                if let settingsScanMessage = model.settingsScanMessage {
+                if let settingsScanMessage = model.joining.settingsScanMessage {
                     Text(settingsScanMessage)
                         .font(.subheadline).foregroundStyle(.red)
                 }

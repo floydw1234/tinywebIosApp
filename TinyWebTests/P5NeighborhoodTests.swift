@@ -400,10 +400,10 @@ final class P5NeighborhoodTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families))
         await phone.model.bootstrap()
-        phone.model.displayNameDraft = "Founder"
-        phone.model.handleScannedEntryCode(
+        phone.model.joining.displayNameDraft = "Founder"
+        phone.model.joining.handleScannedEntryCode(
             EntryCode.clanSetupString(nodeBase: "https://box.test/d/hood"))
-        await phone.model.submitScannedEntry()
+        await phone.model.joining.submitScannedEntry()
         XCTAssertEqual(phone.model.families.count, 1)
         let record = try XCTUnwrap(phone.model.families.first)
         XCTAssertEqual(record.kind, .home)

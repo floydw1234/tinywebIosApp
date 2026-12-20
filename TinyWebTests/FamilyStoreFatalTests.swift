@@ -433,7 +433,7 @@ final class FamilyStoreFatalTests: XCTestCase {
 
         XCTAssertNil(model.storeFatalMessage)
         XCTAssertNil(store.openFailure)
-        XCTAssertEqual(model.statusText, "Not enrolled yet.")
+        XCTAssertEqual(model.joining.statusText, "Not enrolled yet.")
         XCTAssertTrue(model.families.isEmpty)
     }
 
@@ -521,9 +521,11 @@ final class FamilyStoreFatalTests: XCTestCase {
         XCTAssertFalse(
             model.contains("try? familyStore.updateFamily"),
             "registry writes must surface, never swallow")
-        XCTAssertFalse(
-            model.contains("try? familyStore.addFamily"),
-            "registry writes must surface, never swallow")
+        for owner in [model, source("TinyWeb/UI/JoiningModel.swift"), source("TinyWeb/UI/BackupModel.swift")] {
+            XCTAssertNil(
+                owner.range(of: #"try\? (host\??\.)?familyStore\.addFamily"#, options: .regularExpression),
+                "registry writes must surface, never swallow")
+        }
     }
 
     func testAppBlocksOnFatalAndNeverBuildsWireOrWritesOverUnreadableStore() {
@@ -535,7 +537,7 @@ final class FamilyStoreFatalTests: XCTestCase {
         XCTAssertTrue(model.contains("try familyStore.eraseAll()"))
 
         let signed = slice(
-            model, "private func buildSignedClient()", "func groupStateFile")
+            model, "func buildSignedClient()", "func groupStateFile")
         XCTAssertTrue(
             signed.contains("guard storeFatalMessage == nil else { return }"),
             "no wire identity may be built while fatal")
@@ -556,7 +558,7 @@ final class FamilyStoreFatalTests: XCTestCase {
     func testEnterStoreFatalStopsEveryProducerThisModelOwns() {
         let model = source("TinyWeb/UI/AppModel.swift")
         let gate = slice(
-            model, "private func enterStoreFatal", "public func retryStoreOpen()")
+            model, "func enterStoreFatal", "public func retryStoreOpen()")
         XCTAssertTrue(gate.contains("cancelPolling()"), "gate must stop the enrollment poll")
         XCTAssertTrue(gate.contains("stopCallPolling()"), "gate must stop the call poll")
         XCTAssertTrue(gate.contains("stopGamePolling()"), "gate must stop the game poll")
@@ -567,14 +569,16 @@ final class FamilyStoreFatalTests: XCTestCase {
 
         let callStop = slice(model, "public func stopCallPolling()", "public func pollCallSignalsOnce()")
         XCTAssertTrue(callStop.contains("callPollTask?.cancel()"))
-        let enrollStop = slice(model, "public func cancelPolling()", "public func checkNow()")
+        let enrollStop = slice(
+            source("TinyWeb/UI/JoiningModel.swift"), "public func cancelPolling()", "public func checkNow()")
         XCTAssertTrue(enrollStop.contains("pollTask?.cancel()"))
     }
 
     func testPollLoopsRouteFatalToGateInsteadOfSwallowingIt() {
         let model = source("TinyWeb/UI/AppModel.swift")
 
-        let pending = slice(model, "public func startPolling()", "public func cancelPolling()")
+        let pending = slice(
+            source("TinyWeb/UI/JoiningModel.swift"), "public func startPolling()", "public func cancelPolling()")
         let pendingFatal = pending.range(of: "catch let failure as FamilyStoreOpenException")
         let pendingGeneric = pending.range(of: "} catch {")
         XCTAssertNotNil(pendingFatal, "enrollment poll must catch the fatal specifically")

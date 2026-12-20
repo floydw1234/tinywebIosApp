@@ -230,13 +230,13 @@ struct RemoteJoinCard: View {
                 Text("Join with a link").font(.title3).bold()
                 Text("Paste the invite link you were sent, then type the 3 words you were told by voice.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if model.remoteJoinLink == nil {
+                if model.joining.remoteJoinLink == nil {
                     TextField("Paste the invite link", text: $pastedLink)
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     Button {
-                        model.handleRemoteInviteText(pastedLink)
+                        model.joining.handleRemoteInviteText(pastedLink)
                     } label: {
                         Text("Use this link").frame(maxWidth: .infinity)
                     }
@@ -249,7 +249,7 @@ struct RemoteJoinCard: View {
                         wordField($word2)
                         wordField($word3)
                     }
-                    if let preview = model.remoteJoinPreview {
+                    if let preview = model.joining.remoteJoinPreview {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("This invite is for:")
                                 .font(.subheadline).bold()
@@ -263,42 +263,44 @@ struct RemoteJoinCard: View {
                         .padding(10)
                         .background(Color.secondary.opacity(0.12),
                                     in: RoundedRectangle(cornerRadius: 10))
-                    } else if model.remoteJoinPreviewFailed {
+                    } else if model.joining.remoteJoinPreviewFailed {
                         Text("We could not read this invite with those words. You can still try joining — the family box will check the words.")
                             .font(.subheadline).foregroundStyle(.orange)
                     }
                     Button {
-                        model.previewRemoteJoin(words: words)
+                        model.joining.previewRemoteJoin(words: words)
                     } label: {
                         Text("Check invite").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glass)
                     .disabled(!wordsComplete)
-                    TextField("Your name", text: $model.displayNameDraft)
+                    TextField("Your name", text: Binding(
+                        get: { model.joining.displayNameDraft },
+                        set: { model.joining.displayNameDraft = $0 }))
                         .textFieldStyle(.roundedBorder)
-                    if let error = model.remoteJoinError {
+                    if let error = model.joining.remoteJoinError {
                         Text(error).font(.subheadline).foregroundStyle(.red)
                     }
                     Button {
                         Task {
-                            await model.submitRemoteRedeem(
-                                words: words, displayName: model.displayNameDraft)
+                            await model.joining.submitRemoteRedeem(
+                                words: words, displayName: model.joining.displayNameDraft)
                         }
                     } label: {
                         Text("Join").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent)
                     .disabled(model.isLoading || !wordsComplete
-                              || model.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                              || model.joining.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                     Button {
-                        model.clearRemoteJoin()
+                        model.joining.clearRemoteJoin()
                         pastedLink = ""; word1 = ""; word2 = ""; word3 = ""
                     } label: {
                         Text("Start over").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glass)
                 }
-                if model.remoteJoinLink == nil, let error = model.remoteJoinError {
+                if model.joining.remoteJoinLink == nil, let error = model.joining.remoteJoinError {
                     Text(error).font(.subheadline).foregroundStyle(.red)
                 }
             }

@@ -224,10 +224,10 @@ final class P4NeighborhoodTests: XCTestCase {
         await phone.model.bootstrap()
         XCTAssertEqual(phone.model.shellRoute, .startGate)
 
-        phone.model.displayNameDraft = "Founder"
-        phone.model.handleScannedEntryCode(
+        phone.model.joining.displayNameDraft = "Founder"
+        phone.model.joining.handleScannedEntryCode(
             EntryCode.setupString(nodeBase: "https://box.test/d/smiths"))
-        await phone.model.submitScannedEntry()
+        await phone.model.joining.submitScannedEntry()
 
         XCTAssertEqual(phone.model.families.count, 1)
         let record = try XCTUnwrap(phone.model.families.first)

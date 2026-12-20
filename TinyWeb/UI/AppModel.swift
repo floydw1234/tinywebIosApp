@@ -132,94 +132,8 @@ public final class AppModel: ObservableObject {
 
     // Enrollment
     @Published public private(set) var meta: EnrollmentMeta?
-    @Published public private(set) var statusText: String = "Not enrolled yet."
-    @Published public var displayNameDraft: String = ""
-    @Published public var deviceLabelDraft: String = "iPhone"
 
-    // First-run founder setup
-    /// Last `GET /setup/status` answer; nil until fetched (or after
-    /// a failed fetch, which falls back to the join flow).
-    @Published public private(set) var setupStatus: SetupStatus?
-
-    // First-scan entry (no codes typed anywhere)
-    /// Where the code the person just scanned leads, if anywhere.
-    @Published public private(set) var entryRoute: EntryRoute?
-    /// Short message for a code that could not be used.
-    @Published public private(set) var scanMessage: String?
-    /// Message from the last Settings scan (a bad code), shown
-    /// on Settings.
-    @Published public private(set) var settingsScanMessage: String?
-
-    // Parent-side join approval (in person, with presence proof)
-    @Published public private(set) var pendingJoiner: PendingJoiner?
-    @Published public private(set) var joinApprovalStatus: String?
-    @Published public private(set) var isCheckingJoin: Bool = false
-    /// How long a shown invite stays good, matching the node's
-    /// pending-enrollment lifetime: a joiner who scanned it has
-    /// this long to appear, and the parent may wander away and
-    /// come back without killing the joins it started.
-    public static let parentInviteLifetime: TimeInterval = 10 * 60
-
-    /// Invite this parent is showing (Front Door): one current
-    /// invite per family, kept while it is fresh. Leaving the
-    /// card does not discard it; only aging past
-    /// `parentInviteLifetime` rotates it. The QR payload built
-    /// from it encodes this family's box. The id and its
-    /// creation time persist in `UserDefaults` (not a secret),
-    /// so relaunching keeps the same invite while it is fresh.
-    @Published public private(set) var parentInviteId: String?
-    @Published public private(set) var parentInvitePayload: String?
-    @Published public private(set) var parentInviteCreatedAt: Date?
-    private var parentInviteTask: Task<Void, Never>?
-    private let parentInviteDefaults: UserDefaults
-    private let parentInviteNow: () -> Date
-
-    /// Whole minutes the shown invite stays good, computed
-    /// from its creation time; nil when no invite is shown.
-    public var parentInviteRemainingMinutes: Int? {
-        guard let parentInviteCreatedAt else { return nil }
-        let remaining = Self.parentInviteLifetime
-            - parentInviteNow().timeIntervalSince(parentInviteCreatedAt)
-        guard remaining > 0 else { return 0 }
-        return Int(ceil(remaining / 60))
-    }
-
-    /// Plain-words caption for the card, e.g. "This code works
-    /// for about 10 minutes" when the invite is fresh.
-    public var parentInviteLifetimeText: String? {
-        guard parentInviteId != nil,
-              let minutes = parentInviteRemainingMinutes else { return nil }
-        if minutes <= 0 { return "This code has expired. Close and reopen to get a fresh code." }
-        if minutes == 1 { return "This code works for about 1 minute" }
-        return "This code works for about \(minutes) minutes"
-    }
-
-    // Bluetooth presence-proof joining
-    /// Joiner side: advertises this phone while it waits.
-    public let presenceAdvertiser = PresenceAdvertiser()
-    /// Parent side: scans for joining phones while approving.
-    public let presenceScanner = PresenceScanner()
-    /// GATT presence exchange seam: nil runs the real exchange
-    /// on `presenceScanner`; tests inject a fake exchange so the
-    /// approval flow can run without Bluetooth hardware.
-    public typealias PresenceExchangeHandler =
-        (UUID, Data, Data?) async throws -> PresenceExchangeResult
-    private let presenceExchangeHandler: PresenceExchangeHandler?
-    /// Pending enrollments this parent can see (each came from a
-    /// signed `GET /enroll/pending` lookup), matched against the
-    /// identity read over GATT from each nearby joining phone.
-    @Published public private(set) var knownPendingJoiners: [PendingJoiner] = []
-    @Published public private(set) var isPresenceApproving: Bool = false
-    /// Code of the joiner whose Allow button is running the
-    /// presence exchange, so only that row shows progress.
-    @Published public private(set) var approvingJoinerCode: String?
-    /// Plain-words failure of the last Allow attempt, keyed by
-    /// pending code, so it is said on that joiner's own row
-    /// and their button stays available to retry.
-    @Published public private(set) var joinApprovalErrors: [String: String] = [:]
-    private var presenceCancellables: Set<AnyCancellable> = []
-
-      // Family configuration
+    // Family configuration
     @Published public private(set) var familyConfig: FamilyConfig = .unrestricted
     @Published public private(set) var configWarning: String?
 
@@ -247,21 +161,17 @@ public final class AppModel: ObservableObject {
     public let backup = BackupModel()
     public let people = PeopleModel()
     public let remoteInvites = RemoteInvitesModel()
+    public let lettingIn: LettingInModel
+    public let joining = JoiningModel()
     private var featureCancellables = Set<AnyCancellable>()
 
     // What this phone's person may do, as the box last said (people,
-    // chores, knocks, member families and monitoring carry their
-    // own). Nothing until it has; never saved on the phone.
+    // chores, knocks, member families, letting people in and
+    // monitoring carry their own). Nothing until it has; never saved
+    // on the phone.
     @Published public private(set) var houseCan = Capabilities.nothing
-    @Published public private(set) var approvalsCan = Capabilities.nothing
     @Published public private(set) var neighborhoodCan = Capabilities.nothing
     private var permissionsTask: Task<Void, Never>?
-    /// Joiner side: the parsed link waiting for words.
-    @Published public var remoteJoinLink: RemoteInviteLink?
-    @Published public var remoteJoinError: String?
-    @Published public private(set) var remoteJoinPreview: RemoteSealedPayload?
-    @Published public private(set) var remoteJoinPreviewFailed: Bool = false
-
     // Neighborhood founding (Front Door + clan membership)
     @Published public private(set) var foundingError: String?
     @Published public private(set) var foundingNotice: String?
@@ -327,12 +237,12 @@ public final class AppModel: ObservableObject {
     /// an error with a nil banner message still appear here.
     private var refreshStepErrors: [String: Error] = [:]
 
-    private func beginLoading() {
+    func beginLoading() {
         loadingCount += 1
         isLoading = true
     }
 
-    private func endLoading() {
+    func endLoading() {
         loadingCount = max(0, loadingCount - 1)
         isLoading = loadingCount > 0
     }
@@ -528,8 +438,6 @@ public final class AppModel: ObservableObject {
     /// increasing stamp (see MonotonicStamper).
     private var monotonicStamper = MonotonicStamper()
 
-    private static let presenceLog = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Presence")
     private static let permissionsLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Permissions")
     private static let groupLog = Logger(
@@ -664,7 +572,6 @@ public final class AppModel: ObservableObject {
     private static let lobbyLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "TinyWeb", category: "Lobby")
 
-    private var pollTask: Task<Void, Never>?
     /// The unsuffixed group-session file. No family is bound to it:
     /// it names the per-family files (`groupStateFile(for:)`), and
     /// what earlier builds left in it is adopted into those.
@@ -680,7 +587,7 @@ public final class AppModel: ObservableObject {
         locationSharingStore: LocationSharingStore = LocationSharingStore(),
         parentInviteDefaults: UserDefaults = .standard,
         parentInviteNow: @escaping () -> Date = { Date() },
-        presenceExchangeHandler: PresenceExchangeHandler? = nil,
+        presenceExchangeHandler: LettingInModel.PresenceExchangeHandler? = nil,
         voIPPushManager: VoIPPushManager? = nil,
         locationPublisher: LocationPublisher? = nil,
         groupStateBaseFile: URL? = nil,
@@ -692,12 +599,11 @@ public final class AppModel: ObservableObject {
         self.enrollmentManager = enrollmentManager
         self.groupSessions = groupSessions
         self.configuration = configuration
-        self.presenceExchangeHandler = presenceExchangeHandler
         self.houseBadgeStore = houseBadgeStore
         self.announcementDismissStore = announcementDismissStore
         self.locationSharingStore = locationSharingStore
-        self.parentInviteDefaults = parentInviteDefaults
-        self.parentInviteNow = parentInviteNow
+        lettingIn = LettingInModel(
+            defaults: parentInviteDefaults, now: parentInviteNow, exchange: presenceExchangeHandler)
         self.locationPublisher = locationPublisher ?? LocationPublisher()
         self.groupStateBaseFile = groupStateBaseFile ?? groupSessions.stateFileURL
         let resolvedStore: FamilyStore
@@ -732,27 +638,6 @@ public final class AppModel: ObservableObject {
             storeFatalMessage = failure.errorDescription
                 ?? FamilyStoreOpenException.blockingMessage
         }
-        // Views observe this model, so republish when either
-        // Bluetooth role reports a change (sightings, radio
-        // state, advertising, a signing failure).
-        presenceScanner.$discoveries
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &presenceCancellables)
-        presenceScanner.$bluetoothState
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &presenceCancellables)
-        presenceScanner.$recentEvents
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &presenceCancellables)
-        presenceAdvertiser.$bluetoothState
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &presenceCancellables)
-        presenceAdvertiser.$isAdvertising
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &presenceCancellables)
-        presenceAdvertiser.$lastError
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &presenceCancellables)
         self.locationPublisher.$authorizationStatus
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &locationCancellables)
@@ -770,13 +655,16 @@ public final class AppModel: ObservableObject {
         backup.host = self
         people.host = self
         remoteInvites.host = self
+        lettingIn.host = self
+        joining.host = self
         Publishers.MergeMany(
             gameRoom.objectWillChange, choreChart.objectWillChange,
             calendar.objectWillChange, intercom.objectWillChange,
             tv.objectWillChange, photoWall.objectWillChange,
             location.objectWillChange, deviceList.objectWillChange,
             backup.objectWillChange, people.objectWillChange,
-            remoteInvites.objectWillChange)
+            remoteInvites.objectWillChange, lettingIn.objectWillChange,
+            joining.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
         gameRoomLobbySession = LobbySession(
@@ -802,7 +690,7 @@ public final class AppModel: ObservableObject {
                let record = activeFamily {
                 self.groupSessions = boundGroupSessions(for: record, manager: enrollmentManager)
             }
-            restorePersistedParentInvite()
+            lettingIn.restorePersistedParentInvite()
         }
     }
 
@@ -855,9 +743,9 @@ public final class AppModel: ObservableObject {
             houseBadgeStore: other.houseBadgeStore,
             announcementDismissStore: other.announcementDismissStore,
             locationSharingStore: other.locationSharingStore,
-            parentInviteDefaults: other.parentInviteDefaults,
-            parentInviteNow: other.parentInviteNow,
-            presenceExchangeHandler: other.presenceExchangeHandler,
+            parentInviteDefaults: other.lettingIn.parentInviteDefaults,
+            parentInviteNow: other.lettingIn.parentInviteNow,
+            presenceExchangeHandler: other.lettingIn.presenceExchangeHandler,
             voIPPushManager: other.voIPPushManager,
             locationPublisher: other.locationPublisher,
             groupStateBaseFile: other.groupStateBaseFile,
@@ -876,14 +764,14 @@ public final class AppModel: ObservableObject {
     func enterScreen() {
         switch activeFamily?.meta.phase {
         case .enrolled:
-            statusText = "Enrolled."
+            joining.statusText = "Enrolled."
             if signedClient == nil { buildSignedClient() } else { startCallPolling() }
         case .pending:
-            statusText = "Waiting for a parent to let you in…"
+            joining.statusText = "Waiting for a parent to let you in…"
         case .keys:
-            statusText = "Keys created — begin enrollment to get a pairing code."
+            joining.statusText = "Keys created — begin enrollment to get a pairing code."
         case nil:
-            statusText = "Not enrolled yet."
+            joining.statusText = "Not enrolled yet."
         }
     }
 
@@ -891,7 +779,7 @@ public final class AppModel: ObservableObject {
     func reload() async {
         switch activeFamily?.meta.phase {
         case .enrolled: await refreshAll()
-        case .pending: startPolling()
+        case .pending: joining.startPolling()
         case .keys, nil: break
         }
     }
@@ -919,12 +807,12 @@ public final class AppModel: ObservableObject {
     }
 
     private func stopEngines() {
-        cancelPolling()
+        joining.cancelPolling()
         stopCallPolling()
         gameRoom.stopGamePolling()
-        stopJoinerPresence()
-        stopNearbyPresenceScan()
-        parentInviteTask?.cancel(); parentInviteTask = nil
+        joining.stopJoinerPresence()
+        lettingIn.stopNearbyPresenceScan()
+        lettingIn.stopParentInvite()
         if callPhase.isActive || activeCallIdHex != nil {
             teardownCall(reason: "family left")
         }
@@ -994,7 +882,7 @@ public final class AppModel: ObservableObject {
             houseBadgeStore: home.houseBadgeStore,
             announcementDismissStore: home.announcementDismissStore,
             locationSharingStore: home.locationSharingStore,
-            parentInviteDefaults: home.parentInviteDefaults,
+            parentInviteDefaults: home.lettingIn.parentInviteDefaults,
             familyId: familyId,
             neighborhood: neighborhood)
         self.home = home
@@ -1013,75 +901,6 @@ public final class AppModel: ObservableObject {
     /// Which rooms may show is the family's own setting for this
     /// phone, and it applies in a neighborhood too.
     public var roomVisibilityConfig: FamilyConfig { home?.familyConfig ?? familyConfig }
-
-    // MARK: Parent invite persistence
-
-    /// Storage scope for the current invite: this model's family
-    /// when there is one, otherwise this phone's family box, so
-    /// one family's invite never appears in another family.
-    /// `nil` when neither exists: there is no box to scope an
-    /// invite to, so nothing is persisted, loaded, or cleared —
-    /// never an invented placeholder scope.
-    private var parentInviteFamilyKey: String? {
-        familyId ?? configuration.baseURL?.absoluteString
-    }
-
-    private func parentInviteKey(_ suffix: String) -> String? {
-        // Format owned by FamilyStateManifest (single builder);
-        // the family-key resolution above stays here.
-        guard let parentInviteFamilyKey else { return nil }
-        return FamilyStateManifest.parentInviteKey(
-            familyKey: parentInviteFamilyKey, suffix: suffix)
-    }
-
-    private func persistParentInvite(id: String, createdAt: Date) {
-        guard let idKey = parentInviteKey("id"),
-              let createdAtKey = parentInviteKey("createdAt") else { return }
-        parentInviteDefaults.set(id, forKey: idKey)
-        parentInviteDefaults.set(
-            createdAt.timeIntervalSince1970, forKey: createdAtKey)
-    }
-
-    private func clearPersistedParentInvite() {
-        guard let idKey = parentInviteKey("id"),
-              let createdAtKey = parentInviteKey("createdAt") else { return }
-        parentInviteDefaults.removeObject(forKey: idKey)
-        parentInviteDefaults.removeObject(forKey: createdAtKey)
-    }
-
-    private func loadPersistedParentInvite() -> (id: String, createdAt: Date)? {
-        guard let idKey = parentInviteKey("id"),
-              let createdAtKey = parentInviteKey("createdAt"),
-              let id = parentInviteDefaults.string(forKey: idKey),
-              EntryCode.isWellFormedInviteId(id) else { return nil }
-        let stamp = parentInviteDefaults.double(forKey: createdAtKey)
-        guard stamp > 0 else { return nil }
-        return (id, Date(timeIntervalSince1970: stamp))
-    }
-
-    private func isParentInviteFresh(createdAt: Date, now: Date) -> Bool {
-        now.timeIntervalSince(createdAt) < Self.parentInviteLifetime
-    }
-
-    /// Restores the persisted invite when it is still fresh, so
-    /// leaving and returning to the card — and relaunching the
-    /// app — keep showing the same code. An aged-out invite is
-    /// forgotten here; the next `startParentInvite` mints fresh.
-    private func restorePersistedParentInvite() {
-        guard parentInviteId == nil else { return }
-        guard let persisted = loadPersistedParentInvite() else { return }
-        guard isParentInviteFresh(createdAt: persisted.createdAt, now: parentInviteNow()) else {
-            clearPersistedParentInvite()
-            return
-        }
-        // No box named: no payload to show (a QR against an
-        // unnamed box must never be minted).
-        guard let nodeBase = configuration.baseURL?.absoluteString else { return }
-        parentInviteId = persisted.id
-        parentInviteCreatedAt = persisted.createdAt
-        parentInvitePayload = EntryCode.inviteString(
-            nodeBase: nodeBase, inviteId: persisted.id)
-    }
 
     /// App entry: Keychain family store + Info.plist config.
     /// The legacy single enrollment (William's live sign-in)
@@ -1151,8 +970,6 @@ public final class AppModel: ObservableObject {
             enrollmentManager: manager, groupSessions: sessions,
             configuration: activeConfiguration, familyStore: families)
     }
-
-    deinit { pollTask?.cancel() }
 
     // MARK: Active-family accessor (stale-manager rebind)
 
@@ -1248,9 +1065,6 @@ public final class AppModel: ObservableObject {
     public var hasEnrolledFamily: Bool {
         familyStore.hasEnrolledFamily || isEnrolled
     }
-    /// The node has no household yet: "Set up a new family" is
-    /// the primary action on Join.
-    public var isFreshHousehold: Bool { setupStatus?.fresh == true }
     /// The shell route for the current enrollment state. The
     /// pre-enrollment gate appears only when this phone has
     /// zero families (or none enrolled and the active one is
@@ -1494,11 +1308,6 @@ public final class AppModel: ObservableObject {
 
     public var pairingCode: String? { meta?.code }
 
-    /// Plain-words failure of the last Allow attempt for one
-    /// nearby joiner, shown on their row; nil when none.
-    public func joinApprovalError(for nearby: NearbyJoiner) -> String? {
-        joinApprovalErrors[nearby.pending.approvalKey]
-    }
     public var myPubkeyHex: String? { meta?.memberPubkey }
     /// This phone's own device pubkey, from the app identity.
     public var myDevicePubkeyHex: String? {
@@ -1534,7 +1343,7 @@ public final class AppModel: ObservableObject {
         // codes and Swift descriptions are logged, never shown.
         // The specific good copy below is already plain words.
         if let joinError = error as? ApproveJoinError {
-            errorMessage = Self.joinApprovalMessage(joinError)
+            errorMessage = LettingInModel.joinApprovalMessage(joinError)
         } else if let enrollmentError = error as? EnrollmentError, enrollmentError == .missingDeviceCert {
             errorMessage = "Ask to join again to try again."
         } else if let groupError = error as? GroupSessionError, case .sessionRetired = groupError {
@@ -1571,15 +1380,6 @@ public final class AppModel: ObservableObject {
         return ns.domain == NSURLErrorDomain
     }
 
-    private static func joinApprovalMessage(_ error: ApproveJoinError) -> String {
-        switch error {
-        case .notEnrolled: return "You need to finish joining before you can approve someone else."
-        case .codeUnknownOrExpired(let message):
-            return FriendlyError.plainServerReason(message) ?? FriendlyError.somethingWentWrong
-        case .codeAlreadyUsed: return "They have already joined — nothing left to approve."
-        }
-    }
-
     // MARK: Bootstrap + enrollment
 
     /// Blocks the app on a store-open failure: stops every producer
@@ -1587,7 +1387,7 @@ public final class AppModel: ObservableObject {
     /// presence, location), drops the signed client, and sets the
     /// gate `AppShell` renders full-screen. Technical detail stays
     /// in the log; the screen shows only the blocking message.
-    private func enterStoreFatal(_ failure: FamilyStoreOpenException) {
+    func enterStoreFatal(_ failure: FamilyStoreOpenException) {
         // The store is the phone's: every family stops, whichever
         // model found it unreadable.
         if let phone = phone ?? home?.phone {
@@ -1600,12 +1400,12 @@ public final class AppModel: ObservableObject {
     func blockOnUnreadableStore(_ failure: FamilyStoreOpenException) {
         Self.storeLog.error(
             "family store could not be opened; blocking: \(failure.causeDescription, privacy: .public)")
-        cancelPolling()
+        joining.cancelPolling()
         stopCallPolling()
         gameRoom.stopGamePolling()
-        stopParentInvite()
-        stopJoinerPresence()
-        stopNearbyPresenceScan()
+        lettingIn.stopParentInvite()
+        joining.stopJoinerPresence()
+        lettingIn.stopNearbyPresenceScan()
         locationPublisher.stop()
         signedClient = nil
         voiceNoteOffer = nil
@@ -1694,23 +1494,23 @@ public final class AppModel: ObservableObject {
         } catch { surface(error); return }
         switch meta?.phase {
         case .enrolled:
-            statusText = "Enrolled."
+            joining.statusText = "Enrolled."
             buildSignedClient()
             await refreshAll()
             // The launch refresh clears errorMessage on success;
             // a migration failure must survive it to be seen.
             if let migrationError { surfaceMigrationError(migrationError) }
         case .pending:
-            statusText = "Waiting for approval…"
-            startPolling()
+            joining.statusText = "Waiting for approval…"
+            joining.startPolling()
         case .keys:
-            statusText = "Keys created — begin enrollment to get a pairing code."
+            joining.statusText = "Keys created — begin enrollment to get a pairing code."
         case nil:
-            statusText = "Not enrolled yet."
+            joining.statusText = "Not enrolled yet."
         }
     }
 
-    private func buildSignedClient() {
+    func buildSignedClient() {
         // While the persisted store is unreadable no wire identity
         // may be built on an assumed store.
         guard storeFatalMessage == nil else { return }
@@ -1850,109 +1650,13 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: First-run founder setup
-
-    /// Fetches `GET /setup/status` when Join opens while not
-    /// enrolled. A failure is surfaced like every other error and
-    /// leaves `setupStatus` nil, so Join falls back to the
-    /// existing pairing-code flow.
-    public func loadSetupStatus() async {
-        guard !isEnrolled else { return }
-        do {
-            setupStatus = try await currentEnrollmentManager().setupStatus()
-        } catch {
-            setupStatus = nil
-            surface(error)
-        }
-    }
-
-    /// The node only accepts device labels made of letters, digits,
-    /// and `._-` (1-64 chars). Turn whatever the user typed into a
-    /// label the node will accept, so setup can never fail on it:
-    /// any other character becomes a dash; empty falls back to
-    /// "iPhone".
-    static func sanitizedDeviceLabel(_ raw: String) -> String {
-        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
-        var out = ""
-        for ch in raw {
-            out.append(allowed.contains(ch) ? ch : "-")
-        }
-        out = out.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
-        if out.isEmpty { return "iPhone" }
-        return String(out.prefix(64))
-    }
-
-    /// This phone's own name as a label for the family box,
-    /// cleaned to the rules the box accepts.
-    static func currentDeviceLabel() -> String {
-        sanitizedDeviceLabel(UIDevice.current.name)
-    }
-
-    /// Submits the "Set up a new family" form. On success the
-    /// identity is already persisted as enrolled (see
-    /// `EnrollmentManager.setupFounder`) and setup is complete:
-    /// the enrolled state takes over at once and the House opens,
-    /// with no further step. On failure (e.g. the 409 for an
-    /// already-set-up household) the error is surfaced and Join
-    /// returns to the join flow.
-    public func submitFounderSetup() async {
-        let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { errorMessage = "Enter your name."; return }
-        beginLoading(); defer { endLoading() }
-        do {
-            let outcome = try await currentEnrollmentManager().setupFounder(
-                displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
-            )
-            meta = outcome.meta
-            syncActiveRecordFromManager()
-            // Founding completion makes (or updates) the active
-            // record: rebind eagerly through the accessor so the
-            // manager on the model is that family's, not the
-            // pre-founding one — signed calls use the founder keys
-            // in-session, no relaunch needed.
-            _ = currentEnrollmentManager()
-            statusText = "Enrolled."
-            buildSignedClient()
-        } catch {
-            setupStatus = nil
-            surface(error)
-        }
-    }
-
-    // MARK: First-scan entry
-
-    /// Routes one scanned code. A good code is remembered for
-    /// the name step; anything else becomes a short message.
-    public func handleScannedEntryCode(_ raw: String) {
-        scanMessage = nil
-        do {
-            entryRoute = try EntryCode.parse(raw)
-        } catch let error as EntryCodeError {
-            entryRoute = nil
-            scanMessage = error.plainMessage
-        } catch {
-            entryRoute = nil
-            scanMessage = "That code is not for this app. Try scanning the code again."
-        }
-    }
-
-    /// Forgets the scanned code and goes back to the scan button.
-    public func clearEntryRoute() {
-        entryRoute = nil
-        scanMessage = nil
-    }
-
-    /// The Settings scan entry: the same live-scanner routing
-    /// as the front-door gate (`handleScannedEntryCode`). A good
-    /// setup code leads to the name step in Settings and ADDS a
-    /// family — existing families are never overwritten.
-    public func handleSettingsScannedCode(_ raw: String) {
-        settingsScanMessage = nil
-        handleScannedEntryCode(raw)
-        if let scanMessage {
-            settingsScanMessage = scanMessage
-        }
+    /// Joining or founding moved this family on: its record follows,
+    /// and the manager is rebound to that record, so every client
+    /// built next carries this family's keys in the same session.
+    func took(_ newMeta: EnrollmentMeta?) {
+        meta = newMeta
+        syncActiveRecordFromManager()
+        _ = currentEnrollmentManager()
     }
 
     /// Builds one `FamilyRecord` from a finished temp-store
@@ -1991,617 +1695,16 @@ public final class AppModel: ObservableObject {
         do { try familyStore.updateFamily(record) } catch { surface(error) }
     }
 
-    /// The one action on the name step: sets up a new family
-    /// (setup code) or begins joining an existing one (parent
-    /// invite). Only a name is asked; this phone's label comes
-    /// from the phone itself. New keys start on a throwaway
-    /// store, then persist as the new family's record before the
-    /// box registers anything, so the registered identity is
-    /// written straight into the record's own store; a failed
-    /// setup removes the staged record, and every failure leaves
-    /// all existing families untouched. On success the phone
-    /// switches to the new record — enrolled for setup, pending
-    /// (waiting for the parent's in-person approval) for an
-    /// invite.
-    public func submitScannedEntry() async {
-        guard let route = entryRoute else { return }
-        let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { errorMessage = "Enter your name."; return }
-        let label = Self.currentDeviceLabel()
-        beginLoading(); defer { endLoading() }
-        switch route {
-        case .clanSetup(let nodeURL):
-            let primaryString = NeighborhoodFoundingURLs.primaryBase(from: nodeURL.absoluteString)
-            guard let primaryURL = URL(string: primaryString) else {
-                errorMessage = "That neighborhood address is not valid."
-                return
-            }
-            let hoodBase = nodeURL.absoluteString
-            let tempStore = InMemoryEnrollmentStore()
-            let tempManager = currentEnrollmentManager().managerForFamily(
-                store: tempStore, nodeURL: primaryURL)
-            do {
-                _ = try tempManager.createIdentity(
-                    displayName: name, deviceLabel: label
-                )
-                // Persist-first, like the setup branch: the staged
-                // record (plus its membership row) exists before
-                // the box registers anything, and founding runs
-                // through the saved family's manager, so the
-                // registered identity lands straight in the
-                // record's own store.
-                let record = try newFamilyRecord(
-                    nodeURL: primaryURL, tempStore: tempStore)
-                try familyStore.addFamily(record, makeActive: false)
-                do {
-                    try upsertNeighborhoodMembership(
-                        hoodBaseURL: hoodBase,
-                        neighborhoodName: nil,
-                        dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
-                        on: record.id)
-                    let savedManager = currentEnrollmentManager().managerForFamily(
-                        store: familyStore.store(for: record.id), nodeURL: primaryURL)
-                    _ = try await savedManager.setupFounder(
-                        displayName: name, deviceLabel: label
-                    )
-                } catch {
-                    // Founding failed: the staged record (and its
-                    // membership row, which lives on the record)
-                    // goes too, so a failure stores nothing.
-                    try? familyStore.removeFamily(id: record.id)
-                    throw error
-                }
-                await switchFamily(id: record.id)
-                if familyStore.activeFamilyId == record.id {
-                    entryRoute = nil
-                }
-            } catch {
-                surface(error)
-            }
-        case .clanInvite(let nodeURL, let inviteId):
-            let primaryString = NeighborhoodFoundingURLs.primaryBase(from: nodeURL.absoluteString)
-            guard let primaryURL = URL(string: primaryString) else {
-                errorMessage = "That neighborhood address is not valid."
-                return
-            }
-            let hoodBase = nodeURL.absoluteString
-            let tempStore = InMemoryEnrollmentStore()
-            let tempManager = currentEnrollmentManager().managerForFamily(
-                store: tempStore, nodeURL: primaryURL)
-            do {
-                _ = try tempManager.createIdentity(
-                    displayName: name, deviceLabel: label
-                )
-                let record = try newFamilyRecord(
-                    nodeURL: primaryURL, tempStore: tempStore)
-                try familyStore.addFamily(record, makeActive: false)
-                try upsertNeighborhoodMembership(
-                    hoodBaseURL: hoodBase,
-                    neighborhoodName: nil,
-                    dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
-                    on: record.id)
-                let savedManager = currentEnrollmentManager().managerForFamily(
-                    store: familyStore.store(for: record.id), nodeURL: primaryURL)
-                _ = try await savedManager.begin(inviteId: inviteId)
-                await switchFamily(id: record.id)
-                if familyStore.activeFamilyId == record.id {
-                    entryRoute = nil
-                }
-            } catch {
-                surface(error)
-            }
-        case .setup(let nodeURL):
-            let tempStore = InMemoryEnrollmentStore()
-            let tempManager = currentEnrollmentManager().managerForFamily(
-                store: tempStore, nodeURL: nodeURL)
-            do {
-                _ = try tempManager.createIdentity(
-                    displayName: name, deviceLabel: label
-                )
-                // Persist the keys-phase family BEFORE `setupFounder`,
-                // then found through the saved family's manager —
-                // exactly like the invite branch begins through it:
-                // the registered identity is written straight into
-                // the record's own store (setupFounder generates the
-                // registered keys itself, replacing the staged ones),
-                // so the record the box registered is the one every
-                // client is built from. No second source, no copy.
-                let record = try newFamilyRecord(
-                    nodeURL: nodeURL, tempStore: tempStore)
-                try familyStore.addFamily(record, makeActive: false)
-                do {
-                    let savedManager = currentEnrollmentManager().managerForFamily(
-                        store: familyStore.store(for: record.id), nodeURL: nodeURL)
-                    _ = try await savedManager.setupFounder(
-                        displayName: name, deviceLabel: label
-                    )
-                } catch {
-                    // Founding failed: the staged record goes too, so
-                    // a failure stores nothing — the throwaway
-                    // property the temp-store flow used to give. The
-                    // original error surfaces, not the cleanup's.
-                    try? familyStore.removeFamily(id: record.id)
-                    throw error
-                }
-                await switchFamily(id: record.id)
-                // Clear the route only once the switch actually
-                // landed, so a failed switch can be retried from
-                // the same scan instead of re-scanning.
-                if familyStore.activeFamilyId == record.id {
-                    entryRoute = nil
-                }
-            } catch {
-                surface(error)
-            }
-        case .invite(let nodeURL, let inviteId):
-            let tempStore = InMemoryEnrollmentStore()
-            let tempManager = currentEnrollmentManager().managerForFamily(
-                store: tempStore, nodeURL: nodeURL)
-            do {
-                _ = try tempManager.createIdentity(
-                    displayName: name, deviceLabel: label
-                )
-                // Persist the keys-only family BEFORE `begin`, then
-                // begin through the saved family's manager: the
-                // pending enrollment the box creates is owned by
-                // keys in durable storage, so a save failure after
-                // `begin` cannot orphan it with keys nobody holds.
-                let record = try newFamilyRecord(
-                    nodeURL: nodeURL, tempStore: tempStore)
-                try familyStore.addFamily(record, makeActive: false)
-                let savedManager = currentEnrollmentManager().managerForFamily(
-                    store: familyStore.store(for: record.id), nodeURL: nodeURL)
-                _ = try await savedManager.begin(inviteId: inviteId)
-                await switchFamily(id: record.id)
-                if familyStore.activeFamilyId == record.id {
-                    entryRoute = nil
-                }
-            } catch {
-                surface(error)
-            }
-        }
-    }
-
-    public func createIdentityAndBegin(inviteId: String? = nil) async {
-        let name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = deviceLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { errorMessage = "Enter your name."; return }
-        beginLoading(); defer { endLoading() }
-        do {
-            let manager = currentEnrollmentManager()
-            _ = try manager.createIdentity(
-                displayName: name, deviceLabel: AppModel.sanitizedDeviceLabel(label)
-            )
-            _ = try await manager.begin(inviteId: inviteId)
-            meta = try manager.meta()
-            syncActiveRecordFromManager()
-            // Joining completion rebinds (see submitFounderSetup).
-            _ = currentEnrollmentManager()
-            statusText = "Waiting for approval…"
-            startPolling()
-        } catch { surface(error) }
-    }
-
-    /// Cancellable polling via EnrollmentManager.pollUntilApproved.
-    public func startPolling() {
-        // Unconfigured: polling an unnamed box is refused
-        // visibly, never spun against an invented host.
-        guard configuration.baseURL != nil else {
-            errorMessage = TinyWebClientConfiguration.missingBaseURLMessage
-            return
-        }
-        pollTask?.cancel()
-        pollTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let result = try await self.currentEnrollmentManager().pollUntilApproved(
-                    intervalSeconds: 2, timeoutSeconds: 600
-                )
-                if Task.isCancelled { return }
-                await self.handleEnrollmentCheck(result, fromPolling: true)
-            } catch is CancellationError {
-                // Cancelled on reset/new begin: nothing to surface.
-            } catch let failure as FamilyStoreOpenException {
-                if !Task.isCancelled { self.enterStoreFatal(failure) }
-            } catch {
-                if !Task.isCancelled { self.surface(error) }
-            }
-        }
-    }
-
-    public func cancelPolling() { pollTask?.cancel(); pollTask = nil }
-
-    public func checkNow() async {
-        do {
-            let result = try await currentEnrollmentManager().check()
-            await handleEnrollmentCheck(result)
-        } catch { surface(error) }
-    }
-
-    /// True when the pending join request can no longer be
-    /// approved: its pairing-code expiry has passed, or the
-    /// internal pairing code the polling uses is gone. The
-    /// waiting screen turns its primary action into Start over
-    /// in this state, so an expired request — including one
-    /// restored on relaunch, before any re-check runs — never
-    /// leaves Check now as the only action.
-    public var isPendingExpired: Bool {
-        guard isPending else { return false }
-        guard let code = meta?.code, !code.isEmpty else { return true }
-        guard let expiresAt = meta?.expiresAt else { return false }
-        return expiresAt <= UInt64(Date().timeIntervalSince1970)
-    }
-
-    /// Abandons the pending join request: stops waiting (polling
-    /// and the joiner presence advertiser), clears the pending
-    /// enrollment from the store, and returns to the entry (scan)
-    /// screen. Reuses the existing reset machinery, scoped by the
-    /// `isPending` guard so an enrolled family is never touched.
-    /// Safe to call when not pending (a no-op then).
-    public func abandonPendingJoin() {
-        guard isPending else { return }
-        cancelPolling()
-        stopJoinerPresence()
-        resetEnrollment()
-    }
-
-    private func handleEnrollmentCheck(
-        _ result: EnrollmentCheck, fromPolling: Bool = false
-    ) async {
-        do { meta = try currentEnrollmentManager().meta() } catch { surface(error) }
-        syncActiveRecordFromManager()
-        // Approval completion rebinds (see submitFounderSetup):
-        // the signed client built below carries this family's
-        // keys, never a previous family's.
-        _ = currentEnrollmentManager()
-        switch result {
-        case .approved:
-            cancelPolling()
-            stopJoinerPresence()
-            statusText = "Enrolled."
-            buildSignedClient()
-            await refreshAll()
-        case .pending(let expiresAt):
-            statusText = "Waiting for approval… (expires \(Self.formatTime(expiresAt)))"
-            // `pollUntilApproved` gives up after its timeout and
-            // reports `.pending`; the waiting screen promises
-            // automatic checks, so a polling caller restarts
-            // instead of silently stopping. A manual Check now
-            // does not spin up a new polling task.
-            if fromPolling, isPending {
-                startPolling()
-            }
-        case .expired:
-            statusText = "Pairing code expired — begin again."
-        case .unknown:
-            statusText = "Pairing code not recognised — begin again."
-        }
-    }
-
-    // MARK: Parent-side join approval
-
-    /// Shows the family's current invite on the Front Door card
-    /// and starts watching for the person who scans it. The
-    /// payload encodes this family's node base URL. A still-fresh
-    /// invite (in memory or persisted) is reused, so leaving and
-    /// returning — or relaunching — keeps the joins it started
-    /// alive; a new invite is minted only when there is none or
-    /// it has aged past `parentInviteLifetime`, and only then are
-    /// the remembered joiners keyed to the old invite dropped.
-    /// Approving a joiner never consumes the invite.
-    public func startParentInvite() {
-        // Unconfigured (no family box named): refuse visibly at
-        // this owner before anything is minted, persisted, or
-        // watched — no invite id, no pending-join loop against
-        // an unnamed box (CB-7).
-        guard configuration.baseURL != nil else {
-            parentInviteTask?.cancel()
-            parentInviteTask = nil
-            errorMessage = TinyWebClientConfiguration.missingBaseURLMessage
-            return
-        }
-        Self.presenceLog.info("Presence parent invite flow starting")
-        parentInviteTask?.cancel()
-        restorePersistedParentInvite()
-        let now = parentInviteNow()
-        if let inviteId = parentInviteId, let createdAt = parentInviteCreatedAt,
-           isParentInviteFresh(createdAt: createdAt, now: now) {
-            Self.presenceLog.info(
-                "Presence reusing fresh parent invite id=\(inviteId, privacy: .public)")
-            persistParentInvite(id: inviteId, createdAt: createdAt)
-        } else {
-            let inviteId = EntryCode.makeInviteId()
-            Self.presenceLog.info(
-                "Presence minting new parent invite id=\(inviteId, privacy: .public)")
-            parentInviteId = inviteId
-            parentInviteCreatedAt = now
-            persistParentInvite(id: inviteId, createdAt: now)
-            knownPendingJoiners = []
-            joinApprovalErrors = [:]
-            pendingJoiner = nil
-        }
-        if let inviteId = parentInviteId,
-           let nodeBase = configuration.baseURL?.absoluteString {
-            parentInvitePayload = EntryCode.inviteString(
-                nodeBase: nodeBase, inviteId: inviteId)
-        }
-        // Rebuild the scanner's watched set from the kept invite
-        // and the joiners already remembered for it.
-        presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
-        parentInviteTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refreshParentInvitePending()
-                do {
-                    try await Task.sleep(nanoseconds: 2_000_000_000)
-                } catch { return }
-            }
-        }
-    }
-
-    /// The card went away: only the polling task and the scanner
-    /// stop. The invite id, its payload, its creation time and
-    /// the joiners keyed to it are kept (and persisted), so the
-    /// pending enrollments a joiner started can still appear
-    /// when the parent returns.
-    public func stopParentInvite() {
-        Self.presenceLog.info("Presence parent invite flow stopping (invite kept)")
-        parentInviteTask?.cancel()
-        parentInviteTask = nil
-        presenceScanner.stopScanning()
-    }
-
-    /// One refresh of the pending list for the shown invite:
-    /// remembers every entry whose `invite_id` equals it, so the
-    /// identity read over GATT can be matched to it. Polling
-    /// failures are silent here — approving surfaces its own
-    /// errors, and a failed refresh simply tries again.
-    public func refreshParentInvitePending() async {
-        guard let inviteId = parentInviteId else { return }
-        isCheckingJoin = true; defer { isCheckingJoin = false }
-        do {
-            let (found, can) = try await currentEnrollmentManager().lookupPendingJoins(inviteId: inviteId)
-            approvalsCan = can
-            Self.presenceLog.info(
-                "Presence pending lookup for invite id=\(inviteId, privacy: .public) found=\(found.count)")
-            // Each refresh is authoritative for this invite:
-            // joiners the box no longer lists (expired, approved
-            // elsewhere, abandoned) are pruned, not kept forever.
-            var deduped: [PendingJoiner] = []
-            for joiner in found
-            where !deduped.contains(where: { $0.approvalKey == joiner.approvalKey }) {
-                deduped.append(joiner)
-            }
-            knownPendingJoiners = deduped
-            pendingJoiner = deduped.first
-            joinApprovalErrors = joinApprovalErrors.filter { key, _ in
-                deduped.contains(where: { $0.approvalKey == key })
-            }
-            presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
-        } catch let failure as FamilyStoreOpenException {
-            Self.presenceLog.error(
-                "Presence pending lookup halted: family store could not be opened; blocking")
-            enterStoreFatal(failure)
-        } catch {
-            Self.presenceLog.error(
-                "Presence pending lookup failed, will retry: \(error.localizedDescription, privacy: .public)")
-            // Keep watching: the next poll retries.
-        }
-    }
-
-    /// Remembers one pending enrollment so the identity read
-    /// over GATT from a nearby phone can be matched to it.
-    public func rememberPendingJoiner(_ pending: PendingJoiner) {
-        Self.presenceLog.info(
-            "Presence remembering pending joiner name=\(pending.displayName, privacy: .public) device=\(pending.deviceLabel, privacy: .public) watched=\(self.knownPendingJoiners.count + 1)")
-        knownPendingJoiners.removeAll { $0.approvalKey == pending.approvalKey }
-        knownPendingJoiners.append(pending)
-        presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
-    }
-
-    // MARK: Bluetooth presence-proof joining
-
-    /// People nearby whose identity, read over GATT after
-    /// connecting, matches a pending enrollment this parent can
-    /// see, strongest signal first. Only verified discoveries
-    /// (token read + matched) appear here.
-    public var nearbyJoiners: [NearbyJoiner] {
-        let matched: [NearbyJoiner] = presenceScanner.discoveries.compactMap { discovery -> NearbyJoiner? in
-            guard let token = discovery.identityToken,
-                  let pending = Presence.matchPending(
-                    token: token, pending: knownPendingJoiners, inviteId: parentInviteId)
-            else { return nil }
-            return NearbyJoiner(
-                pending: pending,
-                peripheralId: discovery.id,
-                displayName: discovery.name ?? pending.displayName,
-                rssi: discovery.rssi
-            )
-        }
-        return matched.sorted { $0.rssi > $1.rssi }
-    }
-
-    /// Nearby joining phones seen on the radio but not yet
-    /// identity-verified. They are shown only as nearby, with no
-    /// name or identity claim.
-    public var nearbyCandidateCount: Int {
-        presenceScanner.discoveries.filter { !$0.isIdentityVerified }.count
-    }
-
-    /// Joiner side: advertise while the waiting screen is open.
-    public func startJoinerPresence() {
-        do {
-            let identityToken = try currentEnrollmentManager().presenceIdentityToken()
-            let displayName = try currentEnrollmentManager().presenceDisplayName()
-            let manager = currentEnrollmentManager()
-            presenceAdvertiser.start(
-                displayName: displayName, identityToken: identityToken
-            ) { nonce, parentDevicePubkey in
-                try manager.signPresenceProof(
-                    nonce: nonce, parentDevicePubkey: parentDevicePubkey)
-            }
-        } catch { surface(error) }
-    }
-
-    /// Joiner side: stop advertising (approved, or the waiting
-    /// screen went away).
-    public func stopJoinerPresence() {
-        presenceAdvertiser.stop()
-    }
-
-    /// Parent side: scan while the approve screen is open.
-    public func startNearbyPresenceScan() {
-        Self.presenceLog.info(
-            "Presence parent scan starting watched=\(self.knownPendingJoiners.count) invite=\(self.parentInviteId ?? "none", privacy: .public)")
-        presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
-        presenceScanner.startScanning()
-    }
-
-    public func stopNearbyPresenceScan() {
-        Self.presenceLog.info("Presence parent scan stopping")
-        presenceScanner.stopScanning()
-    }
-
-    /// One presence approval attempt: fetch a fresh challenge
-    /// from the box, run the GATT exchange with the joining
-    /// phone, and approve with the proof attached.
-    private func presenceApproveAttempt(
-        _ nearby: NearbyJoiner,
-        role: FamilyRole,
-        fledglingSponsorMemberPubkey: String?
-    ) async throws {
-        Self.presenceLog.info("Presence exchange step: fetching challenge")
-        let challenge = try await currentEnrollmentManager().presenceChallenge(for: nearby.pending)
-        Self.presenceLog.info("Presence exchange step: got challenge, running GATT exchange")
-        let nonce = try TinyWebHex.decode(challenge.nonce)
-        guard nonce.count == Presence.nonceSize else {
-            throw TinyWebClientError.decoding(
-                "The family box sent a short presence challenge. Try again.")
-        }
-        let parentDevicePubkey = try activeIdentity().device.publicKey
-        guard let challengeValue = Presence.challengeWriteValue(
-            nonce: nonce, parentDevicePubkey: parentDevicePubkey) else {
-            throw TinyWebClientError.decoding(
-                "This phone could not start the in-person check. Try again.")
-        }
-        let exchange: PresenceExchangeResult
-        if let presenceExchangeHandler {
-            exchange = try await presenceExchangeHandler(
-                nearby.peripheralId, challengeValue,
-                Presence.expectedToken(for: nearby.pending))
-        } else {
-            exchange = try await presenceScanner.runPresenceExchange(
-                peripheralId: nearby.peripheralId, challengeValue: challengeValue,
-                expectedToken: Presence.expectedToken(for: nearby.pending))
-        }
-        Self.presenceLog.info(
-            "Presence exchange step: GATT exchange done, approving with proof")
-        _ = try await currentEnrollmentManager().approvePendingJoin(
-            nearby.pending,
-            presenceNonceHex: challenge.nonce,
-            presenceSignatureHex: exchange.signature.twHex,
-            role: role == .user ? nil : role,
-            fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey
-        )
-        Self.presenceLog.info("Presence exchange step: approved")
-    }
-
-    private func isStaleChallengeError(_ error: Error) -> Bool {
-        guard let clientError = error as? TinyWebClientError,
-              case .node(_, let message) = clientError else { return false }
-        return PresenceFailure.isStaleChallenge(nodeMessage: message)
-    }
-
-    /// A presence approval failure in plain words, for the
-    /// row of the joiner whose Allow button ran it.
-    private func plainPresenceFailure(_ error: Error) -> String {
-        if let clientError = error as? TinyWebClientError,
-           case .node(_, let message) = clientError,
-           let plain = PresenceFailure.message(nodeMessage: message) {
-            return plain
-        }
-        if let exchangeError = error as? PresenceExchangeError {
-            return exchangeError.plainMessage
-        }
-        if let joinError = error as? ApproveJoinError {
-            return Self.joinApprovalMessage(joinError)
-        }
-        return FriendlyError.message(for: error)
-    }
-
-    /// The Allow button on one nearby joiner's row: challenge,
-    /// GATT exchange, approve with the proof. This is the one
-    /// action that approves. A challenge that expired on the way
-    /// gets one fresh retry; after that the failure is said in
-    /// plain words on that joiner's row, their entry stays, and
-    /// the button is available to retry.
-    public func approveNearbyJoin(
-        _ nearby: NearbyJoiner,
-        role: FamilyRole = .user,
-        fledglingSponsorMemberPubkey: String? = nil
-    ) async {
-        guard !isPresenceApproving else {
-            Self.presenceLog.info("Presence approve blocked: another approval is running")
-            return
-        }
-        if role == .fledgling,
-           fledglingSponsorMemberPubkey == nil || fledglingSponsorMemberPubkey?.isEmpty == true {
-            joinApprovalErrors[nearby.pending.approvalKey] =
-                "A fledgling needs a sponsor: pick a sponsor first."
-            return
-        }
-        Self.presenceLog.info(
-            "Presence approve started name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
-        isPresenceApproving = true
-        approvingJoinerCode = nearby.pending.approvalKey
-        joinApprovalErrors[nearby.pending.approvalKey] = nil
-        defer {
-            isPresenceApproving = false
-            approvingJoinerCode = nil
-        }
-        do {
-            try await presenceApproveAttempt(
-                nearby, role: role, fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey)
-        } catch {
-            guard isStaleChallengeError(error) else {
-                Self.presenceLog.error(
-                    "Presence approve failed name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                joinApprovalErrors[nearby.pending.approvalKey] = plainPresenceFailure(error)
-                askAgainIfRefused(error)
-                return
-            }
-            Self.presenceLog.info("Presence approve retrying with a fresh challenge")
-            do {
-                try await presenceApproveAttempt(
-                    nearby, role: role, fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey)
-            } catch {
-                Self.presenceLog.error(
-                    "Presence approve failed after retry name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                joinApprovalErrors[nearby.pending.approvalKey] = plainPresenceFailure(error)
-                askAgainIfRefused(error)
-                return
-            }
-        }
-        Self.presenceLog.info(
-            "Presence approve succeeded name=\(nearby.pending.displayName, privacy: .public)")
-        joinApprovalErrors[nearby.pending.approvalKey] = nil
-        // Approval does not consume the invite: another family
-        // member may still join with the same showing.
-        knownPendingJoiners.removeAll { $0.approvalKey == nearby.pending.approvalKey }
-        if pendingJoiner?.approvalKey == nearby.pending.approvalKey { pendingJoiner = nil }
-        joinApprovalStatus =
-            "\(nearby.pending.displayName) can now open the app on their \(nearby.pending.deviceLabel)."
-        await loadUsers()
-        await pushFamilyRosterToNeighborhoods()
-    }
+    // MARK: Leaving a family
 
     /// Leaves this family on this phone: its record is forgotten
     /// (the node-side enrollment is untouched) and `PhoneModel`
     /// shows the first one remaining, or the gate.
     public func resetEnrollment() {
-        cancelPolling()
-        stopJoinerPresence()
-        stopNearbyPresenceScan()
-        stopParentInvite()
+        joining.cancelPolling()
+        joining.stopJoinerPresence()
+        lettingIn.stopNearbyPresenceScan()
+        lettingIn.stopParentInvite()
         // Capture the removed id and any graceful ends BEFORE the
         // rebuild (FamilyStateManifest brief): ends are signed and
         // submitted under the family being left, from this
@@ -2645,7 +1748,7 @@ public final class AppModel: ObservableObject {
         }
         familyId = nil
         selectedFeatureId = FeatureRegistry.peopleId
-        statusText = "Not enrolled yet."
+        joining.statusText = "Not enrolled yet."
         phone?.familyLeft(self)
     }
 
@@ -3339,7 +2442,7 @@ public final class AppModel: ObservableObject {
         foundingNotice = notice
     }
 
-    private func upsertNeighborhoodMembership(
+    func upsertNeighborhoodMembership(
         hoodBaseURL: String,
         neighborhoodName: String?,
         dataset: String?,
@@ -3674,7 +2777,7 @@ public final class AppModel: ObservableObject {
                 }
                 receivedLink = parsed
             } else {
-                receivedLink = remoteJoinLink
+                receivedLink = joining.remoteJoinLink
             }
             if let receivedLink {
                 do {
@@ -3862,90 +2965,6 @@ public final class AppModel: ObservableObject {
             return RemoteInvitesModel.remoteBoxMessage(for: clientError)
         }
         return FriendlyError.message(for: error)
-    }
-
-    // MARK: Joiner remote redeem
-
-    public func handleRemoteInviteURL(_ url: URL) {
-        handleRemoteInviteText(url.absoluteString)
-    }
-
-    public func handleRemoteInviteText(_ raw: String) {
-        remoteJoinError = nil
-        remoteJoinPreview = nil
-        remoteJoinPreviewFailed = false
-        do {
-            remoteJoinLink = try RemoteInviteLinkCodec.parse(raw)
-        } catch {
-            remoteJoinLink = nil
-            remoteJoinError = "That link is not a complete invite link. Paste the whole link and try again."
-        }
-    }
-
-    public func clearRemoteJoin() {
-        remoteJoinLink = nil
-        remoteJoinError = nil
-        remoteJoinPreview = nil
-        remoteJoinPreviewFailed = false
-    }
-
-    /// Local unseal preview. Failure sets `remoteJoinPreviewFailed`
-    /// but never blocks the redeem (the box counts the attempt).
-    public func previewRemoteJoin(words: [String]) {
-        guard let link = remoteJoinLink else { return }
-        remoteJoinPreview = nil
-        remoteJoinPreviewFailed = false
-        do {
-            let key = try RemoteInviteCrypto.wordKey(inviteIdHex: link.inviteId, words: words)
-            remoteJoinPreview = try RemoteInviteCrypto.unseal(
-                sealedPayload: link.sealedPayload, wordKey: key)
-        } catch {
-            remoteJoinPreviewFailed = true
-        }
-    }
-
-    public func submitRemoteRedeem(words: [String], displayName: String) async {
-        guard let link = remoteJoinLink else { return }
-        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { remoteJoinError = "Enter your name."; return }
-        let trimmedWords = words.map { $0.trimmingCharacters(in: .whitespaces) }
-        guard trimmedWords.count == 3, trimmedWords.allSatisfy({ !$0.isEmpty }) else {
-            remoteJoinError = "Enter all three words."
-            return
-        }
-        guard let nodeBase = link.nodeBase, let nodeURL = URL(string: nodeBase),
-              nodeURL.scheme == "http" || nodeURL.scheme == "https" else {
-            remoteJoinError = "That link does not say where the family box is. Paste the whole link and try again."
-            return
-        }
-        beginLoading(); defer { endLoading() }
-        remoteJoinError = nil
-        let label = Self.currentDeviceLabel()
-        let tempStore = InMemoryEnrollmentStore()
-        let tempManager = currentEnrollmentManager().managerForFamily(store: tempStore, nodeURL: nodeURL)
-        do {
-            let wordKey = try RemoteInviteCrypto.wordKey(inviteIdHex: link.inviteId, words: trimmedWords)
-            _ = try tempManager.createIdentity(displayName: name, deviceLabel: label)
-            let cert = try tempManager.buildDeviceCertificate()
-            guard let meta = try tempStore.loadMeta() else { throw EnrollmentError.noIdentity }
-            let result = try await tempManager.client.remoteRedeem(
-                inviteId: link.inviteId, wordKeyHex: wordKey.twHex,
-                memberPubkey: meta.memberPubkey, devicePubkey: meta.devicePubkey,
-                displayName: name, deviceCertHex: cert.encoded().twHex)
-            try tempManager.markEnrolledAfterRemoteRedeem()
-            var record = try newFamilyRecord(nodeURL: nodeURL, tempStore: tempStore)
-            record.myMembershipKind = result.membership_kind
-            try familyStore.addFamily(record, makeActive: false)
-            await switchFamily(id: record.id)
-            if familyStore.activeFamilyId == record.id {
-                clearRemoteJoin()
-                displayNameDraft = ""
-            }
-        } catch {
-            // Box refusal text is shown verbatim (expired, used,
-            // cancelled, burned, wrong words).
-            remoteJoinError = RemoteInvitesModel.remoteBoxMessage(for: error)
-        }
     }
 
     // MARK: Neighborhood roster push
