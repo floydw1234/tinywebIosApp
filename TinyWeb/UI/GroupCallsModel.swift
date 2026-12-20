@@ -130,6 +130,9 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
     /// is empty, this starts the call. Whether a call is
     /// being created is an implementation detail the room
     /// never shows (William, Nov 20, 2026).
+    /// The phone takes one call at a time, whichever family has it.
+    static let busyMessage = "Finish your call before starting another one."
+
     public func joinOrStartGroupCall(group: NodeGroup) async {
         if liveGroupCall(for: group.group_id) != nil {
             await joinGroupCall(group: group)
@@ -142,7 +145,10 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
     /// note with a fresh group call id, then waits in the call
     /// for others to join. Never rings anyone.
     public func startGroupCall(group: NodeGroup, media: CallMedia) async {
-        guard host?.isInAnyCall == false else { return }
+        guard host?.isBusyWithACall == false else {
+            if host != nil { errorMessage = Self.busyMessage }
+            return
+        }
         guard liveGroupCall(for: group.group_id) == nil else {
             errorMessage = "A group call is already going on here — join it instead."
             return
@@ -159,8 +165,16 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
             return
         }
         let groupCallId = GroupCallNote.freshGroupCallId()
-        await postGroupCallNote(group: group, note: GroupCallNote(kind: .start, groupCallId: groupCallId, media: media))
-        guard errorMessage == nil else { return }
+        // A call may have begun while the permission was asked.
+        guard host?.isBusyWithACall == false else {
+            errorMessage = Self.busyMessage
+            return
+        }
+        // Go by whether this post worked, not by the banner: an
+        // older error still showing must not stop the call.
+        guard await postGroupCallNote(
+            group: group, note: GroupCallNote(kind: .start, groupCallId: groupCallId, media: media))
+        else { return }
         // The lobby lets go of the audio before the call takes it.
         callHost?.leaveLobbyForCall()
         groupCallGroupId = group.group_id
@@ -181,7 +195,10 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
     /// Joins the live group call in `group`: posts a join note,
     /// then connects a pair to everyone currently in the call.
     public func joinGroupCall(group: NodeGroup) async {
-        guard host?.isInAnyCall == false else { return }
+        guard host?.isBusyWithACall == false else {
+            if host != nil { errorMessage = Self.busyMessage }
+            return
+        }
         guard let me = myPubkeyHex, let roster = liveGroupCall(for: group.group_id) else { return }
         guard roster.canJoin(memberHex: me) else {
             errorMessage = roster.isFull
@@ -199,8 +216,13 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
             errorMessage = "Microphone permission is needed for a call."
             return
         }
-        await postGroupCallNote(group: group, note: GroupCallNote(kind: .join, groupCallId: roster.groupCallId))
-        guard errorMessage == nil else { return }
+        guard host?.isBusyWithACall == false else {
+            errorMessage = Self.busyMessage
+            return
+        }
+        guard await postGroupCallNote(
+            group: group, note: GroupCallNote(kind: .join, groupCallId: roster.groupCallId))
+        else { return }
         // The lobby lets go of the audio before the call takes it.
         callHost?.leaveLobbyForCall()
         groupCallGroupId = group.group_id
@@ -288,10 +310,11 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
     /// (TWGCALL, actor device key, carried in the clear)
     /// — the design the server and the Android app speak,
     /// so every phone folds the same roster.
+    @discardableResult
     private func postGroupCallNote(
         group: NodeGroup, note: GroupCallNote,
         participantCount: UInt64 = 0, durationSeconds: UInt64 = 0
-    ) async {
+    ) async -> Bool {
         await request { client in
             let identity = try activeIdentity()
             let bytes = try GroupCallNoteRecords.buildEnvelope(

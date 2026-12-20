@@ -7,7 +7,6 @@ import WebRTC
 /// What a one-to-one call needs from the family it belongs to.
 @MainActor
 protocol CallsHost: CallHost {
-    var isBusyWithACall: Bool { get }
     var groupCalls: GroupCallsModel { get }
     var lobby: LobbyModel { get }
     var missedCalls: MissedCallsModel { get }
@@ -374,6 +373,11 @@ public final class CallsModel: ObservableObject, CallFeature {
         // which point the phase itself (`outgoing` onwards) or
         // teardown (back to `.idle` after a failure) is the guard.
         guard callPhase == .idle, !isStartingOutgoingCall else { return }
+        // Not during a group call, or another family's call.
+        guard host?.isBusyWithACall != true else {
+            errorMessage = GroupCallsModel.busyMessage
+            return
+        }
         isStartingOutgoingCall = true
         defer { isStartingOutgoingCall = false }
         guard signedClient != nil else {
@@ -395,6 +399,11 @@ public final class CallsModel: ObservableObject, CallFeature {
               let toMember = try? TinyWebHex.decode(partnerHex),
               let toDevice = try? TinyWebHex.decode(firstDevice) else {
             errorMessage = "No device found for them yet — they may not have the app open."
+            return
+        }
+        // A group call may have begun while we asked and looked.
+        guard host?.isBusyWithACall != true else {
+            errorMessage = GroupCallsModel.busyMessage
             return
         }
         // The lobby owns the shared audio session while joined
