@@ -80,9 +80,9 @@ final class SettingsTests: XCTestCase {
     @MainActor
     private func enrolledModel(store: InMemoryEnrollmentStore) async -> AppModel {
         let model = makeModel(store: store, client: stubNode(fresh: true))
-        model.displayNameDraft = "Founder Parent"
-        model.deviceLabelDraft = "Parent iPhone"
-        await model.submitFounderSetup()
+        model.joining.displayNameDraft = "Founder Parent"
+        model.joining.deviceLabelDraft = "Parent iPhone"
+        await model.joining.submitFounderSetup()
         return model
     }
 
@@ -124,17 +124,17 @@ final class SettingsTests: XCTestCase {
             store: InMemoryEnrollmentStore(), client: stubNode(fresh: false))
         let setupText = EntryCode.setupString(nodeBase: "https://box.example/api")
 
-        gateModel.handleScannedEntryCode(setupText)
-        settingsModel.handleSettingsScannedCode(setupText)
+        gateModel.joining.handleScannedEntryCode(setupText)
+        settingsModel.joining.handleSettingsScannedCode(setupText)
 
-        let gateRoute = gateModel.entryRoute
-        let settingsRoute = settingsModel.entryRoute
+        let gateRoute = gateModel.joining.entryRoute
+        let settingsRoute = settingsModel.joining.entryRoute
         let expectedRoute = EntryRoute.setup(
             nodeURL: URL(string: "https://box.example/api")!)
         XCTAssertEqual(gateRoute, expectedRoute)
         XCTAssertEqual(settingsRoute, expectedRoute)
-        XCTAssertNil(settingsModel.settingsScanMessage)
-        XCTAssertNil(settingsModel.scanMessage)
+        XCTAssertNil(settingsModel.joining.settingsScanMessage)
+        XCTAssertNil(settingsModel.joining.scanMessage)
     }
 
     @MainActor
@@ -145,14 +145,14 @@ final class SettingsTests: XCTestCase {
             store: InMemoryEnrollmentStore(), client: stubNode(fresh: false))
         let joinText = "tinyweb://v1/join?node=https%3A%2F%2Fbox.example%2Fapi&code=abc123code"
 
-        gateModel.handleScannedEntryCode(joinText)
-        settingsModel.handleSettingsScannedCode(joinText)
+        gateModel.joining.handleScannedEntryCode(joinText)
+        settingsModel.joining.handleSettingsScannedCode(joinText)
 
-        XCTAssertNil(gateModel.entryRoute)
-        XCTAssertNil(settingsModel.entryRoute)
-        XCTAssertNotNil(gateModel.scanMessage)
-        XCTAssertEqual(settingsModel.settingsScanMessage, gateModel.scanMessage)
-        XCTAssertEqual(settingsModel.scanMessage, gateModel.scanMessage)
+        XCTAssertNil(gateModel.joining.entryRoute)
+        XCTAssertNil(settingsModel.joining.entryRoute)
+        XCTAssertNotNil(gateModel.joining.scanMessage)
+        XCTAssertEqual(settingsModel.joining.settingsScanMessage, gateModel.joining.scanMessage)
+        XCTAssertEqual(settingsModel.joining.scanMessage, gateModel.joining.scanMessage)
     }
 
     @MainActor
@@ -162,14 +162,14 @@ final class SettingsTests: XCTestCase {
         let settingsModel = makeModel(
             store: InMemoryEnrollmentStore(), client: stubNode(fresh: false))
 
-        gateModel.handleScannedEntryCode("hello world")
-        settingsModel.handleSettingsScannedCode("hello world")
+        gateModel.joining.handleScannedEntryCode("hello world")
+        settingsModel.joining.handleSettingsScannedCode("hello world")
 
-        XCTAssertNil(settingsModel.entryRoute)
-        let gateMessage = gateModel.scanMessage
+        XCTAssertNil(settingsModel.joining.entryRoute)
+        let gateMessage = gateModel.joining.scanMessage
         XCTAssertNotNil(gateMessage)
-        XCTAssertEqual(settingsModel.settingsScanMessage, gateMessage)
-        XCTAssertEqual(settingsModel.scanMessage, gateMessage)
+        XCTAssertEqual(settingsModel.joining.settingsScanMessage, gateMessage)
+        XCTAssertEqual(settingsModel.joining.scanMessage, gateMessage)
     }
 
     // MARK: A second family is added, the first is untouched
@@ -183,12 +183,12 @@ final class SettingsTests: XCTestCase {
         let nodeBefore = model.configuration.baseURL
 
         let otherSetup = EntryCode.setupString(nodeBase: "https://other.example/api")
-        model.handleSettingsScannedCode(otherSetup)
+        model.joining.handleSettingsScannedCode(otherSetup)
 
         let expectedRoute = EntryRoute.setup(
             nodeURL: URL(string: "https://other.example/api")!)
-        XCTAssertEqual(model.entryRoute, expectedRoute)
-        XCTAssertNil(model.settingsScanMessage)
+        XCTAssertEqual(model.joining.entryRoute, expectedRoute)
+        XCTAssertNil(model.joining.settingsScanMessage)
         // Nothing is added or moved until the name step completes.
         XCTAssertTrue(model.isEnrolled)
         XCTAssertEqual(model.meta, metaBefore)
@@ -208,13 +208,13 @@ final class SettingsTests: XCTestCase {
 
         // The exact payload a real box's setup code carried:
         // the node value is NOT percent-encoded.
-        model.handleSettingsScannedCode(
+        model.joining.handleSettingsScannedCode(
             "tinyweb://v1/setup?node=https://home.tinyweb.win")
 
         XCTAssertEqual(
-            model.entryRoute,
+            model.joining.entryRoute,
             .setup(nodeURL: URL(string: "https://home.tinyweb.win")!))
-        XCTAssertNil(model.settingsScanMessage)
+        XCTAssertNil(model.joining.settingsScanMessage)
         // Nothing is added or moved until the name step completes;
         // the model is still enrolled on the original family.
         XCTAssertEqual(model.families.count, 1)
@@ -233,10 +233,10 @@ final class SettingsTests: XCTestCase {
         let nodeBefore = model.configuration.baseURL
 
         let otherJoin = "tinyweb://v1/join?node=https%3A%2F%2Fother.example%2Fapi&code=abc123code"
-        model.handleSettingsScannedCode(otherJoin)
+        model.joining.handleSettingsScannedCode(otherJoin)
 
-        XCTAssertNil(model.entryRoute)
-        XCTAssertNotNil(model.settingsScanMessage)
+        XCTAssertNil(model.joining.entryRoute)
+        XCTAssertNotNil(model.joining.settingsScanMessage)
         XCTAssertTrue(model.isEnrolled)
         XCTAssertEqual(model.meta, metaBefore)
         let storedMetaAfter = try store.loadMeta()
@@ -252,16 +252,16 @@ final class SettingsTests: XCTestCase {
         let firstMeta = phone.model.meta
         let firstFamilyId = phone.model.activeFamilyId
         let firstRecord = phone.model.activeFamily
-        phone.model.displayNameDraft = "Second Family Name"
+        phone.model.joining.displayNameDraft = "Second Family Name"
 
         let otherSetup = EntryCode.setupString(nodeBase: "https://other.example/api")
-        phone.model.handleSettingsScannedCode(otherSetup)
-        XCTAssertNotNil(phone.model.entryRoute)
-        await phone.model.submitScannedEntry()
+        phone.model.joining.handleSettingsScannedCode(otherSetup)
+        XCTAssertNotNil(phone.model.joining.entryRoute)
+        await phone.model.joining.submitScannedEntry()
 
         // The new family was added with its own fresh keys and
         // is now active.
-        XCTAssertNil(phone.model.entryRoute)
+        XCTAssertNil(phone.model.joining.entryRoute)
         XCTAssertEqual(phone.model.families.count, 2)
         XCTAssertTrue(phone.model.isEnrolled)
         XCTAssertEqual(phone.model.meta?.displayName, "Second Family Name")

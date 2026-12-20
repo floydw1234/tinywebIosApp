@@ -609,7 +609,7 @@ final class RosterPushTriggerTests: XCTestCase {
     private func makeModel(
         myRole: String, withClan: Bool, capture: Capture,
         clanCount: Int = 1,
-        presenceExchangeHandler: AppModel.PresenceExchangeHandler? = nil
+        presenceExchangeHandler: LettingInModel.PresenceExchangeHandler? = nil
     ) async throws -> AppModel {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
@@ -829,8 +829,8 @@ final class RosterPushTriggerTests: XCTestCase {
             expiresAt: 4_102_444_800)
         let nearby = NearbyJoiner(
             pending: pending, peripheralId: UUID(), displayName: "Alex", rssi: -50)
-        await model.approveNearbyJoin(nearby)
-        XCTAssertNil(model.joinApprovalError(for: nearby))
+        await model.lettingIn.approveNearbyJoin(nearby)
+        XCTAssertNil(model.lettingIn.joinApprovalError(for: nearby))
         XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/enroll/approve") })
         XCTAssertEqual(capture.rosterBodies.count, 1)
         XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })

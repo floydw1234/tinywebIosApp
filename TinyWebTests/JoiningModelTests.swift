@@ -31,18 +31,18 @@ final class JoiningModelTests: XCTestCase {
         let model = try await box.phone(exchange: { _, _, _ in
             PresenceExchangeResult(joinerName: "Alex", signature: Data(repeating: 0xCD, count: 64))
         }).model
-        model.startParentInvite()
-        model.stopParentInvite()
-        let invite = try XCTUnwrap(model.parentInviteId)
+        model.lettingIn.startParentInvite()
+        model.lettingIn.stopParentInvite()
+        let invite = try XCTUnwrap(model.lettingIn.parentInviteId)
         box.answer("/enroll/pending", #"""
         {"pending":[\#(waiting("c1", "Alex", invite: invite)),\#(waiting("c2", "Sam", invite: invite))],
         "capabilities":{"can_approve":true}}
         """#)
-        await model.refreshParentInvitePending()
+        await model.lettingIn.refreshParentInvitePending()
         box.reply(to: "POST /enroll/presence-challenge", 200, #"""
         {"nonce":"\#(String(repeating: "ab", count: 32))","expires_at":4102444800}
         """#)
-        let alex = try XCTUnwrap(model.knownPendingJoiners.first)
+        let alex = try XCTUnwrap(model.lettingIn.knownPendingJoiners.first)
         return (model, NearbyJoiner(
             pending: alex, peripheralId: UUID(), displayName: "Alex", rssi: -50))
     }
@@ -51,45 +51,45 @@ final class JoiningModelTests: XCTestCase {
     func testTheWaitingListIsWhatTheBoxLastSaid() async throws {
         let box = PretendBox()
         let (model, _) = try await parent(box)
-        XCTAssertEqual(model.knownPendingJoiners.map(\.displayName), ["Alex", "Sam"])
-        XCTAssertEqual(model.pendingJoiner?.displayName, "Alex")
-        XCTAssertTrue(model.approvalsCan.may(.approve))
+        XCTAssertEqual(model.lettingIn.knownPendingJoiners.map(\.displayName), ["Alex", "Sam"])
+        XCTAssertEqual(model.lettingIn.pendingJoiner?.displayName, "Alex")
+        XCTAssertTrue(model.lettingIn.approvalsCan.may(.approve))
 
         box.broken = ["/enroll/pending"]
-        await model.refreshParentInvitePending()
-        XCTAssertEqual(model.knownPendingJoiners.count, 2, "a failed look changes nothing")
+        await model.lettingIn.refreshParentInvitePending()
+        XCTAssertEqual(model.lettingIn.knownPendingJoiners.count, 2, "a failed look changes nothing")
         XCTAssertNil(model.errorMessage)
-        XCTAssertFalse(model.isCheckingJoin)
+        XCTAssertFalse(model.lettingIn.isCheckingJoin)
 
         box.broken = []
         box.answer("/enroll/pending", #"{"pending":[]}"#)
-        await model.refreshParentInvitePending()
-        XCTAssertTrue(model.knownPendingJoiners.isEmpty)
-        XCTAssertNil(model.pendingJoiner)
-        XCTAssertFalse(model.approvalsCan.may(.approve))
+        await model.lettingIn.refreshParentInvitePending()
+        XCTAssertTrue(model.lettingIn.knownPendingJoiners.isEmpty)
+        XCTAssertNil(model.lettingIn.pendingJoiner)
+        XCTAssertFalse(model.lettingIn.approvalsCan.may(.approve))
     }
 
     @MainActor
     func testLettingSomeoneInKeepsTheInviteAndTheOthers() async throws {
         let box = PretendBox()
         let (model, alex) = try await parent(box)
-        let invite = model.parentInviteId
+        let invite = model.lettingIn.parentInviteId
         box.reply(to: "POST /enroll/approve", 200, #"""
         {"status":"approved","member_pubkey":"\#(alex.pending.memberPubkey)",
         "device_pubkey":"\#(alex.pending.devicePubkey)","approver":"me"}
         """#)
-        await model.approveNearbyJoin(alex, role: .superUser)
-        XCTAssertNil(model.joinApprovalError(for: alex))
+        await model.lettingIn.approveNearbyJoin(alex, role: .superUser)
+        XCTAssertNil(model.lettingIn.joinApprovalError(for: alex))
         let body = try XCTUnwrap(sent(box, "POST /enroll/approve").first)
         XCTAssertEqual(body["code"] as? String, "c1")
         XCTAssertEqual(body["role"] as? String, "super_user")
         XCTAssertEqual(body["presence_nonce"] as? String, String(repeating: "ab", count: 32))
-        XCTAssertEqual(model.knownPendingJoiners.map(\.displayName), ["Sam"])
-        XCTAssertNil(model.pendingJoiner)
-        XCTAssertEqual(model.joinApprovalStatus, "Alex can now open the app on their Kid iPhone.")
-        XCTAssertEqual(model.parentInviteId, invite)
-        XCTAssertFalse(model.isPresenceApproving)
-        XCTAssertNil(model.approvingJoinerCode)
+        XCTAssertEqual(model.lettingIn.knownPendingJoiners.map(\.displayName), ["Sam"])
+        XCTAssertNil(model.lettingIn.pendingJoiner)
+        XCTAssertEqual(model.lettingIn.joinApprovalStatus, "Alex can now open the app on their Kid iPhone.")
+        XCTAssertEqual(model.lettingIn.parentInviteId, invite)
+        XCTAssertFalse(model.lettingIn.isPresenceApproving)
+        XCTAssertNil(model.lettingIn.approvingJoinerCode)
     }
 
     @MainActor
@@ -97,19 +97,19 @@ final class JoiningModelTests: XCTestCase {
         let box = PretendBox()
         let (model, alex) = try await parent(box)
         box.reply(to: "POST /enroll/approve", 409, #"{"error":"Presence challenge expired"}"#)
-        await model.approveNearbyJoin(alex)
+        await model.lettingIn.approveNearbyJoin(alex)
         XCTAssertEqual(try sent(box, "POST /enroll/presence-challenge").count, 2)
         XCTAssertEqual(try sent(box, "POST /enroll/approve").count, 2)
-        XCTAssertEqual(model.joinApprovalError(for: alex), PresenceFailure.tooLongMessage)
-        XCTAssertEqual(model.knownPendingJoiners.count, 2)
+        XCTAssertEqual(model.lettingIn.joinApprovalError(for: alex), PresenceFailure.tooLongMessage)
+        XCTAssertEqual(model.lettingIn.knownPendingJoiners.count, 2)
 
         // Any other refusal is said at once, not tried again.
         box.reply(to: "POST /enroll/approve", 403, #"{"error":"Invalid presence signature"}"#)
-        await model.approveNearbyJoin(alex)
+        await model.lettingIn.approveNearbyJoin(alex)
         XCTAssertEqual(try sent(box, "POST /enroll/approve").count, 3)
-        XCTAssertEqual(model.joinApprovalError(for: alex), PresenceFailure.notTogetherMessage)
+        XCTAssertEqual(model.lettingIn.joinApprovalError(for: alex), PresenceFailure.notTogetherMessage)
         XCTAssertNil(model.errorMessage)
-        XCTAssertFalse(model.isPresenceApproving)
+        XCTAssertFalse(model.lettingIn.isPresenceApproving)
     }
 
     // MARK: Joining with a link and three words
@@ -131,33 +131,33 @@ final class JoiningModelTests: XCTestCase {
     func testALinkIsReadBeforeAnythingIsSent() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
-        model.handleRemoteInviteText("hello")
-        XCTAssertNil(model.remoteJoinLink)
+        model.joining.handleRemoteInviteText("hello")
+        XCTAssertNil(model.joining.remoteJoinLink)
         XCTAssertEqual(
-            model.remoteJoinError,
+            model.joining.remoteJoinError,
             "That link is not a complete invite link. Paste the whole link and try again.")
 
-        model.handleRemoteInviteURL(try XCTUnwrap(URL(string: link())))
-        XCTAssertNil(model.remoteJoinError)
-        XCTAssertEqual(model.remoteJoinLink?.inviteId, inviteId)
+        model.joining.handleRemoteInviteURL(try XCTUnwrap(URL(string: link())))
+        XCTAssertNil(model.joining.remoteJoinError)
+        XCTAssertEqual(model.joining.remoteJoinLink?.inviteId, inviteId)
 
-        model.previewRemoteJoin(words: ["not", "those", "words"])
-        XCTAssertTrue(model.remoteJoinPreviewFailed)
-        XCTAssertNil(model.remoteJoinPreview)
-        model.previewRemoteJoin(words: words)
-        XCTAssertFalse(model.remoteJoinPreviewFailed)
-        XCTAssertEqual(model.remoteJoinPreview?.membership_kind, "helper")
+        model.joining.previewRemoteJoin(words: ["not", "those", "words"])
+        XCTAssertTrue(model.joining.remoteJoinPreviewFailed)
+        XCTAssertNil(model.joining.remoteJoinPreview)
+        model.joining.previewRemoteJoin(words: words)
+        XCTAssertFalse(model.joining.remoteJoinPreviewFailed)
+        XCTAssertEqual(model.joining.remoteJoinPreview?.membership_kind, "helper")
 
-        await model.submitRemoteRedeem(words: words, displayName: "  ")
-        XCTAssertEqual(model.remoteJoinError, "Enter your name.")
-        await model.submitRemoteRedeem(words: ["apple", " ", "stone"], displayName: "Pat")
-        XCTAssertEqual(model.remoteJoinError, "Enter all three words.")
+        await model.joining.submitRemoteRedeem(words: words, displayName: "  ")
+        XCTAssertEqual(model.joining.remoteJoinError, "Enter your name.")
+        await model.joining.submitRemoteRedeem(words: ["apple", " ", "stone"], displayName: "Pat")
+        XCTAssertEqual(model.joining.remoteJoinError, "Enter all three words.")
         XCTAssertTrue(box.sent.isEmpty)
 
-        model.clearRemoteJoin()
-        XCTAssertNil(model.remoteJoinLink)
-        XCTAssertNil(model.remoteJoinPreview)
-        XCTAssertNil(model.remoteJoinError)
+        model.joining.clearRemoteJoin()
+        XCTAssertNil(model.joining.remoteJoinLink)
+        XCTAssertNil(model.joining.remoteJoinPreview)
+        XCTAssertNil(model.joining.remoteJoinError)
     }
 
     @MainActor
@@ -165,10 +165,10 @@ final class JoiningModelTests: XCTestCase {
         let box = PretendBox()
         let model = try await box.phone().model
         box.reply(to: "POST /enroll/remote-redeem", 403, #"{"error":"This invite has expired"}"#)
-        model.handleRemoteInviteText(try link())
-        await model.submitRemoteRedeem(words: words, displayName: "Pat")
-        XCTAssertEqual(model.remoteJoinError, "This invite has expired")
-        XCTAssertNotNil(model.remoteJoinLink, "the link stays for another try")
+        model.joining.handleRemoteInviteText(try link())
+        await model.joining.submitRemoteRedeem(words: words, displayName: "Pat")
+        XCTAssertEqual(model.joining.remoteJoinError, "This invite has expired")
+        XCTAssertNotNil(model.joining.remoteJoinLink, "the link stays for another try")
         XCTAssertEqual(model.families.count, 1)
     }
 
@@ -181,10 +181,10 @@ final class JoiningModelTests: XCTestCase {
         box.reply(
             to: "POST /enroll/remote-redeem", 200,
             #"{"status":"approved","role":"user","membership_kind":"helper"}"#)
-        model.handleRemoteInviteText(try link())
-        model.displayNameDraft = "Pat"
-        await model.submitRemoteRedeem(words: words, displayName: " Pat ")
-        XCTAssertNil(model.remoteJoinError)
+        model.joining.handleRemoteInviteText(try link())
+        model.joining.displayNameDraft = "Pat"
+        await model.joining.submitRemoteRedeem(words: words, displayName: " Pat ")
+        XCTAssertNil(model.joining.remoteJoinError)
         let body = try XCTUnwrap(sent(box, "POST /enroll/remote-redeem").first)
         XCTAssertEqual(body["invite_id"] as? String, inviteId)
         XCTAssertEqual(body["display_name"] as? String, "Pat")
@@ -199,7 +199,7 @@ final class JoiningModelTests: XCTestCase {
         XCTAssertTrue(phone.model.isEnrolled)
         XCTAssertEqual(
             phone.model.activeFamily?.meta.memberPubkey, body["member_pubkey"] as? String)
-        XCTAssertNil(model.remoteJoinLink)
-        XCTAssertEqual(model.displayNameDraft, "")
+        XCTAssertNil(model.joining.remoteJoinLink)
+        XCTAssertEqual(model.joining.displayNameDraft, "")
     }
 }

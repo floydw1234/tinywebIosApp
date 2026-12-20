@@ -206,7 +206,7 @@ public final class BackupModel: ObservableObject, FeatureModel {
             backupRecoveryError = TinyWebClientConfiguration.missingBaseURLMessage
             return
         }
-        let label = AppModel.currentDeviceLabel()
+        let label = JoiningModel.currentDeviceLabel()
         let tempStore = InMemoryEnrollmentStore()
         let tempManager = host.currentEnrollmentManager().managerForFamily(
             store: tempStore, nodeURL: nodeURL)

@@ -212,11 +212,11 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(phone.model.shellRoute, .house)
 
         let joinText = "tinyweb://v1/join?node=https%3A%2F%2Fnode-b.test%2Fapi&code=abc123"
-        phone.model.handleSettingsScannedCode(joinText)
+        phone.model.joining.handleSettingsScannedCode(joinText)
 
-        XCTAssertNil(phone.model.entryRoute)
-        XCTAssertNotNil(phone.model.settingsScanMessage)
-        await phone.model.submitScannedEntry()
+        XCTAssertNil(phone.model.joining.entryRoute)
+        XCTAssertNotNil(phone.model.joining.settingsScanMessage)
+        await phone.model.joining.submitScannedEntry()
         XCTAssertEqual(phone.model.families.count, 1)
         XCTAssertEqual(phone.model.activeFamilyId, firstRecord.id)
         XCTAssertTrue(phone.model.isEnrolled)
@@ -312,8 +312,8 @@ final class MultiFamilyTests: XCTestCase {
         await model.bootstrap()
         XCTAssertTrue(model.families.isEmpty)
 
-        model.displayNameDraft = "Founder"
-        await model.submitFounderSetup()
+        model.joining.displayNameDraft = "Founder"
+        await model.joining.submitFounderSetup()
 
         let record = try XCTUnwrap(model.activeFamily)
         XCTAssertEqual(model.activeFamilyId, record.id)
@@ -497,8 +497,8 @@ final class MultiFamilyTests: XCTestCase {
         let model = makeModel(familyStore: families, manager: manager, client: client)
         XCTAssertTrue(model.families.isEmpty)
 
-        model.displayNameDraft = "Founder"
-        await model.submitFounderSetup()
+        model.joining.displayNameDraft = "Founder"
+        await model.joining.submitFounderSetup()
 
         XCTAssertEqual(model.families.count, 1)
         let record = try XCTUnwrap(model.activeFamily)
@@ -837,10 +837,10 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertTrue(phone.model.showsEnrollmentGate)
 
         // First family by the gate's own scan flow: setup.
-        phone.model.displayNameDraft = "Founder"
+        phone.model.joining.displayNameDraft = "Founder"
         let setupText = EntryCode.setupString(nodeBase: "https://node-a.test/api")
-        phone.model.handleScannedEntryCode(setupText)
-        await phone.model.submitScannedEntry()
+        phone.model.joining.handleScannedEntryCode(setupText)
+        await phone.model.joining.submitScannedEntry()
 
         XCTAssertEqual(phone.model.families.count, 1)
         XCTAssertTrue(phone.model.isEnrolled)
@@ -861,14 +861,14 @@ final class MultiFamilyTests: XCTestCase {
         XCTAssertEqual(phone.model.shellRoute, .startGate)
 
         let joinText = "tinyweb://v1/join?node=https%3A%2F%2Fnode-b.test%2Fapi&code=abc123"
-        phone.model.handleScannedEntryCode(joinText)
-        await phone.model.submitScannedEntry()
+        phone.model.joining.handleScannedEntryCode(joinText)
+        await phone.model.joining.submitScannedEntry()
 
-        XCTAssertNil(phone.model.entryRoute)
-        XCTAssertNotNil(phone.model.scanMessage)
+        XCTAssertNil(phone.model.joining.entryRoute)
+        XCTAssertNotNil(phone.model.joining.scanMessage)
         XCTAssertTrue(phone.model.families.isEmpty)
         XCTAssertEqual(phone.model.shellRoute, .startGate)
-        phone.model.cancelPolling()
+        phone.model.joining.cancelPolling()
     }
 
     // MARK: FamilyRecord kind
@@ -991,10 +991,10 @@ final class MultiFamilyTests: XCTestCase {
         await phone.model.bootstrap()
         XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
 
-        phone.model.displayNameDraft = "Bee Founder"
-        phone.model.handleScannedEntryCode(
+        phone.model.joining.displayNameDraft = "Bee Founder"
+        phone.model.joining.handleScannedEntryCode(
             EntryCode.setupString(nodeBase: "https://node-b.test/api"))
-        await phone.model.submitScannedEntry()
+        await phone.model.joining.submitScannedEntry()
 
         let captured = try XCTUnwrap(posted, "setup POST must reach box B")
         XCTAssertEqual(phone.model.families.count, 2)
@@ -1031,7 +1031,7 @@ final class MultiFamilyTests: XCTestCase {
         // The first family is still held, exactly as it was.
         XCTAssertEqual(try encoder.encode(families.record(id: recordA.id)), snapshotA)
         // The switch landed, so the scan route cleared.
-        XCTAssertNil(phone.model.entryRoute)
+        XCTAssertNil(phone.model.joining.entryRoute)
     }
 
     /// A refused setup (409: the box already has a household)
@@ -1059,16 +1059,16 @@ final class MultiFamilyTests: XCTestCase {
         let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
         await phone.model.bootstrap()
 
-        phone.model.displayNameDraft = "Bee Founder"
-        phone.model.handleScannedEntryCode(
+        phone.model.joining.displayNameDraft = "Bee Founder"
+        phone.model.joining.handleScannedEntryCode(
             EntryCode.setupString(nodeBase: "https://node-b.test/api"))
-        await phone.model.submitScannedEntry()
+        await phone.model.joining.submitScannedEntry()
 
         XCTAssertEqual(phone.model.families.count, 1)
         XCTAssertEqual(phone.model.activeFamilyId, recordA.id)
         XCTAssertTrue(phone.model.isEnrolled)
         XCTAssertEqual(phone.model.meta?.memberPubkey, metaA.memberPubkey)
-        XCTAssertNotNil(phone.model.entryRoute)
+        XCTAssertNotNil(phone.model.joining.entryRoute)
         XCTAssertNotNil(phone.model.errorMessage)
     }
 
@@ -1100,10 +1100,10 @@ final class MultiFamilyTests: XCTestCase {
         let phone = PhoneModel(first: makeModel(familyStore: families, manager: managerA, client: client))
         await phone.model.bootstrap()
 
-        phone.model.displayNameDraft = "Hood Founder"
-        phone.model.handleScannedEntryCode(
+        phone.model.joining.displayNameDraft = "Hood Founder"
+        phone.model.joining.handleScannedEntryCode(
             EntryCode.clanSetupString(nodeBase: "https://node-b.test/api/d/hood"))
-        await phone.model.submitScannedEntry()
+        await phone.model.joining.submitScannedEntry()
 
         let captured = try XCTUnwrap(posted, "setup POST must reach the primary box")
         let record = try XCTUnwrap(phone.model.activeFamily)
@@ -1118,7 +1118,7 @@ final class MultiFamilyTests: XCTestCase {
             record.neighborhoodMemberships.first?.hoodBaseURLString,
             "https://node-b.test/api/d/hood")
         XCTAssertTrue(phone.model.hasNeighborhoodMembership)
-        XCTAssertNil(phone.model.entryRoute)
+        XCTAssertNil(phone.model.joining.entryRoute)
     }
 
     /// The record-mirror gate: only the manager scoped to the

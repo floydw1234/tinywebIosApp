@@ -89,9 +89,9 @@ final class SetupTests: XCTestCase {
     @MainActor
     func testSetupStatusFreshMakesSetupThePrimaryAction() async {
         let model = makeModel(store: InMemoryEnrollmentStore(), client: stubNode(fresh: true))
-        await model.loadSetupStatus()
-        XCTAssertEqual(model.setupStatus, SetupStatus(fresh: true, member_count: 0))
-        XCTAssertTrue(model.isFreshHousehold)
+        await model.joining.loadSetupStatus()
+        XCTAssertEqual(model.joining.setupStatus, SetupStatus(fresh: true, member_count: 0))
+        XCTAssertTrue(model.joining.isFreshHousehold)
         XCTAssertNil(model.errorMessage)
         XCTAssertFalse(model.isEnrolled)
     }
@@ -99,9 +99,9 @@ final class SetupTests: XCTestCase {
     @MainActor
     func testSetupStatusNotFreshShowsExistingJoinFlow() async {
         let model = makeModel(store: InMemoryEnrollmentStore(), client: stubNode(fresh: false))
-        await model.loadSetupStatus()
-        XCTAssertEqual(model.setupStatus, SetupStatus(fresh: false, member_count: 3))
-        XCTAssertFalse(model.isFreshHousehold)
+        await model.joining.loadSetupStatus()
+        XCTAssertEqual(model.joining.setupStatus, SetupStatus(fresh: false, member_count: 3))
+        XCTAssertFalse(model.joining.isFreshHousehold)
         XCTAssertNil(model.errorMessage)
     }
 
@@ -111,9 +111,9 @@ final class SetupTests: XCTestCase {
             (500, Data(#"{"error":"node unavailable"}"#.utf8))
         }
         let model = makeModel(store: InMemoryEnrollmentStore(), client: client)
-        await model.loadSetupStatus()
-        XCTAssertNil(model.setupStatus)
-        XCTAssertFalse(model.isFreshHousehold)
+        await model.joining.loadSetupStatus()
+        XCTAssertNil(model.joining.setupStatus)
+        XCTAssertFalse(model.joining.isFreshHousehold)
         XCTAssertEqual(model.errorMessage, "node unavailable")
     }
 
@@ -273,12 +273,12 @@ final class SetupTests: XCTestCase {
     func testFounderSuccessCompletesSetupAndOpensHouse() async throws {
         let store = InMemoryEnrollmentStore()
         let model = makeModel(store: store, client: stubNode(fresh: true))
-        model.displayNameDraft = "Founder Parent"
-        model.deviceLabelDraft = "Parent iPhone"
+        model.joining.displayNameDraft = "Founder Parent"
+        model.joining.deviceLabelDraft = "Parent iPhone"
 
-        await model.loadSetupStatus()
-        XCTAssertTrue(model.isFreshHousehold)
-        await model.submitFounderSetup()
+        await model.joining.loadSetupStatus()
+        XCTAssertTrue(model.joining.isFreshHousehold)
+        await model.joining.submitFounderSetup()
 
         XCTAssertNil(model.errorMessage)
         XCTAssertTrue(model.isEnrolled)
@@ -301,9 +301,9 @@ final class SetupTests: XCTestCase {
     func testEnrolledTabSetIsPeopleChatEventsAndNotJoin() async {
         let store = InMemoryEnrollmentStore()
         let model = makeModel(store: store, client: stubNode(fresh: true))
-        model.displayNameDraft = "Founder Parent"
-        model.deviceLabelDraft = "Parent iPhone"
-        await model.submitFounderSetup()
+        model.joining.displayNameDraft = "Founder Parent"
+        model.joining.deviceLabelDraft = "Parent iPhone"
+        await model.joining.submitFounderSetup()
         let ids = model.visibleFeatures.map(\.id)
         XCTAssertEqual(ids, ["people", "chat", "events", "settings"])
         XCTAssertTrue(ids.contains(FeatureRegistry.peopleId))
@@ -348,17 +348,17 @@ final class SetupTests: XCTestCase {
             return (409, Data(#"{"error":"Household already set up"}"#.utf8))
         }
         let model = makeModel(store: store, client: client)
-        model.displayNameDraft = "Late Parent"
-        model.deviceLabelDraft = "Phone"
+        model.joining.displayNameDraft = "Late Parent"
+        model.joining.deviceLabelDraft = "Phone"
 
-        await model.loadSetupStatus()
-        XCTAssertTrue(model.isFreshHousehold)
-        await model.submitFounderSetup()
+        await model.joining.loadSetupStatus()
+        XCTAssertTrue(model.joining.isFreshHousehold)
+        await model.joining.submitFounderSetup()
 
         XCTAssertEqual(model.errorMessage, "Household already set up")
         XCTAssertFalse(model.isEnrolled)
         // Back on the existing join flow, with nothing stored.
-        XCTAssertFalse(model.isFreshHousehold)
+        XCTAssertFalse(model.joining.isFreshHousehold)
         XCTAssertNil(try store.loadMeta())
         XCTAssertNil(try store.loadMemberSeed())
         XCTAssertNil(try store.loadDeviceSeed())

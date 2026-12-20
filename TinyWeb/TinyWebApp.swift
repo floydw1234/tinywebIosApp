@@ -67,7 +67,7 @@ struct FamilyShell: View {
         .sheet(item: $model.voiceNoteOffer) { offer in
             VoiceNoteOfferSheet(model: model, offer: offer)
         }
-        .onOpenURL { url in model.handleRemoteInviteURL(url) }
+        .onOpenURL { url in model.joining.handleRemoteInviteURL(url) }
     }
 }
 

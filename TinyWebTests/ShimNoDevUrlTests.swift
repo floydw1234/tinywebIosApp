@@ -198,13 +198,13 @@ final class ShimNoDevUrlTests: XCTestCase {
             phase: .enrolled, parentInviteDefaults: defaults)
         await model.bootstrap()
 
-        model.startParentInvite()
+        model.lettingIn.startParentInvite()
 
         XCTAssertNil(
-            model.parentInviteId,
+            model.lettingIn.parentInviteId,
             "no invite id may be minted with no box named")
-        XCTAssertNil(model.parentInvitePayload)
-        XCTAssertNil(model.parentInviteCreatedAt)
+        XCTAssertNil(model.lettingIn.parentInvitePayload)
+        XCTAssertNil(model.lettingIn.parentInviteCreatedAt)
         XCTAssertEqual(
             model.errorMessage,
             TinyWebClientConfiguration.missingBaseURLMessage)

@@ -325,7 +325,7 @@ final class FamilyStateManifestTests: XCTestCase {
         phone.model.choreChart.choreNotice = "junk-A"
         phone.model.voiceNoteOffer = VoiceNoteOffer(callIdHex: "aa", partnerHex: "bb")
         phone.model.remoteInvites.remoteInviteWords = ["w1"]
-        phone.model.displayNameDraft = "Draft Name"
+        phone.model.joining.displayNameDraft = "Draft Name"
 
         await phone.model.switchFamily(id: recordB.id)
 
@@ -345,10 +345,10 @@ final class FamilyStateManifestTests: XCTestCase {
         // replaced by B-side loader output, never "junk-A").
         XCTAssertNotEqual(phone.model.errorMessage, "junk-A")
         XCTAssertNotEqual(phone.model.warningMessage, "junk-A")
-        XCTAssertEqual(phone.model.displayNameDraft, "")
+        XCTAssertEqual(phone.model.joining.displayNameDraft, "")
         // A still has its own people and its own drafts.
         XCTAssertEqual(modelA.users.map(\.username), ["Ay Person"])
-        XCTAssertEqual(modelA.displayNameDraft, "Draft Name")
+        XCTAssertEqual(modelA.joining.displayNameDraft, "Draft Name")
         // ... except the words that may never outlive their screen.
         XCTAssertNil(modelA.remoteInvites.remoteInviteWords)
     }

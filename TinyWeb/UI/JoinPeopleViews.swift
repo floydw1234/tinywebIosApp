@@ -14,7 +14,7 @@ struct EnrollmentGateView: View {
     /// code is setting up a family, not joining one.
     private var gateTitle: String {
         if model.isPending { return "Waiting to join" }
-        if let route = model.entryRoute {
+        if let route = model.joining.entryRoute {
             if route.isClan { return "Join the neighborhood" }
             if case .setup = route { return "Set up your family" }
         }
@@ -30,9 +30,9 @@ struct EnrollmentGateView: View {
                         ErrorBanner(model: model)
                         if model.isPending {
                             PendingCard(model: model)
-                        } else if model.entryRoute != nil {
+                        } else if model.joining.entryRoute != nil {
                             NameCard(model: model)
-                        } else if model.remoteJoinLink != nil {
+                        } else if model.joining.remoteJoinLink != nil {
                             RemoteJoinCard(model: model)
                         } else {
                             EntryCard(model: model, onScan: { showEntryScanner = true })
@@ -47,7 +47,7 @@ struct EnrollmentGateView: View {
             .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(
                     title: "Scan a code",
-                    onCode: { model.handleScannedEntryCode($0) },
+                    onCode: { model.joining.handleScannedEntryCode($0) },
                     onUnavailable: { model.showError($0) }
                 )
             }
@@ -65,7 +65,7 @@ struct EntryCard: View {
                 Text("Scan a code to get started").font(.title3).bold()
                 Text("Scan the code inside your family box to set up your family, or scan the invite a parent shows you to join their family.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if let scanMessage = model.scanMessage {
+                if let scanMessage = model.joining.scanMessage {
                     Text(scanMessage)
                         .font(.subheadline).foregroundStyle(.red)
                 }
@@ -87,7 +87,7 @@ struct NameCard: View {
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                switch model.entryRoute {
+                switch model.joining.entryRoute {
                 case .setup:
                     Text("Set up your family").font(.title3).bold()
                     Text("This phone will look after your family. You can add everyone else next.")
@@ -107,18 +107,20 @@ struct NameCard: View {
                 case nil:
                     EmptyView()
                 }
-                TextField("Your name", text: $model.displayNameDraft)
+                TextField("Your name", text: Binding(
+                        get: { model.joining.displayNameDraft },
+                        set: { model.joining.displayNameDraft = $0 }))
                     .textFieldStyle(.roundedBorder)
                 Button {
-                    Task { await model.submitScannedEntry() }
+                    Task { await model.joining.submitScannedEntry() }
                 } label: {
                     Text(nameButtonTitle).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(model.isLoading
-                    || model.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    || model.joining.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button {
-                    model.clearEntryRoute()
+                    model.joining.clearEntryRoute()
                 } label: {
                     Text("Start over").frame(maxWidth: .infinity)
                 }
@@ -129,7 +131,7 @@ struct NameCard: View {
     }
 
     private var nameButtonTitle: String {
-        switch model.entryRoute {
+        switch model.joining.entryRoute {
         case .setup: return "Set up my family"
         case .clanSetup: return "Set up the neighborhood"
         case .clanInvite: return "Join the neighborhood"
@@ -170,9 +172,9 @@ struct NameStepPresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         content.sheet(isPresented: Binding(
-            get: { model.entryRoute != nil },
+            get: { model.joining.entryRoute != nil },
             set: { presented in
-                if !presented { model.clearEntryRoute() }
+                if !presented { model.joining.clearEntryRoute() }
             }
         )) {
             NameStepSheet(model: model)
@@ -195,7 +197,7 @@ struct PendingCard: View {
     /// An expired request can never be approved: Start over
     /// replaces Check now as the primary action, so the card is
     /// never a dead end whose only action re-checks a dead request.
-    private var needsStartOver: Bool { model.isPendingExpired }
+    private var needsStartOver: Bool { model.joining.isPendingExpired }
 
     var body: some View {
         GlassCard {
@@ -203,11 +205,11 @@ struct PendingCard: View {
                 Text("Waiting to join").font(.title3).bold()
                 Text("Waiting for a parent to let you in — keep this screen open.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if let bluetoothMessage = model.presenceAdvertiser.bluetoothState.joinerMessage {
+                if let bluetoothMessage = model.joining.presenceAdvertiser.bluetoothState.joinerMessage {
                     Text(bluetoothMessage)
                         .font(.subheadline).foregroundStyle(.red)
                 }
-                if let advertiserError = model.presenceAdvertiser.lastError {
+                if let advertiserError = model.joining.presenceAdvertiser.lastError {
                     Text(advertiserError)
                         .font(.subheadline).foregroundStyle(.red)
                 }
@@ -222,24 +224,24 @@ struct PendingCard: View {
                     if !needsStartOver {
                         ProgressView()
                     }
-                    Text(model.statusText).font(.subheadline)
+                    Text(model.joining.statusText).font(.subheadline)
                 }
                 if needsStartOver {
                     Button {
-                        model.abandonPendingJoin()
+                        model.joining.abandonPendingJoin()
                     } label: {
                         Text("Start over").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent)
                 } else {
                     Button {
-                        Task { await model.checkNow() }
+                        Task { await model.joining.checkNow() }
                     } label: {
                         Text("Check now").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glass)
                     Button {
-                        model.abandonPendingJoin()
+                        model.joining.abandonPendingJoin()
                     } label: {
                         Text("Cancel").frame(maxWidth: .infinity)
                     }
@@ -247,8 +249,8 @@ struct PendingCard: View {
                 }
             }
         }
-        .onAppear { model.startJoinerPresence() }
-        .onDisappear { model.stopJoinerPresence() }
+        .onAppear { model.joining.startJoinerPresence() }
+        .onDisappear { model.joining.stopJoinerPresence() }
     }
 }
 
@@ -261,30 +263,30 @@ struct ApproveJoinCard: View {
                 Text("Let someone in").font(.title3).bold()
                 Text("Ask the person joining to scan this with their app.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if let invitePayload = model.parentInvitePayload {
+                if let invitePayload = model.lettingIn.parentInvitePayload {
                     JoinQRCodeView(text: invitePayload, size: 240)
                         .frame(maxWidth: .infinity)
                 }
-                if let lifetimeText = model.parentInviteLifetimeText {
+                if let lifetimeText = model.lettingIn.parentInviteLifetimeText {
                     Text(lifetimeText)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Text("When someone nearby wants to join, press Allow by their name to let them in. Their phone needs to stay on its waiting screen.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if let bluetoothMessage = model.presenceScanner.bluetoothState.parentMessage {
+                if let bluetoothMessage = model.lettingIn.presenceScanner.bluetoothState.parentMessage {
                     Text(bluetoothMessage)
                         .font(.subheadline).foregroundStyle(.red)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("What the radio sees")
                         .font(.caption).bold().foregroundStyle(.secondary)
-                    Text(model.presenceScanner.bluetoothState.plainLabel)
+                    Text(model.lettingIn.presenceScanner.bluetoothState.plainLabel)
                         .font(.caption).foregroundStyle(.secondary)
-                    if model.presenceScanner.recentEvents.isEmpty {
+                    if model.lettingIn.presenceScanner.recentEvents.isEmpty {
                         Text("Nothing yet")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        ForEach(model.presenceScanner.recentEvents) { event in
+                        ForEach(model.lettingIn.presenceScanner.recentEvents) { event in
                             HStack(alignment: .top, spacing: 6) {
                                 Text(event.timeText)
                                     .font(.caption).foregroundStyle(.secondary)
@@ -294,23 +296,23 @@ struct ApproveJoinCard: View {
                         }
                     }
                 }
-                if model.nearbyJoiners.isEmpty {
+                if model.lettingIn.nearbyJoiners.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView()
                         // Unverified sightings are only "nearby":
                         // no name is claimed until identity is
                         // read over GATT and matched.
-                        Text(model.nearbyCandidateCount > 0
+                        Text(model.lettingIn.nearbyCandidateCount > 0
                             ? "Nearby — checking who this is…"
                             : "Looking for people nearby…")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 } else {
-                    ForEach(model.nearbyJoiners) { nearby in
+                    ForEach(model.lettingIn.nearbyJoiners) { nearby in
                         NearbyJoinerApprovalRow(model: model, nearby: nearby)
                     }
                 }
-                if let joiner = model.pendingJoiner {
+                if let joiner = model.lettingIn.pendingJoiner {
                     Text("\(joiner.displayName) — \(joiner.deviceLabel)")
                         .font(.headline)
                     Text("is asking to join. When they are next to you, they will appear above — press Allow there to let them in.")
@@ -320,20 +322,20 @@ struct ApproveJoinCard: View {
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                if let joinApprovalStatus = model.joinApprovalStatus {
+                if let joinApprovalStatus = model.lettingIn.joinApprovalStatus {
                     Label(joinApprovalStatus, systemImage: "checkmark.circle.fill")
                         .font(.subheadline)
                 }
             }
         }
         .onAppear {
-            model.startParentInvite()
-            model.startNearbyPresenceScan()
+            model.lettingIn.startParentInvite()
+            model.lettingIn.startNearbyPresenceScan()
             Task { await model.people.loadFamilyPermissions() }
         }
         .onDisappear {
-            model.stopParentInvite()
-            model.stopNearbyPresenceScan()
+            model.lettingIn.stopParentInvite()
+            model.lettingIn.stopNearbyPresenceScan()
         }
     }
 }
@@ -372,8 +374,8 @@ private struct NearbyJoinerApprovalRow: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                if model.approvalsCan.may(.approve),
-                   !model.approvalsCan.assignableRoles.contains(.superUser) {
+                if model.lettingIn.approvalsCan.may(.approve),
+                   !model.lettingIn.approvalsCan.assignableRoles.contains(.superUser) {
                     Text("Only the founder can add a super user.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -393,19 +395,19 @@ private struct NearbyJoinerApprovalRow: View {
                     .pickerStyle(.menu)
                 }
             }
-            if let rowError = model.joinApprovalError(for: nearby) {
+            if let rowError = model.lettingIn.joinApprovalError(for: nearby) {
                 Text(rowError)
                     .font(.subheadline).foregroundStyle(.red)
             }
             Button {
                 Task {
-                    await model.approveNearbyJoin(
+                    await model.lettingIn.approveNearbyJoin(
                         nearby, role: selectedRole,
                         fledglingSponsorMemberPubkey: sponsorMemberId)
                 }
             } label: {
                 HStack {
-                    if model.approvingJoinerCode == nearby.pending.approvalKey {
+                    if model.lettingIn.approvingJoinerCode == nearby.pending.approvalKey {
                         ProgressView()
                     }
                     Text("Allow \(nearby.displayName) to join")
@@ -414,9 +416,9 @@ private struct NearbyJoinerApprovalRow: View {
             }
             .buttonStyle(.glassProminent)
             .disabled(
-                model.isPresenceApproving
-                || !model.approvalsCan.may(.approve)
-                || !model.approvalsCan.assignableRoles.contains(selectedRole)
+                model.lettingIn.isPresenceApproving
+                || !model.lettingIn.approvalsCan.may(.approve)
+                || !model.lettingIn.approvalsCan.assignableRoles.contains(selectedRole)
                 || (selectedRole == .fledgling && sponsorMemberId == nil))
         }
     }

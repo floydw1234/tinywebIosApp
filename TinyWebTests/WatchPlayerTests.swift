@@ -215,9 +215,9 @@ final class WatchPlayerTests: XCTestCase {
             stateFileURL: FileManager.default.temporaryDirectory
                 .appendingPathComponent("tw-player-\(UUID().uuidString).json"))
         let model = AppModel(enrollmentManager: manager, groupSessions: sessions, configuration: client.configuration)
-        model.displayNameDraft = "Founder Parent"
-        model.deviceLabelDraft = "Parent iPhone"
-        await model.submitFounderSetup()
+        model.joining.displayNameDraft = "Founder Parent"
+        model.joining.deviceLabelDraft = "Parent iPhone"
+        await model.joining.submitFounderSetup()
         return model
     }
 

@@ -50,7 +50,7 @@ final class PretendBox: @unchecked Sendable {
     /// A phone already in one family on this box.
     @MainActor
     func phone(
-        exchange: AppModel.PresenceExchangeHandler? = nil
+        exchange: LettingInModel.PresenceExchangeHandler? = nil
     ) async throws -> (model: AppModel, me: String) {
         SodiumKit.initialize()
         let member = try SodiumKit.generateSignKeyPair()
