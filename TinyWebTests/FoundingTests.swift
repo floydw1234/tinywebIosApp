@@ -284,7 +284,7 @@ final class FoundingRecordTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         let activeBefore = model.activeFamilyId
         await model.foundNeighborhood(named: "Maple")
         XCTAssertTrue(sawFound)
@@ -349,7 +349,7 @@ final class FoundingRecordTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         let invite = FrontDoorInvite(
             invite_id: String(repeating: "d", count: 32),
             neighborhood_name: "Maple",
@@ -440,7 +440,7 @@ final class FoundingRecordTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         let hood = try XCTUnwrap(
             model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))
         calls = []
@@ -704,7 +704,7 @@ final class RosterPushTriggerTests: XCTestCase {
             familyStore: families,
             presenceExchangeHandler: presenceExchangeHandler)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         capture.paths = []
         capture.rosterBodies = []
         return model
@@ -715,7 +715,7 @@ final class RosterPushTriggerTests: XCTestCase {
         let capture = Capture()
         let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
         let otherHex = String(repeating: "bb", count: 32)
-        await model.setFamilyRole(member: otherHex, role: .superUser)
+        await model.people.setFamilyRole(member: otherHex, role: .superUser)
         XCTAssertEqual(capture.rosterBodies.count, 1)
         XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
         let body = try XCTUnwrap(capture.rosterBodies.first)
@@ -732,7 +732,7 @@ final class RosterPushTriggerTests: XCTestCase {
         let capture = Capture()
         let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
         let otherHex = String(repeating: "bb", count: 32)
-        let removed = await model.removeFamilyMember(member: otherHex)
+        let removed = await model.people.removeFamilyMember(member: otherHex)
         XCTAssertTrue(removed)
         XCTAssertEqual(capture.rosterBodies.count, 1)
         let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
@@ -755,7 +755,7 @@ final class RosterPushTriggerTests: XCTestCase {
         let capture = Capture()
         let model = try await makeModel(myRole: "founder", withClan: false, capture: capture)
         let otherHex = String(repeating: "bb", count: 32)
-        await model.setFamilyRole(member: otherHex, role: .superUser)
+        await model.people.setFamilyRole(member: otherHex, role: .superUser)
         XCTAssertTrue(capture.rosterBodies.isEmpty)
         XCTAssertNil(model.rosterPushError)
     }
@@ -766,7 +766,7 @@ final class RosterPushTriggerTests: XCTestCase {
         capture.rosterStatus = 409
         let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
         let otherHex = String(repeating: "bb", count: 32)
-        let removed = await model.removeFamilyMember(member: otherHex)
+        let removed = await model.people.removeFamilyMember(member: otherHex)
         XCTAssertTrue(removed, "the removal itself still succeeds")
         XCTAssertNotNil(model.rosterPushError)
         XCTAssertTrue(model.rosterPushError?.contains("not newer") == true)
@@ -791,7 +791,7 @@ final class RosterPushTriggerTests: XCTestCase {
         // stale roles (which include the removed member). The
         // push must abort rather than sign that stale roster.
         capture.failRoles = true
-        let removed = await model.removeFamilyMember(member: otherHex)
+        let removed = await model.people.removeFamilyMember(member: otherHex)
         XCTAssertTrue(removed, "the removal itself still succeeds")
         XCTAssertTrue(capture.rosterBodies.isEmpty,
                       "no roster may be signed or sent from stale roles")
@@ -848,7 +848,7 @@ final class RosterPushTriggerTests: XCTestCase {
         let model = try await makeModel(
             myRole: "founder", withClan: true, capture: capture, clanCount: 2)
         let otherHex = String(repeating: "bb", count: 32)
-        await model.setFamilyRole(member: otherHex, role: .superUser)
+        await model.people.setFamilyRole(member: otherHex, role: .superUser)
         XCTAssertEqual(capture.rosterBodies.count, 2,
                        "one roster push per clan record")
         XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
@@ -1068,7 +1068,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         return model
     }
 
@@ -1191,7 +1191,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         XCTAssertFalse(model.isFamilyFounder, "scenario requires NOT a family founder")
         let hood = try XCTUnwrap(
             model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))
@@ -1264,7 +1264,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         XCTAssertTrue(model.isFamilyFounder, "scenario: family founder but NOT neighborhood founder")
         let hood = try XCTUnwrap(
             model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood"))

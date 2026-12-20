@@ -227,7 +227,7 @@ final class P5NeighborhoodTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
         await hood.refreshAll()
 
@@ -240,8 +240,8 @@ final class P5NeighborhoodTests: XCTestCase {
         // visibility/monitoring endpoints were touched.
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/d/hood/family/visibility") })
         XCTAssertFalse(seen.paths.contains { $0.hasSuffix("/d/hood/family/monitoring") })
-        XCTAssertTrue(hood.familyVisibility.isEmpty)
-        XCTAssertNil(hood.familyMonitoring)
+        XCTAssertTrue(hood.people.familyVisibility.isEmpty)
+        XCTAssertNil(hood.people.familyMonitoring)
 
         // The box refuses, and its words are shown.
         await hood.intercom.postAnnouncement(text: "Hello neighborhood")
@@ -302,7 +302,7 @@ final class P5NeighborhoodTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
         await hood.refreshAll()
         XCTAssertEqual(hood.myFamilyRole, .founder)
@@ -352,7 +352,7 @@ final class P5NeighborhoodTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
         XCTAssertFalse(model.isClanFamily)
         XCTAssertTrue(model.showsBedroomRooms)
     }

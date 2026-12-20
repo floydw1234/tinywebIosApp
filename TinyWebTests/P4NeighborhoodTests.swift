@@ -262,7 +262,7 @@ final class P4NeighborhoodTests: XCTestCase {
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
         let model = makeModel(familyStore: families, manager: manager, client: client)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
 
         XCTAssertTrue(model.isHelperMembership)
         XCTAssertEqual(model.helperMembershipCaption, "you help run this house")
@@ -294,7 +294,7 @@ final class P4NeighborhoodTests: XCTestCase {
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
         let model = makeModel(familyStore: families, manager: manager, client: client)
         await model.bootstrap()
-        await model.loadFamilyPermissions()
+        await model.people.loadFamilyPermissions()
 
         XCTAssertFalse(model.isHelperMembership)
         XCTAssertNil(model.helperMembershipCaption)

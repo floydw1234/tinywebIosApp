@@ -329,7 +329,7 @@ struct ApproveJoinCard: View {
         .onAppear {
             model.startParentInvite()
             model.startNearbyPresenceScan()
-            Task { await model.loadFamilyPermissions() }
+            Task { await model.people.loadFamilyPermissions() }
         }
         .onDisappear {
             model.stopParentInvite()
@@ -347,7 +347,7 @@ private struct NearbyJoinerApprovalRow: View {
     @State private var sponsorMemberId: String?
 
     private var sponsorCandidates: [FamilyMemberRole] {
-        model.familyRoles.filter {
+        model.people.familyRoles.filter {
             $0.member.caseInsensitiveCompare(nearby.pending.memberPubkey) != .orderedSame
         }
     }

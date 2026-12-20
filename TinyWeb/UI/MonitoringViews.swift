@@ -184,25 +184,25 @@ struct MonitoringMemberView: View {
 
     private func load() async {
         do {
-            let reply = try await model.monitoringConversations(member: member)
+            let reply = try await model.people.monitoringConversations(member: member)
             level = reply.level
             conversations = reply.sortedConversations
         } catch {
             if isForbidden(error) { notViewable = true; return }
             loadError = FriendlyError.message(for: error); return
         }
-        if let flagsReply = try? await model.monitoringFlags(member: member) {
+        if let flagsReply = try? await model.people.monitoringFlags(member: member) {
             flags = flagsReply.flags
         } else {
             // Flags 403 at the same gate reads as not viewable.
             notViewable = true; return
         }
         guard level == .full else { return }
-        if let feedReply = try? await model.monitoringMessages(member: member) {
+        if let feedReply = try? await model.people.monitoringMessages(member: member) {
             feed = feedReply.messages
             var decoded: [Int64: String] = [:]
             for record in feed {
-                if let text = model.decryptMonitoringText(record) {
+                if let text = model.people.decryptMonitoringText(record) {
                     decoded[record.id] = text
                 }
             }
@@ -291,7 +291,7 @@ struct MonitoringThreadView: View {
                 Text(monitoringDate(record.timestamp))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let text = model.decryptMonitoringText(record) {
+            if let text = model.people.decryptMonitoringText(record) {
                 Text(text).font(.subheadline)
             } else {
                 Text("Couldn't decrypt this message")
@@ -306,7 +306,7 @@ struct MonitoringThreadView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let reply = try await model.monitoringThread(member: member, group: groupId)
+            let reply = try await model.people.monitoringThread(member: member, group: groupId)
             records = reply.messages
             reachedStart = reply.messages.count < MonitoringLogic.threadPageLimit
         } catch {
@@ -319,7 +319,7 @@ struct MonitoringThreadView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let reply = try await model.monitoringThread(member: member, group: groupId, before: oldest)
+            let reply = try await model.people.monitoringThread(member: member, group: groupId, before: oldest)
             if reply.messages.count < MonitoringLogic.threadPageLimit { reachedStart = true }
             let known = Set(records.map(\.id))
             records = (reply.messages.filter { !known.contains($0.id) } + records)

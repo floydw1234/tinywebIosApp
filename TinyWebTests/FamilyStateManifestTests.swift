@@ -324,7 +324,7 @@ final class FamilyStateManifestTests: XCTestCase {
         phone.model.intercom.intercomNotice = "junk-A"
         phone.model.choreChart.choreNotice = "junk-A"
         phone.model.voiceNoteOffer = VoiceNoteOffer(callIdHex: "aa", partnerHex: "bb")
-        phone.model.remoteInviteWords = ["w1"]
+        phone.model.remoteInvites.remoteInviteWords = ["w1"]
         phone.model.displayNameDraft = "Draft Name"
 
         await phone.model.switchFamily(id: recordB.id)
@@ -336,10 +336,10 @@ final class FamilyStateManifestTests: XCTestCase {
         XCTAssertNil(phone.model.intercom.intercomNotice)
         XCTAssertNil(phone.model.choreChart.choreNotice)
         XCTAssertNil(phone.model.voiceNoteOffer)
-        XCTAssertNil(phone.model.remoteInviteWords)
+        XCTAssertNil(phone.model.remoteInvites.remoteInviteWords)
         XCTAssertFalse(phone.model.callPhase.isActive)
-        XCTAssertTrue(phone.model.monitoringFlagCounts.isEmpty)
-        XCTAssertFalse(phone.model.isChangingFamilyMonitoring)
+        XCTAssertTrue(phone.model.people.monitoringFlagCounts.isEmpty)
+        XCTAssertFalse(phone.model.people.isChangingFamilyMonitoring)
         XCTAssertFalse(phone.model.isLoading)
         // Banner junk never carries across (sentinel: cleared or
         // replaced by B-side loader output, never "junk-A").
@@ -350,6 +350,6 @@ final class FamilyStateManifestTests: XCTestCase {
         XCTAssertEqual(modelA.users.map(\.username), ["Ay Person"])
         XCTAssertEqual(modelA.displayNameDraft, "Draft Name")
         // ... except the words that may never outlive their screen.
-        XCTAssertNil(modelA.remoteInviteWords)
+        XCTAssertNil(modelA.remoteInvites.remoteInviteWords)
     }
 }
