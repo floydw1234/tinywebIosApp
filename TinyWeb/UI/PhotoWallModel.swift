@@ -91,12 +91,18 @@ public final class PhotoWallModel: ObservableObject, FeatureModel {
     /// caption, and the feed refreshes so the new photo appears
     /// at the front (newest first). Every failure lands in
     /// `wallPhotoPostError` in plain words — never silent.
-    public func postWallPhoto(imageData: Data, caption: String) async {
-        guard !isPostingWallPhoto else { return }
+    ///
+    /// True once the box has the post; the composer keeps the
+    /// caption (and stays open) until then. The caption is the
+    /// box's to judge: it goes whole, with no phone-side limit,
+    /// and a refusal is shown as the box worded it.
+    @discardableResult
+    public func postWallPhoto(imageData: Data, caption: String) async -> Bool {
+        guard !isPostingWallPhoto else { return false }
         guard let client = signedClient else {
             wallPhotoPostError =
                 "That photo couldn't be posted. \(FriendlyError.notPartOfFamily)"
-            return
+            return false
         }
         wallPhotoPostError = nil
         isPostingWallPhoto = true
@@ -109,22 +115,22 @@ public final class PhotoWallModel: ObservableObject, FeatureModel {
         } catch let prepError as PhotoWallImagePrep.PrepError {
             wallPhotoPostError =
                 "That photo couldn't be posted. \(prepError.plainMessage)"
-            return
+            return false
         } catch {
             wallPhotoPostError =
                 "That photo couldn't be posted. \(FriendlyError.message(for: error))"
-            return
+            return false
         }
-        do {
+        let posted = await request(failing: {
+            wallPhotoPostError = FriendlyError.message(for: $0)
+        }) { client in
             let bytes = try PhotoPosts.buildEnvelope(
                 photoBlobIdHex: blobIdHex, caption: trimmedCaption,
                 identity: try activeIdentity())
             try await client.submitPhotoPost(bytes)
-        } catch {
-            wallPhotoPostError =
-                "Your photo is on the wall, but it was posted without its caption — the caption couldn't be saved. \(FriendlyError.message(for: error))"
         }
         await refreshPhotoPosts()
+        return posted
     }
 
     public func feedComments(for blobIdHex: String) -> [NodePhotoComment] {

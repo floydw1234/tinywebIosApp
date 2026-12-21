@@ -202,6 +202,10 @@ struct PhotoWallFeedView: View {
                     TextField("Add a caption (optional)", text: $captionDraft, axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.roundedBorder)
+                    if let postError = model.photoWall.wallPhotoPostError {
+                        Text(postError)
+                            .font(.subheadline).foregroundStyle(.red)
+                    }
                     Spacer()
                 }
                 .padding()
@@ -217,10 +221,12 @@ struct PhotoWallFeedView: View {
                             let pending = pendingImageData
                             let caption = captionDraft
                             Task {
-                                if let pending {
-                                    await model.photoWall.postWallPhoto(imageData: pending, caption: caption)
+                                // The sheet (and its caption) stays
+                                // until the box has the post.
+                                if let pending,
+                                   await model.photoWall.postWallPhoto(imageData: pending, caption: caption) {
+                                    showCaptionSheet = false
                                 }
-                                showCaptionSheet = false
                             }
                         }
                         .disabled(model.photoWall.isPostingWallPhoto || pendingImageData == nil)
