@@ -306,6 +306,12 @@ struct HouseRoomView: View {
         case .group(let groupId):
             if let group = model.messages.groups.first(where: { $0.group_id == groupId }) {
                 GroupThreadView(model: model, group: group)
+                    // Opening a group from the House is entering
+                    // the living room for badge purposes: the
+                    // living-room badge counts group messages, so
+                    // it clears here, where the chat is read, not
+                    // on the living-room hub that only links to it.
+                    .onAppear { model.enterHouseRoom(.livingRoom) }
             } else {
                 ContentUnavailableView(
                     "Group Unavailable", systemImage: "person.3.slash",
@@ -400,9 +406,12 @@ struct RoomBadge: View {
     }
 }
 
-/// Living room: the TV (Watch), the family bulletin
-/// (all-family group chat), the photo wall tile, and the
-/// other groups as a simple list.
+/// Living room: the TV (Watch), the group chat tile
+/// (the family bulletin at home, the Bulletin Board in a
+/// neighborhood), the photo wall tile, and the other groups
+/// as a simple list. The chat itself is never embedded here:
+/// the tile links to the one `GroupThreadView`, exactly as
+/// the photo wall tile links to the one photo feed.
 struct LivingRoomView: View {
     @ObservedObject var model: AppModel
 
@@ -421,7 +430,7 @@ struct LivingRoomView: View {
                 otherGroupsBar
             }
             if let bulletin = model.houseLayout.bulletin {
-                GroupThreadView(model: model, group: bulletin)
+                groupChatTile(bulletin: bulletin)
             } else {
                 ContentUnavailableView(
                     model.isClanFamily ? "No Bulletin Yet" : "No Family Chat Yet",
@@ -436,7 +445,36 @@ struct LivingRoomView: View {
         .background(AppBackground())
         .navigationTitle(NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily))
         .task { await model.photoWall.refreshPhotoPosts() }
-        .onAppear { model.enterHouseRoom(.livingRoom) }
+    }
+
+    /// The group chat as a tile, mirroring `photoWallTile`: a
+    /// link into the one chat surface (`GroupThreadView`, via
+    /// the House `.group` route the other groups already use),
+    /// carrying the living-room badge until the chat is opened.
+    /// One tile serves both scopes because this room does: at
+    /// home it is the family chat, in a neighborhood the
+    /// Bulletin Board.
+    private func groupChatTile(bulletin: NodeGroup) -> some View {
+        NavigationLink(value: model.destination(.group(bulletin.group_id))) {
+            HStack(spacing: 8) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                Text(groupChatTileTitle).bold()
+                Spacer()
+                RoomBadge(count: model.badge(for: .livingRoom))
+                Image(systemName: "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.top, 10)
+    }
+
+    private var groupChatTileTitle: String {
+        model.isClanFamily ? "Bulletin Board" : "Family Chat"
     }
 
     private var tvCard: some View {
