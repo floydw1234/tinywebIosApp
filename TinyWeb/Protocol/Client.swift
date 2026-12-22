@@ -2468,6 +2468,31 @@ public extension TinyWebClient {
         ))
     }
 
+    /// POST `/neighborhood/admit` on the hood dataset: the
+    /// neighborhood founder admits a household. The body is
+    /// self-verifying (founder member signature over the admit
+    /// digest); the admit endpoint is the only writer of the
+    /// pending admission row.
+    func admitNeighborhoodMember(
+        neighborhoodFounderPubkey: String,
+        householdFounderPubkey: String,
+        householdName: String,
+        admittedAt: UInt64,
+        admitSignature: String
+    ) async throws -> NeighborhoodMemberMutationResponse {
+        try await performJSON(makeRequest(
+            method: "POST", nodePath: "/neighborhood/admit",
+            body: jsonBody([
+                "neighborhood_founder_pubkey": neighborhoodFounderPubkey,
+                "household_founder_pubkey": householdFounderPubkey,
+                "household_name": householdName,
+                "admitted_at": admittedAt,
+                "admit_signature": admitSignature,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     /// POST `/neighborhood/invite` on the primary box (not hood-prefixed).
     func issueNeighborhoodInvite(body: [String: Any]) async throws -> NeighborhoodInviteIssueResponse {
         try await performJSON(makeRequest(
