@@ -109,12 +109,15 @@ struct NeighborhoodInviteCard: View {
 }
 
 /// The invite card for one neighborhood, once that neighborhood says
-/// this person may invite families to it.
+/// this person may invite families to it. The invite gate's single
+/// owner is `NeighborhoodMembersViewState.make` (via
+/// `hood.membersViewState(for: .frontDoor).canInvite`); this view
+/// reads that gate and does not re-implement it.
 struct NeighborhoodInviteIfAllowed: View {
     @ObservedObject var hood: NeighborhoodModel
 
     var body: some View {
-        if hood.neighborhoodCan.may(.approveFamilies) {
+        if hood.membersViewState(for: .frontDoor).canInvite {
             NeighborhoodInviteCard(hood: hood)
         }
     }

@@ -301,7 +301,6 @@ public enum NeighborhoodPolicy {
     /// screen only shows the read-only member list
     /// (`NeighborhoodMembersViewState` for `.neighborhoodHome`).
     public static func showsMembershipAtFrontDoor(isClan: Bool) -> Bool { isClan }
-    public static func showsMembershipOnHome(isClan: Bool) -> Bool { false }
     public static func showsMessages(isClan: Bool) -> Bool { true }
     public static func showsPhotoWall(isClan: Bool) -> Bool { true }
     public static func showsEvents(isClan: Bool) -> Bool { true }

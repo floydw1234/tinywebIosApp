@@ -1296,8 +1296,9 @@ final class FrontDoorAndBulletinTests: XCTestCase {
     func testMembershipLivesAtFrontDoorNotHome() {
         XCTAssertTrue(NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: true))
         XCTAssertFalse(NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: false))
-        XCTAssertFalse(NeighborhoodPolicy.showsMembershipOnHome(isClan: true))
-        XCTAssertFalse(NeighborhoodPolicy.showsMembershipOnHome(isClan: false))
+        // No home counterpart: the home exposes no management via
+        // `NeighborhoodMembersViewState` for `.neighborhoodHome`
+        // (see testMemberManagementStateOnlyAtFrontDoor below).
     }
 
     func testNeighborhoodBulletinReadsAsBulletinBoard() {
