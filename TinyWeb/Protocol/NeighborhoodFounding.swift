@@ -526,6 +526,29 @@ public enum NeighborhoodFoundingCrypto {
         )
     }
 
+    /// The neighborhood founder's admission signature: the same
+    /// admit digest and signing path as the founding
+    /// self-admission in `clanFoundSignatures`, over another
+    /// household's founder and name.
+    public static func admitSignature(
+        neighborhoodFounderHex: String,
+        householdFounderHex: String,
+        householdName: String,
+        admittedAt: UInt64,
+        signer: TinyWebIdentity
+    ) throws -> String {
+        guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
+              let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32 else {
+            throw NeighborhoodFoundingError.invalidPubkey
+        }
+        let digest = try Digests.neighborhoodAdmitDigest(
+            neighborhoodFounderPubkey: nf,
+            householdFounderPubkey: hf,
+            householdName: householdName,
+            admittedAt: admittedAt)
+        return try sign(digest: digest, identity: signer)
+    }
+
     public static func acceptSignature(
         neighborhoodFounderHex: String,
         householdFounderHex: String,

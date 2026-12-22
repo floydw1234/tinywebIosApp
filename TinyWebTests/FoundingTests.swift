@@ -487,6 +487,196 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertNil(sent["invited_household_name"])
         XCTAssertNil(sent["invited_household_founder_pubkey"])
     }
+
+    /// Hood founder admission (brief hood-founder-admission):
+    /// when the invite reply names the invited household, the
+    /// founder's app completes the approval in the same action —
+    /// exactly one admit POST to the hood dataset, with the admit
+    /// body fields. A reply naming no household makes no admit
+    /// call (see testInviteFromHomeUsesBoxURLOnlyNoNamePath).
+    @MainActor
+    func testInviteNamingHouseholdAdmitsInSameAction() async throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let invitedHex = String(repeating: "b", count: 64)
+        var calls: [String] = []
+        var admitBodies: [[String: Any]] = []
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                calls.append(path)
+                let reply: (status: Int, body: Data)
+                if path.hasSuffix("/d/hood/neighborhood/admit") {
+                    if let httpBody = request.httpBody,
+                       let body = (try? JSONSerialization.jsonObject(with: httpBody)) as? [String: Any] {
+                        admitBodies.append(body)
+                    }
+                    reply = (200, Data(#"{"status":"pending"}"#.utf8))
+                } else if path.hasSuffix("/d/hood/neighborhood/clan") {
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                } else if path.hasSuffix("/d/hood/neighborhood/members") {
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                } else if path.hasSuffix("/neighborhood/invite") {
+                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa","invited_household_founder_pubkey":"\#(invitedHex)","invited_household_name":"Joneses"}"#.utf8))
+                } else if path.hasSuffix("/frontdoor/inbox") {
+                    reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
+                } else if path.hasSuffix("/neighborhood/visits") {
+                    reply = (200, Data(#"{"visits":[]}"#.utf8))
+                } else if path.hasSuffix("/family/roles") {
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+                } else if path.hasSuffix("/household/config") {
+                    reply = (200, Data(#"{"household_name":"Smiths"}"#.utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
+                } else if path.hasSuffix("/users") {
+                    reply = (200, Data(#"{"users":[]}"#.utf8))
+                } else {
+                    reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
+                }
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [NeighborhoodMembership(
+                hoodBaseURLString: "https://home.test/api/d/hood",
+                neighborhoodName: "Hood", datasetName: "hood")])
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-invite-admit-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        await model.people.loadFamilyPermissions()
+        defer { withExtendedLifetime(model) {} }
+        let hood = try XCTUnwrap(
+            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood")?.hood)
+        calls = []
+        await hood.inviteFamilyToNeighborhood(
+            targetBoxURL: "https://target.test/api")
+        XCTAssertNil(hood.foundingError)
+        // Exactly one admission, to this hood's admit endpoint,
+        // carrying the admit body fields.
+        XCTAssertEqual(calls.filter { $0.hasSuffix("/neighborhood/admit") }.count, 1,
+                       "calls: \(calls)")
+        XCTAssertTrue(calls.contains("/api/d/hood/neighborhood/admit"), "calls: \(calls)")
+        let admit = try XCTUnwrap(admitBodies.first)
+        XCTAssertEqual(admitBodies.count, 1)
+        XCTAssertEqual(admit["neighborhood_founder_pubkey"] as? String, myHex)
+        XCTAssertEqual(admit["household_founder_pubkey"] as? String, invitedHex)
+        XCTAssertEqual(admit["household_name"] as? String, "Joneses")
+        XCTAssertNotNil(admit["admitted_at"])
+        XCTAssertEqual((admit["admit_signature"] as? String)?.count, 128)
+    }
+
+    /// Completion on load: a delivered outgoing invite naming a
+    /// household with no member row yet gets its admission when
+    /// the founder's app loads the hood — the retry for a
+    /// half-finished invite action.
+    @MainActor
+    func testLoadCompletesAdmissionForNamedDeliveredInvite() async throws {
+        let member = try SodiumKit.generateSignKeyPair()
+        let device = try SodiumKit.generateSignKeyPair()
+        let myHex = member.publicKey.twHex
+        let invitedHex = String(repeating: "b", count: 64)
+        var admitBodies: [[String: Any]] = []
+        let client = TinyWebClient(
+            configuration: TinyWebClientConfiguration(
+                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
+            transport: { request in
+                let path = request.url?.path ?? ""
+                let reply: (status: Int, body: Data)
+                if path.hasSuffix("/d/hood/neighborhood/admit") {
+                    if let httpBody = request.httpBody,
+                       let body = (try? JSONSerialization.jsonObject(with: httpBody)) as? [String: Any] {
+                        admitBodies.append(body)
+                    }
+                    reply = (200, Data(#"{"status":"pending"}"#.utf8))
+                } else if path.hasSuffix("/d/hood/neighborhood/clan") {
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                } else if path.hasSuffix("/d/hood/neighborhood/members") {
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                } else if path.hasSuffix("/frontdoor/inbox") {
+                    reply = (200, Data(#"{"incoming":[],"outgoing":[{"invite_id":"aa","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"hood","neighborhood_founder_pubkey":"\#(myHex)","invited_household_founder_pubkey":"\#(invitedHex)","invited_household_name":"Joneses","status":"delivered","transport":"direct"}]}"#.utf8))
+                } else if path.hasSuffix("/neighborhood/visits") {
+                    reply = (200, Data(#"{"visits":[]}"#.utf8))
+                } else if path.hasSuffix("/family/roles") {
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+                } else if path.hasSuffix("/household/config") {
+                    reply = (200, Data(#"{"household_name":"Smiths"}"#.utf8))
+                } else if path.hasSuffix("/family/visibility") {
+                    reply = (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
+                } else if path.hasSuffix("/family/monitoring") {
+                    reply = (200, Data(#"{"enabled":false}"#.utf8))
+                } else if path.hasSuffix("/users") {
+                    reply = (200, Data(#"{"users":[]}"#.utf8))
+                } else {
+                    reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
+                }
+                return (reply.body, HTTPURLResponse(
+                    url: request.url!, statusCode: reply.status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!)
+            },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+        let families = FamilyStore.inMemory(legacyStore: nil)
+        let meta = EnrollmentMeta(
+            displayName: "Me", deviceLabel: "Phone",
+            memberPubkey: myHex, devicePubkey: device.publicKey.twHex,
+            phase: .enrolled)
+        let record = FamilyRecord(
+            nodeURLString: "https://home.test/api", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: [NeighborhoodMembership(
+                hoodBaseURLString: "https://home.test/api/d/hood",
+                neighborhoodName: "Hood", datasetName: "hood")])
+        _ = try families.addFamily(record)
+        let manager = EnrollmentManager(
+            store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
+        let model = AppModel(
+            enrollmentManager: manager,
+            groupSessions: GroupSessionManager(
+                identityProvider: { try manager.identity() },
+                stateFileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("tw-load-admit-\(UUID().uuidString).json")),
+            configuration: client.configuration,
+            familyStore: families)
+        await model.bootstrap()
+        await model.people.loadFamilyPermissions()
+        defer { withExtendedLifetime(model) {} }
+        let hood = try XCTUnwrap(
+            model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood")?.hood)
+        admitBodies = []
+        await hood.loadNeighborhoodMembers()
+        XCTAssertNil(hood.foundingError)
+        XCTAssertEqual(admitBodies.count, 1)
+        let admit = try XCTUnwrap(admitBodies.first)
+        XCTAssertEqual(admit["neighborhood_founder_pubkey"] as? String, myHex)
+        XCTAssertEqual(admit["household_founder_pubkey"] as? String, invitedHex)
+        XCTAssertEqual(admit["household_name"] as? String, "Joneses")
+        XCTAssertNotNil(admit["admitted_at"])
+        XCTAssertEqual((admit["admit_signature"] as? String)?.count, 128)
+    }
 }
 
 final class RosterDigestTests: XCTestCase {
