@@ -190,7 +190,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             let sigs = try NeighborhoodFoundingCrypto.clanFoundSignatures(
                 identity: identity,
                 neighborhoodName: name,
-                foundingHouseholdName: household,
                 foundedAt: foundedAt)
             let reply = try await client.foundNeighborhood(
                 neighborhoodName: name,
@@ -245,7 +244,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             let acceptSig = try NeighborhoodFoundingCrypto.acceptSignature(
                 neighborhoodFounderHex: invite.neighborhood_founder_pubkey,
                 householdFounderHex: me,
-                householdName: invitedName,
                 acceptedAt: acceptedAt,
                 signer: identity)
             let reply = try await client.acceptFrontDoorInbox(

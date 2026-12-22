@@ -1007,11 +1007,10 @@ public enum Digests {
     }
 
     /// `SHA256("TWNBHADMIT\0" || nf (32) || hf (32) ||
-    /// admitted_at (u64 LE) || SHA256(household_name))`
+    /// admitted_at (u64 LE))`. Names no family: it may change its name.
     public static func neighborhoodAdmitDigest(
         neighborhoodFounderPubkey: Data,
         householdFounderPubkey: Data,
-        householdName: String,
         admittedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
@@ -1021,16 +1020,14 @@ public enum Digests {
             neighborhoodFounderPubkey,
             householdFounderPubkey,
             u64le(admittedAt),
-            sha256(Data(householdName.utf8)),
         ]))
     }
 
     /// `SHA256("TWNBHACCEPT\0" || nf (32) || hf (32) ||
-    /// accepted_at (u64 LE) || SHA256(household_name))`
+    /// accepted_at (u64 LE))`. Names no family: it may change its name.
     public static func neighborhoodAcceptDigest(
         neighborhoodFounderPubkey: Data,
         householdFounderPubkey: Data,
-        householdName: String,
         acceptedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
@@ -1040,7 +1037,6 @@ public enum Digests {
             neighborhoodFounderPubkey,
             householdFounderPubkey,
             u64le(acceptedAt),
-            sha256(Data(householdName.utf8)),
         ]))
     }
 

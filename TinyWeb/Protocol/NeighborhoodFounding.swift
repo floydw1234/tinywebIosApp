@@ -566,7 +566,6 @@ public enum NeighborhoodFoundingCrypto {
     public static func clanFoundSignatures(
         identity: TinyWebIdentity,
         neighborhoodName: String,
-        foundingHouseholdName: String,
         foundedAt: UInt64
     ) throws -> (found: String, admit: String, accept: String) {
         let founder = identity.member.publicKey
@@ -579,12 +578,10 @@ public enum NeighborhoodFoundingCrypto {
         let admitDigest = try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: founder,
             householdFounderPubkey: founder,
-            householdName: foundingHouseholdName,
             admittedAt: foundedAt)
         let acceptDigest = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: founder,
             householdFounderPubkey: founder,
-            householdName: foundingHouseholdName,
             acceptedAt: foundedAt)
         return (
             try sign(digest: foundDigest, identity: identity),
@@ -596,11 +593,10 @@ public enum NeighborhoodFoundingCrypto {
     /// The neighborhood founder's admission signature: the same
     /// admit digest and signing path as the founding
     /// self-admission in `clanFoundSignatures`, over another
-    /// household's founder and name.
+    /// household's founder.
     public static func admitSignature(
         neighborhoodFounderHex: String,
         householdFounderHex: String,
-        householdName: String,
         admittedAt: UInt64,
         signer: TinyWebIdentity
     ) throws -> String {
@@ -611,7 +607,6 @@ public enum NeighborhoodFoundingCrypto {
         let digest = try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: nf,
             householdFounderPubkey: hf,
-            householdName: householdName,
             admittedAt: admittedAt)
         return try sign(digest: digest, identity: signer)
     }
@@ -619,7 +614,6 @@ public enum NeighborhoodFoundingCrypto {
     public static func acceptSignature(
         neighborhoodFounderHex: String,
         householdFounderHex: String,
-        householdName: String,
         acceptedAt: UInt64,
         signer: TinyWebIdentity
     ) throws -> String {
@@ -630,7 +624,6 @@ public enum NeighborhoodFoundingCrypto {
         let digest = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: nf,
             householdFounderPubkey: hf,
-            householdName: householdName,
             acceptedAt: acceptedAt)
         return try sign(digest: digest, identity: signer)
     }
