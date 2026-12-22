@@ -93,9 +93,15 @@ public final class PhotoWallModel: ObservableObject, FeatureModel {
     /// `wallPhotoPostError` in plain words — never silent.
     ///
     /// True once the box has the post; the composer keeps the
-    /// caption (and stays open) until then. The caption is the
-    /// box's to judge: it goes whole, with no phone-side limit,
-    /// and a refusal is shown as the box worded it.
+    /// caption (and stays open) until then. This flow is the
+    /// single owner of a wall post, and it is two box writes:
+    /// `uploadBlob` announces the picture (which alone puts it
+    /// on the wall — `GET /photo-posts` lists live photo blobs,
+    /// caption or not) before the type-184 record carries the
+    /// caption, and the box offers no blob delete to roll the
+    /// first write back. So the caption is checked here, before
+    /// either write, against the one mirror of the box's rule
+    /// in `PhotoPosts`; an over-limit caption sends nothing.
     @discardableResult
     public func postWallPhoto(imageData: Data, caption: String) async -> Bool {
         guard !isPostingWallPhoto else { return false }
@@ -104,10 +110,14 @@ public final class PhotoWallModel: ObservableObject, FeatureModel {
                 "That photo couldn't be posted. \(FriendlyError.notPartOfFamily)"
             return false
         }
+        let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PhotoPosts.captionFits(trimmedCaption) else {
+            wallPhotoPostError = PhotoPosts.captionTooLongMessage
+            return false
+        }
         wallPhotoPostError = nil
         isPostingWallPhoto = true
         defer { isPostingWallPhoto = false }
-        let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let blobIdHex: String
         do {
             let jpeg = try PhotoWallImagePrep.prepareJPEG(from: imageData)
