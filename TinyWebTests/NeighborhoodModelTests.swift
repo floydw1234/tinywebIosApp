@@ -181,6 +181,40 @@ final class NeighborhoodModelTests: XCTestCase {
         XCTAssertNil(hood.neighborhoodMembersError)
     }
 
+    /// The neighborhood home shows the member families but
+    /// exposes no management; the Front Door exposes exactly the
+    /// gated management actions, through the same model state.
+    @MainActor
+    func testHomeShowsMembersWithoutManagementFrontDoorHasIt() async throws {
+        let box = PretendBox()
+        let (_, hood, me) = try await inANeighborhood(box)
+        box.answer(
+            "/d/hood/neighborhood/members",
+            "{\"capabilities\":{\"can_approve_families\":true},\"members\":[\(row(me, "Mine", #"{"can_remove":true,"can_withdraw":true}"#)),\(row(other, "Others", #"{"can_remove":true}"#))]}")
+        box.answer("/d/hood/neighborhood/visits", #"{"visits":[]}"#)
+        await hood.loadNeighborhoodMembers()
+
+        let home = hood.membersViewState(for: .neighborhoodHome)
+        XCTAssertEqual(home.members.map(\.household_name), ["Mine", "Others"])
+        XCTAssertFalse(home.showsManagement)
+        XCTAssertTrue(home.removableMembers.isEmpty)
+        XCTAssertFalse(home.canInvite)
+        XCTAssertFalse(home.canWithdraw)
+        XCTAssertNil(home.forgetButtonTitle)
+        for row in home.members { XCTAssertFalse(home.canRemove(row)) }
+
+        let door = hood.membersViewState(for: .frontDoor)
+        XCTAssertEqual(door.members.map(\.household_name), ["Mine", "Others"])
+        XCTAssertTrue(door.showsManagement)
+        XCTAssertEqual(door.removableMembers.map(\.household_name), ["Others"],
+                       "remove is for other families, never your own")
+        XCTAssertTrue(door.canRemove(try XCTUnwrap(door.members.last)))
+        XCTAssertFalse(door.canRemove(try XCTUnwrap(door.members.first)))
+        XCTAssertTrue(door.canInvite)
+        XCTAssertTrue(door.canWithdraw)
+        XCTAssertEqual(door.forgetButtonTitle, "Dissolve neighborhood")
+    }
+
     @MainActor
     func testAnsweringAKnock() async throws {
         let box = PretendBox()

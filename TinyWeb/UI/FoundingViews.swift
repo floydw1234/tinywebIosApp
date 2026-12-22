@@ -193,9 +193,53 @@ struct FrontDoorInboxCard: View {
 
 // MARK: - Neighborhood membership
 
+/// Read-only member list for the neighborhood home: who is in the
+/// neighborhood, and nothing to manage. Invite, remove, withdraw
+/// and dissolve/forget live at the Front Door
+/// (`NeighborhoodMembersCard`); the gates are owned by
+/// `NeighborhoodMembersViewState`, not by this view.
+struct NeighborhoodMemberListCard: View {
+    @ObservedObject var hood: NeighborhoodModel
+
+    private var state: NeighborhoodMembersViewState {
+        hood.membersViewState(for: .neighborhoodHome)
+    }
+
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Member families").font(.title3).bold()
+                if let err = hood.neighborhoodMembersError {
+                    Text(err).font(.footnote).foregroundStyle(.red)
+                }
+                if state.members.isEmpty {
+                    Text("No families on the member list yet.").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    ForEach(state.members) { row in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.household_name).font(.headline)
+                            Text(row.status).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .task { await hood.loadNeighborhoodMembers() }
+    }
+}
+
+/// Member-family management at the Front Door: the same member
+/// list, plus invite, remove, withdraw and dissolve/forget wired
+/// to the existing `NeighborhoodModel` actions. Which controls
+/// appear comes from `NeighborhoodMembersViewState` for the
+/// `.frontDoor` surface — no gate is re-implemented here.
 struct NeighborhoodMembersCard: View {
     @ObservedObject var hood: NeighborhoodModel
     @State private var showForgetConfirmation = false
+
+    private var state: NeighborhoodMembersViewState {
+        hood.membersViewState(for: .frontDoor)
+    }
 
     var body: some View {
         GlassCard {
@@ -207,19 +251,17 @@ struct NeighborhoodMembersCard: View {
                 if let note = hood.neighborhoodMembersNotice {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
-                if hood.neighborhoodMembers.isEmpty {
+                if state.members.isEmpty {
                     Text("No families on the member list yet.").font(.subheadline).foregroundStyle(.secondary)
                 } else {
-                    ForEach(hood.neighborhoodMembers) { row in
+                    ForEach(state.members) { row in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.household_name).font(.headline)
                                 Text(row.status).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if row.may(.remove),
-                               row.household_founder_pubkey != hood.myPubkeyHex,
-                               row.status == "active" || row.status == "pending" {
+                            if state.canRemove(row) {
                                 Button("Remove", role: .destructive) {
                                     Task { await hood.removeNeighborhoodFamily(row) }
                                 }
@@ -227,33 +269,36 @@ struct NeighborhoodMembersCard: View {
                         }
                     }
                 }
-                if hood.canWithdrawFromNeighborhood {
+                if state.canWithdraw {
                     Button("Withdraw our family") {
                         Task { await hood.withdrawFromNeighborhood() }
                     }
                     .buttonStyle(.glass)
                 }
-                // Local forget: always offered, even when the box no longer lists
-                // this family (then Withdraw never appears). It
-                // removes the neighborhood from this phone only;
-                // no box answer is needed for it to work.
-                Button(hood.forgetNeighborhoodButtonTitle, role: .destructive) {
-                    showForgetConfirmation = true
-                }
-                .buttonStyle(.glass)
-                .confirmationDialog(
-                    hood.forgetNeighborhoodButtonTitle,
-                    isPresented: $showForgetConfirmation,
-                    titleVisibility: .visible
-                ) {
-                    Button(hood.forgetNeighborhoodButtonTitle, role: .destructive) {
-                        Task { await hood.forgetNeighborhoodLocally() }
+                // Local forget: always offered at the Front Door,
+                // even when the box no longer lists this family
+                // (then Withdraw never appears). It removes the
+                // neighborhood from this phone only; no box answer
+                // is needed for it to work.
+                if let forgetTitle = state.forgetButtonTitle {
+                    Button(forgetTitle, role: .destructive) {
+                        showForgetConfirmation = true
                     }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.")
+                    .buttonStyle(.glass)
+                    .confirmationDialog(
+                        forgetTitle,
+                        isPresented: $showForgetConfirmation,
+                        titleVisibility: .visible
+                    ) {
+                        Button(forgetTitle, role: .destructive) {
+                            Task { await hood.forgetNeighborhoodLocally() }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.")
+                    }
                 }
-                if hood.neighborhoodCan.may(.approveFamilies) {
+                if state.canInvite {
                     NeighborhoodInviteCard(hood: hood)
                 }
             }

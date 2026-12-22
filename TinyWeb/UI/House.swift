@@ -295,9 +295,11 @@ public enum NeighborhoodPolicy {
         isClan ? "Bulletin Board" : "Living Room"
     }
 
-    /// Membership (member families, invite, remove, withdraw)
-    /// lives at the Front Door — join + founder inbox +
-    /// membership — never on the home screen.
+    /// Membership management (invite, remove, withdraw,
+    /// dissolve/forget) lives at the Front Door — join + founder
+    /// inbox + membership — never on the home screen. The home
+    /// screen only shows the read-only member list
+    /// (`NeighborhoodMembersViewState` for `.neighborhoodHome`).
     public static func showsMembershipAtFrontDoor(isClan: Bool) -> Bool { isClan }
     public static func showsMembershipOnHome(isClan: Bool) -> Bool { false }
     public static func showsMessages(isClan: Bool) -> Bool { true }
