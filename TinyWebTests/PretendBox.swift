@@ -11,7 +11,6 @@ final class PretendBox: @unchecked Sendable {
     private var _sent: [(what: String, body: Data)] = []
     private var _asked: [String] = []
     private var _replies: [String: (Int, Data)] = [:]
-    private var _refusedContent: [UInt32: (Int, Data)] = [:]
 
     private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
     /// Paths that answer 500.
@@ -33,15 +32,6 @@ final class PretendBox: @unchecked Sendable {
         locked { _replies[what] = (status, Data(json.utf8)) }
     }
 
-    /// What `POST /content/submit` answers for one envelope
-    /// content type; other types on that path answer as usual.
-    /// The box judges each record type on its own, so a test can
-    /// refuse just that type (e.g. a too-long photo caption)
-    /// while the blob announcement before it still goes through.
-    func refuseContent(type: UInt32, _ status: Int, _ json: String) {
-        locked { _refusedContent[type] = (status, Data(json.utf8)) }
-    }
-
     private func handle(_ request: URLRequest) -> (Int, Data) {
         let path = String((request.url?.path ?? "").dropFirst("/api".count))
         let method = request.httpMethod ?? "GET"
@@ -50,11 +40,6 @@ final class PretendBox: @unchecked Sendable {
             if _broken.contains(path) { return (500, Data(#"{"error":"broken"}"#.utf8)) }
             if method != "GET" {
                 _sent.append(("\(method) \(path)", request.httpBody ?? Data()))
-                if path == "/content/submit",
-                   let envelope = try? Envelope(decoding: request.httpBody ?? Data()),
-                   let refusal = _refusedContent[envelope.header.contentType] {
-                    return refusal
-                }
                 return _replies["\(method) \(path)"] ?? (200, Data(#"{"ok":true}"#.utf8))
             }
             if let answer = _answers[path] { return (200, answer) }

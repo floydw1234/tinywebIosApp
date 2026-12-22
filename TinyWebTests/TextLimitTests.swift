@@ -3,7 +3,10 @@ import XCTest
 @testable import TinyWeb
 
 /// The box alone says how long a text may be. The phone sends what was
-/// typed, whole, and shows the box's answer (William, Dec 19, 2026).
+/// typed, whole, and shows the box's answer (William, Dec 19, 2026) —
+/// except the photo caption, which the wall checks against the one
+/// mirror of the box's rule before sending anything, because the
+/// picture itself would otherwise already be on the wall.
 final class TextLimitTests: XCTestCase {
     private let photo = String(repeating: "ab", count: 32)
     private let session = String(repeating: "cd", count: 16)
@@ -71,25 +74,59 @@ final class TextLimitTests: XCTestCase {
         XCTAssertEqual(model.photoWall.feedCommentErrors[photo], "That comment is too long.")
     }
 
-    /// The caption rides the photo-post record (type 184) after
-    /// the picture itself; only that record is refused here.
+    /// Over the box's caption limit, nothing is sent at all:
+    /// the blob announcement alone would put the photo on the
+    /// wall, so the post is held back before either box write.
     @MainActor
     func testAPhotoCaption() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
         try box.answer("/photo-posts", "posts", [NodePhotoPost]())
-        box.refuseContent(
-            type: TinyWebContentType.photoPost, 400,
-            #"{"error":"That caption is too long.","code":"too_long"}"#)
         let picture = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
             .pngData { context in context.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
         let went = await model.photoWall.postWallPhoto(imageData: picture, caption: long)
         XCTAssertFalse(went, "the caption stays in the box it was typed in")
-        let bodies = box.sent.filter { $0.what == "POST /content/submit" }
-        XCTAssertEqual(bodies.count, 2, "the picture is announced, then its caption is judged")
-        XCTAssertEqual(
-            try PhotoPosts.payload(inEnvelopeBytes: XCTUnwrap(bodies.last).body).caption, long)
+        XCTAssertTrue(
+            box.sent.isEmpty,
+            "no announcement, blob upload, or post record is issued")
+        XCTAssertTrue(model.photoWall.wallPosts.isEmpty)
         XCTAssertEqual(model.photoWall.wallPhotoPostError, "That caption is too long.")
+    }
+
+    /// The box judges captions by UTF-8 bytes, not characters:
+    /// 1,001 two-byte characters are over its 2,000-byte limit.
+    @MainActor
+    func testAPhotoCaptionOverTheLimitInBytesNotCharacters() async throws {
+        let box = PretendBox()
+        let model = try await box.phone().model
+        try box.answer("/photo-posts", "posts", [NodePhotoPost]())
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
+            .pngData { context in context.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+        let caption = String(repeating: "é", count: 1_001)
+        let went = await model.photoWall.postWallPhoto(imageData: picture, caption: caption)
+        XCTAssertFalse(went)
+        XCTAssertTrue(box.sent.isEmpty)
+        XCTAssertEqual(model.photoWall.wallPhotoPostError, "That caption is too long.")
+    }
+
+    /// A caption at the box's 2,000-byte limit posts as today:
+    /// announcement, blob upload, then the type-184 record
+    /// carrying the caption whole.
+    @MainActor
+    func testAPhotoCaptionAtTheLimitPostsWithItsCaption() async throws {
+        let box = PretendBox()
+        let model = try await box.phone().model
+        try box.answer("/photo-posts", "posts", [NodePhotoPost]())
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
+            .pngData { context in context.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+        let caption = String(repeating: "a", count: 2_000)
+        let went = await model.photoWall.postWallPhoto(imageData: picture, caption: caption)
+        XCTAssertTrue(went)
+        XCTAssertNil(model.photoWall.wallPhotoPostError)
+        XCTAssertEqual(box.sent.count, 3, "announcement, blob upload, then the post record")
+        XCTAssertEqual(
+            try PhotoPosts.payload(inEnvelopeBytes: XCTUnwrap(box.sent.last).body).caption,
+            caption)
     }
 
     @MainActor

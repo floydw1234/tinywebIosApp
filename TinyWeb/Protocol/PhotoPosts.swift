@@ -96,6 +96,24 @@ public struct NodePhotoPost: Codable, Equatable, Identifiable {
 /// record is carried in the clear and the envelope is signed by
 /// the DEVICE key, mirroring the photo-comment path.
 public enum PhotoPosts {
+    /// The box's caption limit, mirrored here — the box owns the
+    /// rule and this is its one mirror on the phone. On the box,
+    /// `CAPTION` in `rust/src/photoposts.rs` is
+    /// `Length::Bytes(2_000)`, `TextLimit::check` in
+    /// `rust/src/content/mod.rs` judges the caption's UTF-8 byte
+    /// count, and `parse_photo_post_payload` enforces it on the
+    /// type-184 record; the box's refusal reads
+    /// "That caption is too long." The wall checks this before
+    /// sending anything, because the blob announcement that
+    /// precedes the record already puts the photo on the wall.
+    public static let captionByteLimit = 2_000
+    public static let captionTooLongMessage = "That caption is too long."
+
+    /// True when the box would accept this caption.
+    public static func captionFits(_ caption: String) -> Bool {
+        caption.utf8.count <= captionByteLimit
+    }
+
     /// Canonical JSON bytes for a post payload (sorted keys):
     /// the one construction path for a payload — it derives the
     /// post id, computes the TWPOST digest and signs it with the
