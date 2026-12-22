@@ -179,8 +179,18 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(again, .suppressDuplicate(callId: callId))
 
         // CallKit's end reaches B's call, and the call screen clears.
+        // `onEnd` is fire-and-forget — the CallKit delegate it serves
+        // cannot await — so the end lands through two unstructured
+        // tasks and an awaited decline signal before `teardownCall`
+        // idles B's phase and `PhoneModel` clears `callModel`. Wait
+        // for that state itself instead of assuming the chain
+        // finishes within a fixed sleep; the deadline only bounds
+        // the failure, so an end that never lands still fails here.
         phone.voIPPushManager.onEnd?(callId)
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        let deadline = Date().addingTimeInterval(5)
+        while phone.callModel != nil, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
         XCTAssertNil(phone.callModel)
     }
 
