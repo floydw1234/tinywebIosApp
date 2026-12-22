@@ -303,6 +303,8 @@ final class FoundingRecordTests: XCTestCase {
     func testAcceptInboxCreatesClanRecord() async throws {
         var answer = #"{"status":"accepted"}"#
         var readNeighborhood = false
+        var sent: [String: Any]?
+        var rolesStatus = 200
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
@@ -315,9 +317,14 @@ final class FoundingRecordTests: XCTestCase {
                 if path.contains("/d/hood-1/") { readNeighborhood = true }
                 let reply: (status: Int, body: Data)
                 if path.hasSuffix("/frontdoor/inbox/accept") {
+                    sent = request.httpBody.flatMap {
+                        (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
+                    }
+                    reply = (200, Data(answer.utf8))
+                } else if path.hasSuffix("/frontdoor/inbox/decline") {
                     reply = (200, Data(answer.utf8))
                 } else if path.hasSuffix("/family/roles") {
-                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+                    reply = (rolesStatus, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
                 } else if path.hasSuffix("/household/config") {
                     reply = (200, Data(#"{"household_name":"House B"}"#.utf8))
                 } else if path.hasSuffix("/family/visibility") {
@@ -363,7 +370,15 @@ final class FoundingRecordTests: XCTestCase {
             neighborhood_dataset: "hood",
             invited_household_name: "House B")
         let activeBefore = model.activeFamilyId
+        rolesStatus = 500
         await model.frontDoor.acceptFrontDoorInvite(invite)
+        XCTAssertNotNil(model.frontDoor.foundingError)
+        XCTAssertNil(sent, "nothing is signed from a list the box did not confirm")
+        rolesStatus = 200
+        await model.frontDoor.acceptFrontDoorInvite(invite)
+        let roster = try XCTUnwrap(sent?["family_roster"] as? [String: Any])
+        XCTAssertEqual(roster["member_pubkeys"] as? [String], [myHex])
+        XCTAssertEqual((roster["signature"] as? String)?.count, 128)
         XCTAssertEqual(model.frontDoor.foundingError, "The box did not confirm where the neighborhood is.")
         XCTAssertTrue(model.activeFamilyNeighborhoodMemberships.isEmpty, "never guessed")
 
@@ -385,6 +400,50 @@ final class FoundingRecordTests: XCTestCase {
             model.activeFamilyNeighborhoodMemberships.first?.hoodBaseURLString,
             "https://home.test/api/d/hood-1")
         XCTAssertNil(model.frontDoor.foundingError)
+
+        // Accepted before the neighborhood's founder approved the family.
+        answer = #"{"status":"awaiting_founder","member":null,"neighborhood_dataset":"hood-2","synced":false}"#
+        await model.frontDoor.acceptFrontDoorInvite(invite)
+        XCTAssertEqual(
+            model.frontDoor.foundingNotice,
+            "You accepted “Maple”. It opens once its founder approves your family.")
+        XCTAssertEqual(model.activeFamilyNeighborhoodMemberships.count, 2)
+
+        // Taken back: only the one the box names goes.
+        answer = #"{"status":"declined","neighborhood_dataset":"hood-2","cleanup":{"hood_pending_deleted":true,"founder_inbox_marked":null}}"#
+        await model.frontDoor.declineFrontDoorInvite(invite)
+        XCTAssertNil(model.frontDoor.foundingError)
+        XCTAssertEqual(
+            model.activeFamilyNeighborhoodMemberships.map(\.hoodBaseURLString),
+            ["https://home.test/api/d/hood-1"])
+    }
+
+    func testReceivedInviteOffersWhatCanStillBeDone() {
+        func invite(_ status: String?) -> FrontDoorInvite {
+            FrontDoorInvite(
+                invite_id: "aa", neighborhood_name: "Maple",
+                neighborhood_founder_pubkey: "bb", invited_household_name: "Joneses",
+                status: status)
+        }
+        let saved = [NeighborhoodMembership(
+            hoodBaseURLString: "https://home.test/api/d/hood-1", neighborhoodName: "Maple")]
+        XCTAssertEqual(
+            InviteAnswers.of(invite("pending"), saved: []),
+            InviteAnswers(accept: "Accept", decline: "Decline"))
+        XCTAssertEqual(
+            InviteAnswers.of(invite("awaiting_founder"), saved: saved),
+            InviteAnswers(accept: nil, decline: "Take back"))
+        XCTAssertEqual(
+            InviteAnswers.of(invite("accepted"), saved: []),
+            InviteAnswers(accept: "Add to this phone", decline: nil), "the reply was lost")
+        for (status, memberships) in [("accepted", saved), ("declined", []), ("expired", [])] {
+            XCTAssertEqual(
+                InviteAnswers.of(invite(status), saved: memberships),
+                InviteAnswers(accept: nil, decline: nil), status)
+        }
+        XCTAssertEqual(
+            invite("awaiting_founder").statusText(received: false),
+            "Joneses accepted. Approve them to let them in.")
     }
 
     /// Box-URL only (Williams decision, Dec 15, 2026): the invite
@@ -599,6 +658,18 @@ final class FoundingRecordTests: XCTestCase {
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
         let invitedHex = String(repeating: "b", count: 64)
+        let acceptedFirstHex = String(repeating: "c", count: 64)
+        let byLinkHex = String(repeating: "d", count: 64)
+        let elsewhereHex = String(repeating: "e", count: 64)
+        func sent(_ id: String, _ dataset: String, _ family: String, _ status: String, _ transport: String) -> String {
+            #"{"invite_id":"\#(id)","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"\#(dataset)","neighborhood_founder_pubkey":"\#(myHex)","invited_household_founder_pubkey":"\#(family)","invited_household_name":"Joneses","status":"\#(status)","transport":"\#(transport)"}"#
+        }
+        let outgoing = [
+            sent("aa", "hood", invitedHex, "delivered", "direct"),
+            sent("ab", "hood", acceptedFirstHex, "awaiting_founder", "direct"),
+            sent("ac", "hood", byLinkHex, "awaiting_founder", "words"),
+            sent("ad", "elm", elsewhereHex, "delivered", "direct"),
+        ].joined(separator: ",")
         var admitBodies: [[String: Any]] = []
         let client = TinyWebClient(
             configuration: TinyWebClientConfiguration(
@@ -617,7 +688,7 @@ final class FoundingRecordTests: XCTestCase {
                 } else if path.hasSuffix("/d/hood/neighborhood/members") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
-                    reply = (200, Data(#"{"incoming":[],"outgoing":[{"invite_id":"aa","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"hood","neighborhood_founder_pubkey":"\#(myHex)","invited_household_founder_pubkey":"\#(invitedHex)","invited_household_name":"Joneses","status":"delivered","transport":"direct"}]}"#.utf8))
+                    reply = (200, Data(#"{"incoming":[],"outgoing":[\#(outgoing)]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/visits") {
                     reply = (200, Data(#"{"visits":[]}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
@@ -669,13 +740,24 @@ final class FoundingRecordTests: XCTestCase {
         admitBodies = []
         await hood.loadNeighborhoodMembers()
         XCTAssertNil(hood.foundingError)
-        XCTAssertEqual(admitBodies.count, 1)
+        XCTAssertEqual(
+            admitBodies.map { $0["household_founder_pubkey"] as? String },
+            [invitedHex, acceptedFirstHex],
+            "one sent by link waits for the founder's tap, and one to another neighborhood is not let in here")
         let admit = try XCTUnwrap(admitBodies.first)
         XCTAssertEqual(admit["neighborhood_founder_pubkey"] as? String, myHex)
         XCTAssertEqual(admit["household_founder_pubkey"] as? String, invitedHex)
         XCTAssertEqual(admit["household_name"] as? String, "Joneses")
         XCTAssertNotNil(admit["admitted_at"])
         XCTAssertEqual((admit["admit_signature"] as? String)?.count, 128)
+
+        let asked = try XCTUnwrap(JSONDecoder().decode(
+            [FrontDoorInvite].self, from: Data("[\(outgoing)]".utf8)).first { $0.invite_id == "ac" })
+        admitBodies = []
+        await model.frontDoor.approveFamily(asked)
+        XCTAssertNil(model.frontDoor.foundingError)
+        XCTAssertEqual(
+            admitBodies.filter { $0["household_founder_pubkey"] as? String == byLinkHex }.count, 1)
     }
 }
 

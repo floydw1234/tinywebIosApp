@@ -26,6 +26,22 @@ public final class RosterPushModel: ObservableObject, NeighborhoodSigning {
     /// (409), so two pushes in the same second must not collide.
     private var lastRosterUpdatedAt: UInt64 = 0
 
+    private func nextRosterStamp() -> UInt64 {
+        lastRosterUpdatedAt = max(UInt64(Date().timeIntervalSince1970), lastRosterUpdatedAt + 1)
+        return lastRosterUpdatedAt
+    }
+
+    /// The family's signed roster to send with an acceptance, built from
+    /// roles asked of the box just now. Throws when they cannot be read:
+    /// a roster is never signed from an old list.
+    func freshSignedRoster(
+        client: TinyWebClient, identity: TinyWebIdentity
+    ) async throws -> [String: Any] {
+        let roles = try await client.getFamilyRoles()
+        return try FamilyRosterBuilder.signedRoster(
+            identity: identity, roles: roles, updatedAt: nextRosterStamp())
+    }
+
     /// Pushes the current home-family roster to every neighborhood
     /// the family belongs to, signed with the founder member key
     /// (`POST /neighborhood/roster` on each hood dataset). Founder
@@ -56,9 +72,7 @@ public final class RosterPushModel: ObservableObject, NeighborhoodSigning {
             rosterPushError = "Your family changed, but the neighborhood roster could not be updated: \(loadError) Tap Retry to push it again."
             return
         }
-        let now = UInt64(Date().timeIntervalSince1970)
-        let updatedAt = max(now, lastRosterUpdatedAt + 1)
-        lastRosterUpdatedAt = updatedAt
+        let updatedAt = nextRosterStamp()
         let body: [String: Any]
         do {
             body = try FamilyRosterBuilder.body(

@@ -173,6 +173,70 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
     }
 }
 
+extension FrontDoorInvite {
+    /// The family accepted, and the neighborhood's founder has not
+    /// approved it yet.
+    public var awaitsFounder: Bool { status == FrontDoorInboxActionResponse.awaitingFounder }
+
+    public var isAnswerable: Bool {
+        status == nil || status == "pending" || status == "delivered"
+    }
+
+    /// The neighborhood's name on the box that founded it.
+    public var foundingDataset: String {
+        neighborhood_dataset ?? NeighborhoodFoundingURLs.defaultDatasetName
+    }
+
+    /// Where the invitation stands, in plain words, for the family that
+    /// `received` it or the one that sent it.
+    public func statusText(received: Bool) -> String? {
+        let named = invited_household_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let family = named.isEmpty ? "The other family" : named
+        switch status {
+        case "pending":
+            return received ? "Waiting for your answer." : "Not delivered yet. Share its link and three words."
+        case "delivered":
+            return received ? "Waiting for your answer." : "Delivered. Waiting for \(family) to answer."
+        case FrontDoorInboxActionResponse.awaitingFounder:
+            return received
+                ? "You accepted. Waiting for the neighborhood's founder to approve your family."
+                : "\(family) accepted. Approve them to let them in."
+        case "accepted": return received ? "You joined." : "\(family) joined."
+        case "declined": return received ? "You declined." : "\(family) declined."
+        case "burned": return "Closed after too many wrong tries at the words."
+        case "expired": return "Expired."
+        case "cancelled": return "Cancelled."
+        default: return status
+        }
+    }
+}
+
+/// The buttons a received invitation offers; nil where there is none.
+public struct InviteAnswers: Equatable {
+    public var accept: String?
+    public var decline: String?
+
+    public init(accept: String?, decline: String?) {
+        self.accept = accept
+        self.decline = decline
+    }
+
+    public static func of(
+        _ invite: FrontDoorInvite, saved: [NeighborhoodMembership]
+    ) -> InviteAnswers {
+        if invite.isAnswerable { return InviteAnswers(accept: "Accept", decline: "Decline") }
+        guard invite.awaitsFounder || invite.status == "accepted" else {
+            return InviteAnswers(accept: nil, decline: nil)
+        }
+        // Not on this phone: the box took the acceptance but its answer
+        // never arrived. Accepting again gets the same answer.
+        let isSaved = saved.contains { $0.neighborhoodName == invite.neighborhood_name }
+        return InviteAnswers(
+            accept: isSaved ? nil : "Add to this phone",
+            decline: invite.awaitsFounder ? "Take back" : nil)
+    }
+}
+
 public struct FrontDoorInboxResponse: Codable, Equatable {
     public var incoming: [FrontDoorInvite]
     public var outgoing: [FrontDoorInvite]
@@ -194,13 +258,16 @@ public struct FrontDoorInboxResponse: Codable, Equatable {
 }
 
 public struct FrontDoorInboxActionResponse: Codable, Equatable {
+    /// The `status` of an acceptance the neighborhood's founder has yet
+    /// to approve.
+    public static let awaitingFounder = "awaiting_founder"
+
     public var status: String?
     /// After accepting: this box's own name for the neighborhood, and
-    /// whether it has arrived from the founding box yet.
+    /// whether it has arrived from the founding box yet. After taking an
+    /// acceptance back: the neighborhood given up.
     public var neighborhood_dataset: String?
     public var synced: Bool?
-    public var member: NeighborhoodMemberRow?
-    public var cleanup: [String: Bool]?
     public var error: String?
 }
 
@@ -677,8 +744,20 @@ public enum FamilyRosterBuilder {
         roles: [FamilyMemberRole],
         updatedAt: UInt64
     ) throws -> [String: Any] {
-        let founderHex = identity.memberPubkeyHex
-        let members = try memberPubkeys(roles: roles, founderHex: founderHex)
+        [
+            "household_founder_pubkey": identity.memberPubkeyHex,
+            "family_roster": try signedRoster(
+                identity: identity, roles: roles, updatedAt: updatedAt),
+        ]
+    }
+
+    /// `family_roster` itself, as a push and an acceptance both carry it.
+    public static func signedRoster(
+        identity: TinyWebIdentity,
+        roles: [FamilyMemberRole],
+        updatedAt: UInt64
+    ) throws -> [String: Any] {
+        let members = try memberPubkeys(roles: roles, founderHex: identity.memberPubkeyHex)
         let digest = try Digests.neighborhoodRosterDigest(
             householdFounderPubkey: identity.member.publicKey,
             memberPubkeys: members,
@@ -686,12 +765,9 @@ public enum FamilyRosterBuilder {
         let signature = try NeighborhoodFoundingCrypto.sign(
             digest: digest, identity: identity)
         return [
-            "household_founder_pubkey": founderHex,
-            "family_roster": [
-                "member_pubkeys": members.map { $0.twHex },
-                "updated_at": updatedAt,
-                "signature": signature,
-            ] as [String: Any],
+            "member_pubkeys": members.map { $0.twHex },
+            "updated_at": updatedAt,
+            "signature": signature,
         ]
     }
 }

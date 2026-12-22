@@ -175,19 +175,31 @@ struct FrontDoorInboxCard: View {
                 Text("Member families: \(members.map(\.household_name).joined(separator: ", "))")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let status = invite.status {
-                Text("Status: \(status)").font(.caption)
+            if let status = invite.statusText(received: incoming) {
+                Text(status).font(.caption)
             }
             if incoming {
+                let answers = InviteAnswers.of(
+                    invite, saved: model.activeFamilyNeighborhoodMemberships)
                 HStack {
-                    Button("Accept") {
-                        Task { await model.frontDoor.acceptFrontDoorInvite(invite) }
+                    if let accept = answers.accept {
+                        Button(accept) {
+                            Task { await model.frontDoor.acceptFrontDoorInvite(invite) }
+                        }
+                        .buttonStyle(.glassProminent)
                     }
-                    .buttonStyle(.glassProminent)
-                    Button("Decline", role: .destructive) {
-                        Task { await model.frontDoor.declineFrontDoorInvite(invite) }
+                    if let decline = answers.decline {
+                        Button(decline, role: .destructive) {
+                            Task { await model.frontDoor.declineFrontDoorInvite(invite) }
+                        }
                     }
                 }
+            } else if invite.awaitsFounder {
+                Button("Approve \(invite.invited_household_name ?? "this family")") {
+                    Task { await model.frontDoor.approveFamily(invite) }
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(model.frontDoor.isFoundingBusy)
             }
         }
         .padding(.vertical, 4)

@@ -2565,11 +2565,14 @@ public extension TinyWebClient {
         ))
     }
 
-    /// POST `/frontdoor/inbox/accept`
+    /// POST `/frontdoor/inbox/accept`, with the family's signed roster
+    /// (`FamilyRosterBuilder.signedRoster`) so the neighborhood knows who
+    /// lives there from the start.
     func acceptFrontDoorInbox(
         inviteId: String,
         acceptedAt: UInt64,
-        acceptSignature: String
+        acceptSignature: String,
+        familyRoster: [String: Any]
     ) async throws -> FrontDoorInboxActionResponse {
         try await performJSON(makeRequest(
             method: "POST", nodePath: "/frontdoor/inbox/accept",
@@ -2577,6 +2580,7 @@ public extension TinyWebClient {
                 "invite_id": inviteId,
                 "accepted_at": acceptedAt,
                 "accept_signature": acceptSignature,
+                "family_roster": familyRoster,
             ]),
             contentType: "application/json", signed: true
         ))
