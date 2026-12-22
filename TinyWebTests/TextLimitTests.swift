@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import TinyWeb
 
@@ -68,6 +69,27 @@ final class TextLimitTests: XCTestCase {
         let went = await model.photoWall.sendFeedComment(blobIdHex: photo, text: long)
         XCTAssertFalse(went)
         XCTAssertEqual(model.photoWall.feedCommentErrors[photo], "That comment is too long.")
+    }
+
+    /// The caption rides the photo-post record (type 184) after
+    /// the picture itself; only that record is refused here.
+    @MainActor
+    func testAPhotoCaption() async throws {
+        let box = PretendBox()
+        let model = try await box.phone().model
+        try box.answer("/photo-posts", "posts", [NodePhotoPost]())
+        box.refuseContent(
+            type: TinyWebContentType.photoPost, 400,
+            #"{"error":"That caption is too long.","code":"too_long"}"#)
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
+            .pngData { context in context.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+        let went = await model.photoWall.postWallPhoto(imageData: picture, caption: long)
+        XCTAssertFalse(went, "the caption stays in the box it was typed in")
+        let bodies = box.sent.filter { $0.what == "POST /content/submit" }
+        XCTAssertEqual(bodies.count, 2, "the picture is announced, then its caption is judged")
+        XCTAssertEqual(
+            try PhotoPosts.payload(inEnvelopeBytes: XCTUnwrap(bodies.last).body).caption, long)
+        XCTAssertEqual(model.photoWall.wallPhotoPostError, "That caption is too long.")
     }
 
     @MainActor
