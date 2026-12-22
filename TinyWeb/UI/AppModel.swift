@@ -1912,9 +1912,17 @@ public final class AppModel: ObservableObject {
         guard activeFamilyId != nil else { return [] }
         let known = knownDevices(forMemberHex: memberHex)
         if !known.isEmpty { return known }
-        if householdMembers.isEmpty {
-            await loadHouseholdMembers()
-        }
+        // Cache miss: the roster may have changed since it was last
+        // loaded — this member may have joined after that load, so a
+        // non-empty roster proves nothing about them. Reload once
+        // through the cache's sole writer and look again. Exactly
+        // once per lookup: no loop, no poll. A second miss (or a
+        // failed reload, surfaced via `warningMessage` by
+        // `loadHouseholdMembers`) returns empty and the caller
+        // refuses the call honestly. In a clan family
+        // `loadHouseholdMembers` keeps its `isClanFamily` guard and
+        // does not fetch, so this still returns empty there.
+        await loadHouseholdMembers()
         return knownDevices(forMemberHex: memberHex)
     }
 
