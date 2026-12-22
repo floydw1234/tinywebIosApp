@@ -52,6 +52,22 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         neighborhoodMembers.contains { $0.status == "active" && $0.may(.withdraw) }
     }
 
+    /// Which surface is asking for the member list. The neighborhood
+    /// home only shows who is in the neighborhood; management
+    /// (invite, remove, withdraw, dissolve/forget) lives at the
+    /// Front Door.
+    public func membersViewState(
+        for surface: NeighborhoodMembersSurface
+    ) -> NeighborhoodMembersViewState {
+        NeighborhoodMembersViewState.make(
+            members: neighborhoodMembers,
+            neighborhoodCan: neighborhoodCan,
+            myPubkeyHex: myPubkeyHex,
+            canWithdraw: canWithdrawFromNeighborhood,
+            forgetButtonTitle: forgetNeighborhoodButtonTitle,
+            surface: surface)
+    }
+
     /// Published so the Street redraws when the clan config lands
     /// after the roster in `loadNeighborhoodMembers()`: without a
     /// change notice the first paint keeps the stale title and can
@@ -463,5 +479,75 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         } ?? "The neighborhood has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
         host?.familyDoor?.forget(membership, notice: notice)
         await bestEffort()
+    }
+}
+
+/// Where a member-families list is being shown.
+public enum NeighborhoodMembersSurface: Equatable {
+    case neighborhoodHome
+    case frontDoor
+}
+
+/// What one surface may show or do with the member families. Pure
+/// and total, mirroring `FrontDoorInboxViewModel`: the gates that
+/// used to live inline in `NeighborhoodMembersCard`'s view body
+/// (per-row remove, withdraw, invite, dissolve/forget title) live
+/// here, owned by the neighborhood model surface, so the home and
+/// the Front Door cannot drift apart. The actions themselves stay
+/// on `NeighborhoodModel` (`inviteFamilyToNeighborhood`,
+/// `removeNeighborhoodFamily`, `withdrawFromNeighborhood`,
+/// `forgetNeighborhoodLocally`) — this state only decides which
+/// controls a surface exposes.
+public struct NeighborhoodMembersViewState: Equatable {
+    public var members: [NeighborhoodMemberRow]
+    public var removableMembers: [NeighborhoodMemberRow]
+    public var canInvite: Bool
+    public var canWithdraw: Bool
+    public var forgetButtonTitle: String?
+    public var showsManagement: Bool
+
+    public init(
+        members: [NeighborhoodMemberRow],
+        removableMembers: [NeighborhoodMemberRow],
+        canInvite: Bool, canWithdraw: Bool,
+        forgetButtonTitle: String?, showsManagement: Bool
+    ) {
+        self.members = members
+        self.removableMembers = removableMembers
+        self.canInvite = canInvite
+        self.canWithdraw = canWithdraw
+        self.forgetButtonTitle = forgetButtonTitle
+        self.showsManagement = showsManagement
+    }
+
+    public func canRemove(_ row: NeighborhoodMemberRow) -> Bool {
+        removableMembers.contains(row)
+    }
+
+    public static func make(
+        members: [NeighborhoodMemberRow],
+        neighborhoodCan: Capabilities,
+        myPubkeyHex: String?,
+        canWithdraw: Bool,
+        forgetButtonTitle: String,
+        surface: NeighborhoodMembersSurface
+    ) -> Self {
+        guard surface == .frontDoor else {
+            return NeighborhoodMembersViewState(
+                members: members, removableMembers: [],
+                canInvite: false, canWithdraw: false,
+                forgetButtonTitle: nil, showsManagement: false)
+        }
+        return NeighborhoodMembersViewState(
+            members: members,
+            removableMembers: members.filter {
+                $0.may(.remove)
+                    && $0.household_founder_pubkey != myPubkeyHex
+                    && ($0.status == "active" || $0.status == "pending")
+            },
+            canInvite: neighborhoodCan.may(.approveFamilies),
+            canWithdraw: canWithdraw,
+            forgetButtonTitle: forgetButtonTitle,
+            showsManagement: true)
     }
 }

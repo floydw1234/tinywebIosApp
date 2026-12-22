@@ -1296,12 +1296,67 @@ final class FrontDoorAndBulletinTests: XCTestCase {
     func testMembershipLivesAtFrontDoorNotHome() {
         XCTAssertTrue(NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: true))
         XCTAssertFalse(NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: false))
-        XCTAssertFalse(NeighborhoodPolicy.showsMembershipOnHome(isClan: true))
-        XCTAssertFalse(NeighborhoodPolicy.showsMembershipOnHome(isClan: false))
+        // No home counterpart: the home exposes no management via
+        // `NeighborhoodMembersViewState` for `.neighborhoodHome`
+        // (see testMemberManagementStateOnlyAtFrontDoor below).
     }
 
     func testNeighborhoodBulletinReadsAsBulletinBoard() {
         XCTAssertEqual(NeighborhoodPolicy.bulletinTitle(isClan: true), "Bulletin Board")
         XCTAssertEqual(NeighborhoodPolicy.bulletinTitle(isClan: false), "Living Room")
+    }
+
+    /// Home state never carries management, even when the box
+    /// grants every capability; Front Door state carries exactly
+    /// the gated actions (no remove for your own or a removed
+    /// family, invite only for the neighborhood founder's gate).
+    func testMemberManagementStateOnlyAtFrontDoor() {
+        let me = String(repeating: "a", count: 64)
+        let other = String(repeating: "b", count: 64)
+        func row(_ founder: String, _ name: String, _ status: String,
+                 _ can: Capabilities?) -> NeighborhoodMemberRow {
+            NeighborhoodMemberRow(
+                household_founder_pubkey: founder, household_name: name,
+                neighborhood_founder_pubkey: other, status: status,
+                admitted_at: 1, admit_signature: "aa",
+                accepted_at: nil, accept_signature: nil,
+                removed_at: nil, removed_signature: nil,
+                capabilities: can)
+        }
+        let members = [
+            row(me, "Mine", "active", Capabilities([.remove, .withdraw])),
+            row(other, "Others", "active", Capabilities([.remove])),
+            row(String(repeating: "c", count: 64), "Gone", "removed",
+                Capabilities([.remove])),
+        ]
+        let home = NeighborhoodMembersViewState.make(
+            members: members, neighborhoodCan: Capabilities([.approveFamilies]),
+            myPubkeyHex: me, canWithdraw: true,
+            forgetButtonTitle: "Dissolve neighborhood", surface: .neighborhoodHome)
+        XCTAssertEqual(home.members, members)
+        XCTAssertFalse(home.showsManagement)
+        XCTAssertTrue(home.removableMembers.isEmpty)
+        XCTAssertFalse(home.canInvite)
+        XCTAssertFalse(home.canWithdraw)
+        XCTAssertNil(home.forgetButtonTitle)
+
+        let door = NeighborhoodMembersViewState.make(
+            members: members, neighborhoodCan: Capabilities([.approveFamilies]),
+            myPubkeyHex: me, canWithdraw: true,
+            forgetButtonTitle: "Dissolve neighborhood", surface: .frontDoor)
+        XCTAssertEqual(door.members, members)
+        XCTAssertTrue(door.showsManagement)
+        XCTAssertEqual(door.removableMembers.map(\.household_name), ["Others"])
+        XCTAssertTrue(door.canInvite)
+        XCTAssertTrue(door.canWithdraw)
+        XCTAssertEqual(door.forgetButtonTitle, "Dissolve neighborhood")
+
+        let noInvite = NeighborhoodMembersViewState.make(
+            members: members, neighborhoodCan: .nothing,
+            myPubkeyHex: me, canWithdraw: false,
+            forgetButtonTitle: "Delete this neighborhood from this phone",
+            surface: .frontDoor)
+        XCTAssertFalse(noInvite.canInvite)
+        XCTAssertFalse(noInvite.canWithdraw)
     }
 }

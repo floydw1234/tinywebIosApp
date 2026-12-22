@@ -59,10 +59,11 @@ struct NeighborhoodHomeView: View {
                         destination: .street,
                         title: "Street", systemImage: "house.and.flag",
                         subtitle: "Step out — every family a house")
-                    if NeighborhoodPolicy.showsMembershipOnHome(isClan: true)
-                        || NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: true),
-                       let hood = model.hood {
-                        NeighborhoodMembersCard(hood: hood)
+                    // Read-only: who is in the neighborhood.
+                    // Management (invite, remove, withdraw,
+                    // dissolve) lives at the Front Door, below.
+                    if let hood = model.hood {
+                        NeighborhoodMemberListCard(hood: hood)
                     }
                     HStack(spacing: 12) {
                         neighborhoodRoomCard(
