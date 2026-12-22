@@ -234,40 +234,14 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
 
     // MARK: Who is in the neighborhood
 
-    /// The founder-approval half of the join, owned by this
-    /// phone (the only holder of the neighborhood founder's
-    /// member key): sign the admit digest and POST it to the hood
-    /// dataset's `/neighborhood/admit`, the only writer of the
-    /// pending admission row. Re-issuing is safe: the endpoint
-    /// refreshes a still-pending row.
-    private func admitHousehold(
-        hoodClient: TinyWebClient,
-        identity: TinyWebIdentity,
-        householdFounderHex: String,
-        householdName: String
-    ) async throws {
-        let admittedAt = UInt64(Date().timeIntervalSince1970)
-        let founderHex = identity.memberPubkeyHex
-        let sig = try NeighborhoodFoundingCrypto.admitSignature(
-            neighborhoodFounderHex: founderHex,
-            householdFounderHex: householdFounderHex,
-            householdName: householdName,
-            admittedAt: admittedAt,
-            signer: identity)
-        let reply = try await hoodClient.admitNeighborhoodMember(
-            neighborhoodFounderPubkey: founderHex,
-            householdFounderPubkey: householdFounderHex,
-            householdName: householdName,
-            admittedAt: admittedAt,
-            admitSignature: sig)
-        if let err = reply.error { throw TinyWebClientError.node(status: 200, message: err) }
-    }
-
-    /// Completion on load: an outgoing delivered invite that
-    /// names a household with no member row in this hood yet is a
-    /// half-finished invite action (the admission step is the
-    /// retry, same owner, same step — not a second mechanism).
-    /// Only the neighborhood founder's phone attempts it.
+    /// Completion on load: an outgoing invite to THIS neighborhood
+    /// that the family's own box took, naming a household with no
+    /// member row here yet, is a half-finished invite action (the
+    /// admission step is the retry, same owner, same step — not a
+    /// second mechanism), whether or not that family has accepted
+    /// already. An invite sent as a link waits for the founder
+    /// (`FrontDoorModel.approveFamily`). Only the neighborhood
+    /// founder's phone attempts it.
     private func completePendingAdmissions() async {
         guard neighborhoodCan.may(.approveFamilies),
               let identity = try? familyIdentity(),
@@ -275,9 +249,14 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
               let inbox = try? await primarySignedClient().getFrontDoorInbox() else {
             return
         }
+        let here = membership.datasetName ?? NeighborhoodFoundingURLs.defaultDatasetName
         var admittedAny = false
         for invite in inbox.outgoing {
-            guard invite.status == "delivered",
+            // A founder may have several neighborhoods, and all their
+            // invites are in one list.
+            guard invite.foundingDataset == here,
+                  invite.status == "delivered"
+                    || (invite.awaitsFounder && invite.transport == "direct"),
                   let founderHex = invite.invited_household_founder_pubkey?
                     .trimmingCharacters(in: .whitespacesAndNewlines),
                   !founderHex.isEmpty,
@@ -296,7 +275,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                     householdFounderHex: founderHex, householdName: name)
                 admittedAny = true
             } catch {
-                foundingError = "An invite you sent names \(name), but its admission did not complete, so that family cannot accept yet. \(FriendlyError.foundingBoxMessage(for: error))"
+                foundingError = "An invite you sent names \(name), but its admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
                 return
             }
         }
@@ -399,7 +378,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                         householdFounderHex: invitedFounder,
                         householdName: invitedName)
                 } catch {
-                    foundingError = "The invite was sent to \(target), but the admission did not complete, so that family cannot accept yet. \(FriendlyError.foundingBoxMessage(for: error))"
+                    foundingError = "The invite was sent to \(target), but the admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
                     return
                 }
             }

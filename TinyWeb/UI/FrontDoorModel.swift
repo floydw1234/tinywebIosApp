@@ -11,6 +11,7 @@ protocol FrontDoorHost: NeighborhoodSigningHost {
     var houseCan: Capabilities { get }
     var joining: JoiningModel { get }
     var remoteInvites: RemoteInvitesModel { get }
+    var rosterPush: RosterPushModel { get }
     var activeFamilyNeighborhoodMemberships: [NeighborhoodMembership] { get }
     func neighborhoodModel(hoodBaseURLString: String) -> AppModel?
     func closeNeighborhood(hoodBaseURLString: String)
@@ -229,7 +230,7 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             foundingError = "This invitation does not name your household, so it cannot be accepted."
             return
         }
-        guard let me = myPubkeyHex, let client = try? primarySignedClient(),
+        guard let host, let me = myPubkeyHex, let client = try? primarySignedClient(),
               let identity = try? familyIdentity() else {
             foundingError = "Your founder identity or box connection is unavailable, so the invite cannot be accepted."
             return
@@ -238,6 +239,8 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         defer { isFoundingBusy = false }
         foundingError = nil
         do {
+            let roster = try await host.rosterPush.freshSignedRoster(
+                client: client, identity: identity)
             let acceptedAt = UInt64(Date().timeIntervalSince1970)
             let acceptSig = try NeighborhoodFoundingCrypto.acceptSignature(
                 neighborhoodFounderHex: invite.neighborhood_founder_pubkey,
@@ -248,7 +251,8 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             let reply = try await client.acceptFrontDoorInbox(
                 inviteId: invite.invite_id,
                 acceptedAt: acceptedAt,
-                acceptSignature: acceptSig)
+                acceptSignature: acceptSig,
+                familyRoster: roster)
             if let err = reply.error {
                 foundingError = err
                 return
@@ -258,14 +262,14 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 foundingError = "The box did not confirm where the neighborhood is."
                 return
             }
-            guard let nodeBase = host?.activeFamily?.nodeURLString ?? client.baseURLString else {
+            guard let nodeBase = host.activeFamily?.nodeURLString ?? client.baseURLString else {
                 foundingError = TinyWebClientConfiguration.missingBaseURLMessage
                 return
             }
             let hoodBase = NeighborhoodFoundingURLs.hoodBase(
                 from: nodeBase,
                 dataset: hoodDataset)
-            if let home = homeFamilyOnSameBox(as: host?.activeFamily) ?? host?.activeFamily {
+            if let home = homeFamilyOnSameBox(as: host.activeFamily) ?? host.activeFamily {
                 try upsertNeighborhoodMembership(
                     hoodBaseURL: hoodBase,
                     neighborhoodName: invite.neighborhood_name,
@@ -273,8 +277,12 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                     on: home.id)
             }
             let synced = reply.synced == true
-            foundingNotice = "You joined “\(invite.neighborhood_name)”."
-                + (synced ? "" : " It is still arriving from the other family's box.")
+            if reply.status == FrontDoorInboxActionResponse.awaitingFounder {
+                foundingNotice = "You accepted “\(invite.neighborhood_name)”. It opens once its founder approves your family."
+            } else {
+                foundingNotice = "You joined “\(invite.neighborhood_name)”."
+                    + (synced ? "" : " It is still arriving from the other family's box.")
+            }
             await loadFrontDoorInbox()
             if synced { await loadNeighborhood(hoodBaseURLString: hoodBase) }
         } catch {
@@ -283,6 +291,44 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         }
     }
 
+    /// The neighborhood founder's yes to a family that accepted first. A
+    /// link and its words may have been passed on, so the founder reads
+    /// the name and decides; a family whose own box took the invite is
+    /// approved without asking (`completePendingAdmissions`).
+    public func approveFamily(_ invite: FrontDoorInvite) async {
+        let family = invite.invited_household_founder_pubkey?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = invite.invited_household_name?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !family.isEmpty, !name.isEmpty else {
+            foundingError = "The box does not say which family accepted, so it cannot be approved."
+            return
+        }
+        guard let nodeBase = host?.activeFamily?.nodeURLString,
+              let identity = try? familyIdentity() else {
+            foundingError = "Your founder identity or box connection is unavailable, so the family cannot be approved."
+            return
+        }
+        let hoodBase = NeighborhoodFoundingURLs.hoodBase(
+            from: nodeBase, dataset: invite.foundingDataset)
+        isFoundingBusy = true
+        defer { isFoundingBusy = false }
+        foundingError = nil
+        do {
+            try await admitHousehold(
+                hoodClient: signedClient(baseURLString: hoodBase), identity: identity,
+                householdFounderHex: family, householdName: name)
+            foundingNotice = "You approved \(name) for “\(invite.neighborhood_name)”."
+            await loadFrontDoorInbox()
+            await loadNeighborhood(hoodBaseURLString: hoodBase)
+        } catch {
+            foundingError = FriendlyError.foundingBoxMessage(for: error)
+            askAgainIfRefused(error)
+        }
+    }
+
+    /// Also takes back an acceptance the neighborhood's founder has not
+    /// approved yet.
     public func declineFrontDoorInvite(_ invite: FrontDoorInvite) async {
         guard let me = myPubkeyHex, let client = try? primarySignedClient(),
               let identity = try? familyIdentity() else {
@@ -310,7 +356,17 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 foundingError = err
                 return
             }
-            foundingNotice = "Declined the invitation to “\(invite.neighborhood_name)”."
+            let notice = "Declined the invitation to “\(invite.neighborhood_name)”."
+            if let given = reply.neighborhood_dataset, let host,
+               let nodeBase = host.activeFamily?.nodeURLString {
+                let hoodBase = NeighborhoodFoundingURLs.hoodBase(from: nodeBase, dataset: given)
+                if let membership = host.activeFamilyNeighborhoodMemberships.first(where: {
+                    $0.hoodBaseURLString == hoodBase
+                }) {
+                    forget(membership, notice: notice)
+                }
+            }
+            foundingNotice = notice
             await loadFrontDoorInbox()
         } catch {
             foundingError = FriendlyError.foundingBoxMessage(for: error)

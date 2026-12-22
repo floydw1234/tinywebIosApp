@@ -36,6 +36,35 @@ extension NeighborhoodSigning {
     }
 
     func askAgainIfRefused(_ error: Error) { signingHost?.askAgainIfRefused(error) }
+
+    /// The founder-approval half of the join, owned by this
+    /// phone (the only holder of the neighborhood founder's
+    /// member key): sign the admit digest and POST it to the hood
+    /// dataset's `/neighborhood/admit`, the only writer of the
+    /// pending admission row. Re-issuing is safe: the endpoint
+    /// refreshes a still-pending row.
+    func admitHousehold(
+        hoodClient: TinyWebClient,
+        identity: TinyWebIdentity,
+        householdFounderHex: String,
+        householdName: String
+    ) async throws {
+        let admittedAt = UInt64(Date().timeIntervalSince1970)
+        let founderHex = identity.memberPubkeyHex
+        let sig = try NeighborhoodFoundingCrypto.admitSignature(
+            neighborhoodFounderHex: founderHex,
+            householdFounderHex: householdFounderHex,
+            householdName: householdName,
+            admittedAt: admittedAt,
+            signer: identity)
+        let reply = try await hoodClient.admitNeighborhoodMember(
+            neighborhoodFounderPubkey: founderHex,
+            householdFounderPubkey: householdFounderHex,
+            householdName: householdName,
+            admittedAt: admittedAt,
+            admitSignature: sig)
+        if let err = reply.error { throw TinyWebClientError.node(status: 200, message: err) }
+    }
 }
 
 extension AppModel {
