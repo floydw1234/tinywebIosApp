@@ -626,15 +626,18 @@ public struct NeighborhoodMembersViewState: Equatable {
         forgetButtonTitle: String,
         surface: NeighborhoodMembersSurface
     ) -> Self {
+        // Removed families stay on the box as tombstones and in the
+        // stored roster, but no surface shows them.
+        let displayMembers = members.filter { $0.status != "removed" }
         guard surface == .frontDoor else {
             return NeighborhoodMembersViewState(
-                members: members, removableMembers: [],
+                members: displayMembers, removableMembers: [],
                 canInvite: false, canWithdraw: false,
                 forgetButtonTitle: nil, showsManagement: false)
         }
         return NeighborhoodMembersViewState(
-            members: members,
-            removableMembers: members.filter {
+            members: displayMembers,
+            removableMembers: displayMembers.filter {
                 $0.may(.remove)
                     && $0.household_founder_pubkey != myPubkeyHex
                     && ($0.status == "active" || $0.status == "pending")
