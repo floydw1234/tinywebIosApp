@@ -54,7 +54,6 @@ extension NeighborhoodSigning {
         let sig = try NeighborhoodFoundingCrypto.admitSignature(
             neighborhoodFounderHex: founderHex,
             householdFounderHex: householdFounderHex,
-            householdName: householdName,
             admittedAt: admittedAt,
             signer: identity)
         let reply = try await hoodClient.admitNeighborhoodMember(

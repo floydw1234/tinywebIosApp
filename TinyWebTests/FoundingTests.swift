@@ -18,11 +18,26 @@ final class FoundingDigestTests: XCTestCase {
         let accept = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: nf,
             householdFounderPubkey: hf,
-            householdName: "Household B",
             acceptedAt: 1_700_086_401)
         XCTAssertEqual(
             accept.twHex,
-            "7bd2c45071732b679e68b6b50cc33aba6efb06287f3b9a62ae94680fb4cafef3")
+            "ad5344a424995f39ec2c2cf47ce031194ca8a9e39dfdf50e39649a45fa33d0fd")
+    }
+
+    /// The box pins these two values itself (`identity.rs`).
+    func testApprovalDigestsAreTheBoxesOwn() throws {
+        let nf = Data(repeating: 0x11, count: 32)
+        let hf = Data(repeating: 0x22, count: 32)
+        XCTAssertEqual(
+            try Digests.neighborhoodAdmitDigest(
+                neighborhoodFounderPubkey: nf, householdFounderPubkey: hf,
+                admittedAt: 1_800_000_000).twHex,
+            "29a8f3673a564b080a27f84052fdec73d22a7119bffd4312a08553db003d2f4a")
+        XCTAssertEqual(
+            try Digests.neighborhoodAcceptDigest(
+                neighborhoodFounderPubkey: nf, householdFounderPubkey: hf,
+                acceptedAt: 1_800_000_000).twHex,
+            "dfea226adc626f80370741a1b9ced31e081da310f1758d098d23989ae3d79a9b")
     }
 
     // Vectors below were computed independently with python3 /
@@ -35,11 +50,10 @@ final class FoundingDigestTests: XCTestCase {
         let admit = try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: nf,
             householdFounderPubkey: hf,
-            householdName: "Household B",
             admittedAt: 1_700_086_402)
         XCTAssertEqual(
             admit.twHex,
-            "56066f3c9ad29c57defe8eb8a56afefe6603d78e9902089a80e13c3a0b3cfdf5")
+            "354c31facdd0e910478f420faa9064c73b0c8d0922b32860432f6cad7d7c042d")
         let remove = try Digests.neighborhoodRemoveDigest(
             neighborhoodFounderPubkey: nf,
             householdFounderPubkey: hf,
