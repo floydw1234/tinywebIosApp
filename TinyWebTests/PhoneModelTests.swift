@@ -235,7 +235,9 @@ final class PhoneModelTests: XCTestCase {
     private final class Shade: NoticeCenter {
         var shown: [String] = []
         var cleared: [String?] = []
+        var unknown = 0
         func askPermission() {}
+        func showUnknown() { unknown += 1 }
         func show(_ notice: NodeNotice, familyId: String) { shown.append("\(notice.title) \(notice.id)") }
         func clear(familyId: String?) async { cleared.append(familyId) }
     }
@@ -277,6 +279,38 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(shade.shown.count, 4)
         XCTAssertEqual(phone.model.familyId, a.id)
         XCTAssertNotNil(phone.familyStore.record(id: b.id))
+    }
+
+    /// One family's news does not hide that another's box could not be
+    /// asked: the push may have been about that one.
+    @MainActor
+    func testAFamilyWhoseBoxIsOffKeepsThePushsOwnWords() async throws {
+        let boxes = Boxes()
+        let (phone, _, _) = try twoFamilyPhone(boxes)
+        await phone.model.bootstrap()
+        let shade = Shade()
+        phone.noticeCenter = shade
+        phone.noticeDefaults = try XCTUnwrap(UserDefaults(suiteName: "tw-notices-\(UUID().uuidString)"))
+
+        phone.voIPPushManager.isAppActive = false
+        boxes.setNotices([1], host: "node-a.test")
+        await phone.handleNotice()
+        XCTAssertEqual(shade.shown, ["node-a.test 1"])
+        XCTAssertEqual(shade.cleared, [], "it may have been about B")
+        XCTAssertEqual(shade.unknown, 0, "the push's own words are still up")
+
+        // Over the open app iOS does not show the push itself.
+        phone.voIPPushManager.isAppActive = true
+        await phone.handleNotice()
+        XCTAssertEqual(shade.unknown, 1)
+        XCTAssertEqual(shade.cleared, [])
+
+        // A is on screen and shows its own state; B has answered.
+        boxes.setNotices(nil, host: "node-a.test")
+        boxes.setNotices([], host: "node-b.test")
+        await phone.handleNotice()
+        XCTAssertEqual(shade.unknown, 1)
+        XCTAssertEqual(shade.cleared, [nil])
     }
 
     /// Both tokens go to every family's box.

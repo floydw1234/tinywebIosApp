@@ -268,7 +268,8 @@ public final class PhoneModel: ObservableObject {
     func handleNotice() async {
         guard let noticeCenter, model.storeFatalMessage == nil else { return }
         let families = enrolledFamilies.map { (id: $0.id, model: familyModel(for: $0)) }
-        let onScreen = voIPPushManager.isAppActive ? model.familyId : nil
+        let isAppActive = voIPPushManager.isAppActive
+        let onScreen = isAppActive ? model.familyId : nil
         let answers = await withTaskGroup(
             of: (String, [NodeNotice]?).self
         ) { group -> [(String, [NodeNotice]?)] in
@@ -281,10 +282,13 @@ public final class PhoneModel: ObservableObject {
             for await answer in group { answers.append(answer) }
             return answers
         }
-        // The push's own words stay up while they may be about a
-        // family whose box did not answer.
-        if answers.allSatisfy({ $0.1 != nil }) || answers.contains(where: { $0.1?.isEmpty == false }) {
+        // The push may have been about a family whose box did not
+        // answer, whatever the others say. Its own words stay up then;
+        // over the open app iOS never showed them, so we do.
+        if !answers.contains(where: { $0.0 != onScreen && $0.1 == nil }) {
             await noticeCenter.clear(familyId: nil)
+        } else if isAppActive {
+            noticeCenter.showUnknown()
         }
         for (familyId, notices) in answers where familyId != onScreen {
             notices?.forEach { noticeCenter.show($0, familyId: familyId) }

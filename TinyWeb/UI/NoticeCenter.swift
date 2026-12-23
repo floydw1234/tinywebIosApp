@@ -7,8 +7,10 @@ protocol NoticeCenter: AnyObject {
     /// iOS asks the person once and remembers what they said.
     func askPermission()
     func show(_ notice: NodeNotice, familyId: String)
-    /// Takes down one family's notifications, or with nil the ones the
-    /// push itself put up.
+    /// What the push itself says, for a family that could not be asked.
+    func showUnknown()
+    /// Takes down one family's notifications, or with nil the ones that
+    /// say only that there is something.
     func clear(familyId: String?) async
 }
 
@@ -47,6 +49,14 @@ final class SystemNoticeCenter: NSObject, NoticeCenter, UNUserNotificationCenter
             identifier: "notice.\(familyId).\(notice.id)", content: content, trigger: nil))
     }
 
+    func showUnknown() {
+        let content = UNMutableNotificationContent()
+        content.title = "TinyWeb"
+        content.body = "Something new in TinyWeb"
+        content.userInfo = ["kind": "notice"]
+        center.add(UNNotificationRequest(identifier: "notice.unknown", content: content, trigger: nil))
+    }
+
     func clear(familyId: String?) async {
         let done = await center.deliveredNotifications().map(\.request).filter { request in
             let info = request.content.userInfo
@@ -56,14 +66,14 @@ final class SystemNoticeCenter: NSObject, NoticeCenter, UNUserNotificationCenter
         center.removeDeliveredNotifications(withIdentifiers: done.map(\.identifier))
     }
 
-    /// With the app open, the push says nothing by itself; what the box
-    /// tells about a family that is not on screen does show.
+    /// With the app open, the push says nothing by itself; what the app
+    /// found out about a family that is not on screen does show.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        let ours = notification.request.content.userInfo[Self.familyKey] != nil
-        completionHandler(ours ? [.banner, .list] : [])
+        let isPush = notification.request.trigger is UNPushNotificationTrigger
+        completionHandler(isPush ? [] : [.banner, .list])
     }
 
     nonisolated func userNotificationCenter(
