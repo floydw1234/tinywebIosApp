@@ -14,20 +14,21 @@ public enum NeighborhoodFoundingError: Error, Equatable {
 public struct ClanConfig: Codable, Equatable {
     public var neighborhood_name: String
     public var neighborhood_founder_pubkey: String
-    public var household_id: String
+    /// Its own, picked at founding: 32 bytes, in hex. The name may change.
+    public var neighborhood_id: String
     public var founded_at: UInt64
     public var signature: String
 
     public init(
         neighborhood_name: String,
         neighborhood_founder_pubkey: String,
-        household_id: String,
+        neighborhood_id: String,
         founded_at: UInt64,
         signature: String
     ) {
         self.neighborhood_name = neighborhood_name
         self.neighborhood_founder_pubkey = neighborhood_founder_pubkey
-        self.household_id = household_id
+        self.neighborhood_id = neighborhood_id
         self.founded_at = founded_at
         self.signature = signature
     }
@@ -119,7 +120,7 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
     public var neighborhood_name: String
     public var neighborhood_dataset: String?
     public var neighborhood_founder_pubkey: String
-    public var neighborhood_household_id: String?
+    public var neighborhood_id: String
     public var founding_box_url: String?
     public var target_box_url: String?
     public var invited_household_founder_pubkey: String?
@@ -140,8 +141,8 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
         invite_id: String,
         neighborhood_name: String,
         neighborhood_founder_pubkey: String,
+        neighborhood_id: String,
         neighborhood_dataset: String? = nil,
-        neighborhood_household_id: String? = nil,
         founding_box_url: String? = nil,
         target_box_url: String? = nil,
         invited_household_founder_pubkey: String? = nil,
@@ -159,8 +160,8 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
         self.invite_id = invite_id
         self.neighborhood_name = neighborhood_name
         self.neighborhood_founder_pubkey = neighborhood_founder_pubkey
+        self.neighborhood_id = neighborhood_id
         self.neighborhood_dataset = neighborhood_dataset
-        self.neighborhood_household_id = neighborhood_household_id
         self.founding_box_url = founding_box_url
         self.target_box_url = target_box_url
         self.invited_household_founder_pubkey = invited_household_founder_pubkey
@@ -288,12 +289,11 @@ public struct NeighborhoodInviteIssueResponse: Codable, Equatable {
 /// Sealed founding-invite payload carried by the shareable link.
 /// It carries every founding field the words redeem needs, so the
 /// invited founder can rebuild the full server payload from the
-/// received link plus the three words. The plain remote-intro
-/// fields are kept so the existing unseal preview still reads it.
+/// received link plus the three words.
 public struct FoundingSealedPayload: Codable, Equatable {
     public var v: Int
     public var invite_id: String
-    public var household_id: String
+    public var neighborhood_id: String
     public var role: String
     public var membership_kind: String
     public var sponsor: String
@@ -309,7 +309,7 @@ public struct FoundingSealedPayload: Codable, Equatable {
     public var member_families: [NeighborhoodMemberFamily]
 
     public init(
-        v: Int = 2, invite_id: String, household_id: String, role: String,
+        v: Int = 2, invite_id: String, neighborhood_id: String, role: String,
         membership_kind: String, sponsor: String, issuer: String,
         expires_at: UInt64, signature: String,
         neighborhood_name: String, neighborhood_dataset: String,
@@ -318,7 +318,7 @@ public struct FoundingSealedPayload: Codable, Equatable {
         invited_household_name: String? = nil,
         member_families: [NeighborhoodMemberFamily] = []
     ) {
-        self.v = v; self.invite_id = invite_id; self.household_id = household_id
+        self.v = v; self.invite_id = invite_id; self.neighborhood_id = neighborhood_id
         self.role = role; self.membership_kind = membership_kind
         self.sponsor = sponsor; self.issuer = issuer
         self.expires_at = expires_at; self.signature = signature
@@ -339,7 +339,7 @@ public struct FoundingInvitePayload: Equatable {
     public var neighborhood_name: String
     public var neighborhood_dataset: String
     public var neighborhood_founder_pubkey: String
-    public var neighborhood_household_id: String
+    public var neighborhood_id: String
     public var founding_box_url: String
     public var target_box_url: String
     public var invited_household_founder_pubkey: String?
@@ -352,7 +352,7 @@ public struct FoundingInvitePayload: Equatable {
 
     public init(
         invite_id: String, neighborhood_name: String, neighborhood_dataset: String,
-        neighborhood_founder_pubkey: String, neighborhood_household_id: String,
+        neighborhood_founder_pubkey: String, neighborhood_id: String,
         founding_box_url: String, target_box_url: String,
         invited_household_founder_pubkey: String? = nil,
         invited_household_name: String? = nil,
@@ -364,7 +364,7 @@ public struct FoundingInvitePayload: Equatable {
         self.neighborhood_name = neighborhood_name
         self.neighborhood_dataset = neighborhood_dataset
         self.neighborhood_founder_pubkey = neighborhood_founder_pubkey
-        self.neighborhood_household_id = neighborhood_household_id
+        self.neighborhood_id = neighborhood_id
         self.founding_box_url = founding_box_url
         self.target_box_url = target_box_url
         self.invited_household_founder_pubkey = invited_household_founder_pubkey
@@ -386,7 +386,7 @@ public struct FoundingInvitePayload: Equatable {
             "neighborhood_name": neighborhood_name,
             "neighborhood_dataset": neighborhood_dataset,
             "neighborhood_founder_pubkey": neighborhood_founder_pubkey,
-            "neighborhood_household_id": neighborhood_household_id,
+            "neighborhood_id": neighborhood_id,
             "founding_box_url": founding_box_url,
             "target_box_url": target_box_url,
             "member_families": member_families.map {
@@ -443,8 +443,7 @@ public struct FoundingInvitePayload: Equatable {
             neighborhood_dataset: invite.neighborhood_dataset
                 ?? NeighborhoodFoundingURLs.defaultDatasetName,
             neighborhood_founder_pubkey: invite.neighborhood_founder_pubkey,
-            neighborhood_household_id: invite.neighborhood_household_id
-                ?? invite.neighborhood_founder_pubkey,
+            neighborhood_id: invite.neighborhood_id,
             founding_box_url: invite.founding_box_url ?? "",
             target_box_url: invite.target_box_url ?? "",
             invited_household_founder_pubkey: invite.invited_household_founder_pubkey,
@@ -481,7 +480,7 @@ public struct FoundingInvitePayload: Equatable {
             neighborhood_name: sealed.neighborhood_name,
             neighborhood_dataset: sealed.neighborhood_dataset,
             neighborhood_founder_pubkey: sealed.sponsor,
-            neighborhood_household_id: sealed.household_id,
+            neighborhood_id: sealed.neighborhood_id,
             founding_box_url: NeighborhoodFoundingURLs.normalizeBoxURL(foundingBox),
             target_box_url: sealed.target_box_url,
             invited_household_founder_pubkey: sealed.invited_household_founder_pubkey,
@@ -567,8 +566,14 @@ public enum NeighborhoodFoundingCrypto {
         return sig.twHex
     }
 
+    /// A new neighborhood's own id.
+    public static func makeNeighborhoodId() throws -> Data {
+        try SodiumKit.randomBytes(count: 32)
+    }
+
     public static func clanFoundSignatures(
         identity: TinyWebIdentity,
+        neighborhoodId: Data,
         neighborhoodName: String,
         boxNodeHex: String,
         foundedAt: UInt64
@@ -577,19 +582,19 @@ public enum NeighborhoodFoundingCrypto {
             throw NeighborhoodFoundingError.invalidPubkey
         }
         let founder = identity.member.publicKey
-        let householdId = identity.memberPubkeyHex
         let foundDigest = try Digests.clanFoundingDigest(
             neighborhoodFounderPubkey: founder,
-            householdId: householdId,
+            neighborhoodId: neighborhoodId,
             neighborhoodName: neighborhoodName,
             foundedAt: foundedAt)
         let admitDigest = try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: founder,
+            neighborhoodId: neighborhoodId,
             householdFounderPubkey: founder,
             admittedAt: foundedAt)
         let acceptDigest = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: founder,
-            neighborhoodName: neighborhoodName,
+            neighborhoodId: neighborhoodId,
             householdFounderPubkey: founder,
             boxNodePubkey: boxNode,
             acceptedAt: foundedAt)
@@ -606,16 +611,19 @@ public enum NeighborhoodFoundingCrypto {
     /// household's founder.
     public static func admitSignature(
         neighborhoodFounderHex: String,
+        neighborhoodIdHex: String,
         householdFounderHex: String,
         admittedAt: UInt64,
         signer: TinyWebIdentity
     ) throws -> String {
         guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
+              let id = try? TinyWebHex.decode(neighborhoodIdHex),
               let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32 else {
             throw NeighborhoodFoundingError.invalidPubkey
         }
         let digest = try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: nf,
+            neighborhoodId: id,
             householdFounderPubkey: hf,
             admittedAt: admittedAt)
         return try sign(digest: digest, identity: signer)
@@ -623,7 +631,7 @@ public enum NeighborhoodFoundingCrypto {
 
     public static func acceptSignature(
         neighborhoodFounderHex: String,
-        neighborhoodName: String,
+        neighborhoodIdHex: String,
         householdFounderHex: String,
         boxNodeHex: String,
         acceptedAt: UInt64,
@@ -631,12 +639,13 @@ public enum NeighborhoodFoundingCrypto {
     ) throws -> String {
         guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
               let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32,
+              let id = try? TinyWebHex.decode(neighborhoodIdHex),
               let boxNode = try? TinyWebHex.decode(boxNodeHex), boxNode.count == 32 else {
             throw NeighborhoodFoundingError.invalidPubkey
         }
         let digest = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: nf,
-            neighborhoodName: neighborhoodName,
+            neighborhoodId: id,
             householdFounderPubkey: hf,
             boxNodePubkey: boxNode,
             acceptedAt: acceptedAt)
@@ -664,16 +673,19 @@ public enum NeighborhoodFoundingCrypto {
 
     public static func removeSignature(
         neighborhoodFounderHex: String,
+        neighborhoodIdHex: String,
         householdFounderHex: String,
         removedAt: UInt64,
         signer: TinyWebIdentity
     ) throws -> String {
         guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
+              let id = try? TinyWebHex.decode(neighborhoodIdHex),
               let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32 else {
             throw NeighborhoodFoundingError.invalidPubkey
         }
         let digest = try Digests.neighborhoodRemoveDigest(
             neighborhoodFounderPubkey: nf,
+            neighborhoodId: id,
             householdFounderPubkey: hf,
             removedAt: removedAt)
         return try sign(digest: digest, identity: signer)
@@ -681,16 +693,19 @@ public enum NeighborhoodFoundingCrypto {
 
     public static func withdrawSignature(
         neighborhoodFounderHex: String,
+        neighborhoodIdHex: String,
         householdFounderHex: String,
         removedAt: UInt64,
         signer: TinyWebIdentity
     ) throws -> String {
         guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
+              let id = try? TinyWebHex.decode(neighborhoodIdHex),
               let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32 else {
             throw NeighborhoodFoundingError.invalidPubkey
         }
         let digest = try Digests.neighborhoodWithdrawDigest(
             neighborhoodFounderPubkey: nf,
+            neighborhoodId: id,
             householdFounderPubkey: hf,
             removedAt: removedAt)
         return try sign(digest: digest, identity: signer)
@@ -708,6 +723,7 @@ public enum NeighborhoodInviteBuilder {
     public static func build(
         identity: TinyWebIdentity,
         neighborhoodName: String,
+        neighborhoodIdHex: String,
         neighborhoodDataset: String,
         foundingBoxURL: String,
         targetBoxURL: String,
@@ -723,14 +739,13 @@ public enum NeighborhoodInviteBuilder {
         let normalized = RemoteInviteWords.normalize(words: words)
         let wordKey = RemoteInviteCrypto.wordKey(inviteId: inviteId, normalizedWords: normalized)
         let verifier = RemoteInviteCrypto.verifierHash(wordKey: wordKey)
-        let householdId = identity.memberPubkeyHex
         let expires = now + RemoteInviteCrypto.expirySeconds
         let digest = try RemoteInviteCrypto.founderDigest(
             inviteId: inviteId,
             role: .user,
             sponsorPubkey: identity.member.publicKey,
             kind: .resident,
-            householdId: householdId,
+            householdId: neighborhoodIdHex,
             expiresAt: expires,
             verifierHash: verifier)
         let signature = try NeighborhoodFoundingCrypto.sign(digest: digest, identity: identity)
@@ -741,7 +756,7 @@ public enum NeighborhoodInviteBuilder {
         // family when it answers the invite.
         let sealedPayload = FoundingSealedPayload(
             invite_id: inviteHex,
-            household_id: householdId,
+            neighborhood_id: neighborhoodIdHex,
             role: "user",
             membership_kind: "resident",
             sponsor: identity.memberPubkeyHex,
@@ -758,8 +773,8 @@ public enum NeighborhoodInviteBuilder {
             invite_id: inviteHex,
             neighborhood_name: neighborhoodName,
             neighborhood_dataset: neighborhoodDataset,
-            neighborhood_founder_pubkey: householdId,
-            neighborhood_household_id: householdId,
+            neighborhood_founder_pubkey: identity.memberPubkeyHex,
+            neighborhood_id: neighborhoodIdHex,
             founding_box_url: founding,
             target_box_url: target,
             invited_household_founder_pubkey: sealedPayload.invited_household_founder_pubkey,

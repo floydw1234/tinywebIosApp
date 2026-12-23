@@ -15,6 +15,7 @@ public enum DigestError: Error, Equatable {
     case invalidEnrollmentIdLength
     case invalidBlobIdLength
     case invalidGroupIdLength
+    case invalidNeighborhoodIdLength
     case invalidIdLength(String)
 }
 
@@ -986,95 +987,111 @@ public enum Digests {
     }
 
     // MARK: - Neighborhood founding (identity.rs)
+    //
+    // `id` is the neighborhood's own: 32 random bytes picked by the phone
+    // that founds it. Approvals name the family by key and the
+    // neighborhood by id, never by name: names may change.
 
     /// `SHA256("TWCLANFOUND\0" || neighborhood_founder (32) ||
-    /// SHA256(household_id) || SHA256(neighborhood_name) ||
+    /// id (32) || SHA256(neighborhood_name) ||
     /// founded_at (u64 LE))`
     public static func clanFoundingDigest(
         neighborhoodFounderPubkey: Data,
-        householdId: String,
+        neighborhoodId: Data,
         neighborhoodName: String,
         foundedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(neighborhoodId, .invalidNeighborhoodIdLength)
         return sha256(concat([
             Data("TWCLANFOUND\0".utf8),
             neighborhoodFounderPubkey,
-            sha256(Data(householdId.utf8)),
+            neighborhoodId,
             sha256(Data(neighborhoodName.utf8)),
             u64le(foundedAt),
         ]))
     }
 
-    /// `SHA256("TWNBHADMIT\0" || nf (32) || hf (32) ||
-    /// admitted_at (u64 LE))`. Names no family: it may change its name.
+    /// `SHA256("TWNBHADMIT\0" || nf (32) || id (32) || hf (32) ||
+    /// admitted_at (u64 LE))`
     public static func neighborhoodAdmitDigest(
         neighborhoodFounderPubkey: Data,
+        neighborhoodId: Data,
         householdFounderPubkey: Data,
         admittedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(neighborhoodId, .invalidNeighborhoodIdLength)
         try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
         return sha256(concat([
             Data("TWNBHADMIT\0".utf8),
             neighborhoodFounderPubkey,
+            neighborhoodId,
             householdFounderPubkey,
             u64le(admittedAt),
         ]))
     }
 
-    /// `SHA256("TWNBHACCEPT\0" || nf (32) || SHA256(neighborhood_name) ||
-    /// hf (32) || box_node (32) || accepted_at (u64 LE))`. Names no
-    /// family: it may change its name. It names the box the family lives
-    /// on, so every other box of the neighborhood can check which one
-    /// speaks for this family.
+    /// `SHA256("TWNBHACCEPT\0" || nf (32) || id (32) || hf (32) ||
+    /// box_node (32) || accepted_at (u64 LE))`. It names the box the
+    /// family lives on, so every other box of the neighborhood can check
+    /// which one speaks for this family.
     public static func neighborhoodAcceptDigest(
         neighborhoodFounderPubkey: Data,
-        neighborhoodName: String,
+        neighborhoodId: Data,
         householdFounderPubkey: Data,
         boxNodePubkey: Data,
         acceptedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(neighborhoodId, .invalidNeighborhoodIdLength)
         try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
         try require32(boxNodePubkey, .invalidMemberPubkeyLength)
         return sha256(concat([
             Data("TWNBHACCEPT\0".utf8),
             neighborhoodFounderPubkey,
-            sha256(Data(neighborhoodName.utf8)),
+            neighborhoodId,
             householdFounderPubkey,
             boxNodePubkey,
             u64le(acceptedAt),
         ]))
     }
 
-    /// `SHA256("TWNBHREMOVE\0" || nf (32) || hf (32) || removed_at (u64 LE))`
+    /// `SHA256("TWNBHREMOVE\0" || nf (32) || id (32) || hf (32) ||
+    /// removed_at (u64 LE))`
     public static func neighborhoodRemoveDigest(
         neighborhoodFounderPubkey: Data,
+        neighborhoodId: Data,
         householdFounderPubkey: Data,
         removedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(neighborhoodId, .invalidNeighborhoodIdLength)
         try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
         return sha256(concat([
             Data("TWNBHREMOVE\0".utf8),
             neighborhoodFounderPubkey,
+            neighborhoodId,
             householdFounderPubkey,
             u64le(removedAt),
         ]))
     }
 
-    /// `SHA256("TWNBHWITHDR\0" || nf (32) || hf (32) || removed_at (u64 LE))`
+    /// `SHA256("TWNBHWITHDR\0" || nf (32) || id (32) || hf (32) ||
+    /// removed_at (u64 LE))`
     public static func neighborhoodWithdrawDigest(
         neighborhoodFounderPubkey: Data,
+        neighborhoodId: Data,
         householdFounderPubkey: Data,
         removedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(neighborhoodId, .invalidNeighborhoodIdLength)
         try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
         return sha256(concat([
             Data("TWNBHWITHDR\0".utf8),
             neighborhoodFounderPubkey,
+            neighborhoodId,
             householdFounderPubkey,
             u64le(removedAt),
         ]))

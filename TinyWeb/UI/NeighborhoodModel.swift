@@ -272,6 +272,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             do {
                 try await admitHousehold(
                     hoodClient: hoodClient, identity: identity,
+                    neighborhoodIdHex: invite.neighborhood_id,
                     householdFounderHex: founderHex)
                 admittedAny = true
             } catch {
@@ -350,6 +351,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             let built = try NeighborhoodInviteBuilder.build(
                 identity: identity,
                 neighborhoodName: config.neighborhood_name,
+                neighborhoodIdHex: config.neighborhood_id,
                 neighborhoodDataset: dataset,
                 foundingBoxURL: foundingBox,
                 targetBoxURL: target,
@@ -373,6 +375,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                 do {
                     try await admitHousehold(
                         hoodClient: hoodClient, identity: identity,
+                        neighborhoodIdHex: config.neighborhood_id,
                         householdFounderHex: invitedFounder)
                 } catch {
                     foundingError = "The invite was sent to \(target), but the admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
@@ -399,7 +402,13 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         }
     }
 
+    private static let stillLoading = "The neighborhood's details are still loading. Try again in a moment."
+
     public func removeNeighborhoodFamily(_ row: NeighborhoodMemberRow) async {
+        guard let hood = cachedClanConfig else {
+            neighborhoodMembersError = Self.stillLoading
+            return
+        }
         guard let me = myPubkeyHex, let client = signedClient,
               let identity = try? familyIdentity() else {
             neighborhoodMembersError = "Your founder identity or box connection is unavailable, so the family cannot be removed."
@@ -413,6 +422,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             let removedAt = UInt64(Date().timeIntervalSince1970)
             let sig = try NeighborhoodFoundingCrypto.removeSignature(
                 neighborhoodFounderHex: me,
+                neighborhoodIdHex: hood.neighborhood_id,
                 householdFounderHex: row.household_founder_pubkey,
                 removedAt: removedAt,
                 signer: identity)
@@ -438,9 +448,8 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
     }
 
     public func withdrawFromNeighborhood() async {
-        guard let nf = cachedClanConfig?.neighborhood_founder_pubkey
-                ?? neighborhoodMembers.first?.neighborhood_founder_pubkey else {
-            neighborhoodMembersError = "The neighborhood's details are still loading. Try again in a moment."
+        guard let hood = cachedClanConfig else {
+            neighborhoodMembersError = Self.stillLoading
             return
         }
         guard let me = myPubkeyHex, let client = signedClient,
@@ -454,12 +463,13 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         do {
             let removedAt = UInt64(Date().timeIntervalSince1970)
             let sig = try NeighborhoodFoundingCrypto.withdrawSignature(
-                neighborhoodFounderHex: nf,
+                neighborhoodFounderHex: hood.neighborhood_founder_pubkey,
+                neighborhoodIdHex: hood.neighborhood_id,
                 householdFounderHex: me,
                 removedAt: removedAt,
                 signer: identity)
             let reply = try await client.withdrawNeighborhoodMember(
-                neighborhoodFounderPubkey: nf,
+                neighborhoodFounderPubkey: hood.neighborhood_founder_pubkey,
                 householdFounderPubkey: me,
                 removedAt: removedAt,
                 signature: sig)
@@ -523,20 +533,20 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         let bestEffort: () async -> Void
         if let serverCall {
             bestEffort = { try? await serverCall() }
-        } else if let hood = try? signedClient(baseURLString: membership.hoodBaseURLString),
+        } else if let hood = cachedClanConfig,
+                  let client = try? signedClient(baseURLString: membership.hoodBaseURLString),
                   let me = myPubkeyHex,
-                  let identity = try? familyIdentity(),
-                  let founder = cachedClanConfig?.neighborhood_founder_pubkey
-                    ?? neighborhoodMembers.first?.neighborhood_founder_pubkey {
+                  let identity = try? familyIdentity() {
             bestEffort = {
                 let removedAt = UInt64(Date().timeIntervalSince1970)
                 guard let sig = try? NeighborhoodFoundingCrypto.withdrawSignature(
-                    neighborhoodFounderHex: founder,
+                    neighborhoodFounderHex: hood.neighborhood_founder_pubkey,
+                    neighborhoodIdHex: hood.neighborhood_id,
                     householdFounderHex: me,
                     removedAt: removedAt,
                     signer: identity) else { return }
-                _ = try? await hood.withdrawNeighborhoodMember(
-                    neighborhoodFounderPubkey: founder,
+                _ = try? await client.withdrawNeighborhoodMember(
+                    neighborhoodFounderPubkey: hood.neighborhood_founder_pubkey,
                     householdFounderPubkey: me,
                     removedAt: removedAt,
                     signature: sig)

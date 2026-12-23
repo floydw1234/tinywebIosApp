@@ -37,7 +37,7 @@ final class NeighborhoodModelTests: XCTestCase {
         box.answer("/family/visibility", #"{"visibility":[],"monitoring_enabled":false}"#)
         box.answer("/family/monitoring", #"{"enabled":false}"#)
         box.answer("/d/hood/neighborhood/members", "{\"members\":[\(row(me, "Mine", #"{"can_withdraw":true}"#)),\(row(other, "Others"))]}")
-        box.answer("/d/hood/neighborhood/clan", #"{"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(other)","household_id":"\#(other)","founded_at":1,"signature":"sig"},"members":[]}"#)
+        box.answer("/d/hood/neighborhood/clan", #"{"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(other)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[]}"#)
         box.answer("/d/hood/neighborhood/visits", "{\"visits\":[\(visit)]}")
         await family.people.loadFamilyPermissions()
         try family.frontDoor.upsertNeighborhoodMembership(
@@ -53,7 +53,8 @@ final class NeighborhoodModelTests: XCTestCase {
     private func invite() -> FrontDoorInvite {
         FrontDoorInvite(
             invite_id: String(repeating: "d", count: 32), neighborhood_name: "Maple Street",
-            neighborhood_founder_pubkey: other, invited_household_name: "Mine")
+            neighborhood_founder_pubkey: other,
+            neighborhood_id: String(repeating: "4", count: 64), invited_household_name: "Mine")
     }
 
     @MainActor
@@ -90,7 +91,8 @@ final class NeighborhoodModelTests: XCTestCase {
         let founder = TinyWebIdentity(
             member: try SodiumKit.generateSignKeyPair(), device: try SodiumKit.generateSignKeyPair())
         let built = try NeighborhoodInviteBuilder.build(
-            identity: founder, neighborhoodName: "Maple Street", neighborhoodDataset: "hood",
+            identity: founder, neighborhoodName: "Maple Street",
+            neighborhoodIdHex: String(repeating: "4", count: 64), neighborhoodDataset: "hood",
             foundingBoxURL: "https://other.test/api", targetBoxURL: "https://home.test/api",
             memberFamilies: [], now: UInt64(Date().timeIntervalSince1970))
         model.frontDoor.redeemFoundingLink = try XCTUnwrap(built.link)
@@ -109,7 +111,7 @@ final class NeighborhoodModelTests: XCTestCase {
     func testTheInboxIsForWhoeverMayActForTheFamily() async throws {
         let box = PretendBox()
         let (family, hood, _) = try await inANeighborhood(box)
-        box.answer("/frontdoor/inbox", #"{"incoming":[{"invite_id":"i1","neighborhood_name":"Oak","neighborhood_founder_pubkey":"\#(other)"}],"outgoing":[]}"#)
+        box.answer("/frontdoor/inbox", #"{"incoming":[{"invite_id":"i1","neighborhood_name":"Oak","neighborhood_founder_pubkey":"\#(other)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444"}],"outgoing":[]}"#)
         box.answer("/household/config", #"{"household_name":"Mine"}"#)
         await family.refreshFamilyConfig()
         await family.frontDoor.loadFrontDoor()
@@ -148,7 +150,7 @@ final class NeighborhoodModelTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(hood.neighborhoodMembersNotice).hasPrefix("Removed Others."))
 
         // Their box's address is known from the invite this family sent.
-        box.answer("/frontdoor/inbox", #"{"incoming":[],"outgoing":[{"invite_id":"i1","neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(me)","invited_household_founder_pubkey":"\#(other)","target_box_url":"https://theirs.test/api"}]}"#)
+        box.answer("/frontdoor/inbox", #"{"incoming":[],"outgoing":[{"invite_id":"i1","neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(me)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","invited_household_founder_pubkey":"\#(other)","target_box_url":"https://theirs.test/api"}]}"#)
         box.answer("/node/info", #"{"node_pubkey":"feed"}"#)
         await hood.removeNeighborhoodFamily(others)
         sent = try body(box, "POST /d/hood/neighborhood/remove")
@@ -176,6 +178,15 @@ final class NeighborhoodModelTests: XCTestCase {
         let sent = try body(box, "POST /d/hood/neighborhood/withdraw")
         XCTAssertEqual(sent["neighborhood_founder_pubkey"] as? String, other)
         XCTAssertEqual(sent["household_founder_pubkey"] as? String, me)
+        XCTAssertEqual(
+            sent["signature"] as? String,
+            try NeighborhoodFoundingCrypto.withdrawSignature(
+                neighborhoodFounderHex: other,
+                neighborhoodIdHex: String(repeating: "4", count: 64),
+                householdFounderHex: me,
+                removedAt: UInt64(try XCTUnwrap(sent["removed_at"] as? Int)),
+                signer: try family.currentEnrollmentManager().identity()),
+            "signed for this neighborhood")
         XCTAssertEqual(hood.foundingNotice, "Your family withdrew from the neighborhood.")
         XCTAssertNil(family.frontDoor.foundingNotice)
         XCTAssertNil(hood.neighborhoodMembersError)

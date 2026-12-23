@@ -204,14 +204,16 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 return
             }
             let foundedAt = UInt64(Date().timeIntervalSince1970)
+            let id = try NeighborhoodFoundingCrypto.makeNeighborhoodId()
             let sigs = try NeighborhoodFoundingCrypto.clanFoundSignatures(
                 identity: identity,
+                neighborhoodId: id,
                 neighborhoodName: name,
                 boxNodeHex: boxNode,
                 foundedAt: foundedAt)
             let reply = try await client.foundNeighborhood(
                 neighborhoodName: name,
-                householdId: identity.memberPubkeyHex,
+                neighborhoodId: id.twHex,
                 foundedAt: foundedAt,
                 signature: sigs.found,
                 admitSignature: sigs.admit,
@@ -265,7 +267,7 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             let acceptedAt = UInt64(Date().timeIntervalSince1970)
             let acceptSig = try NeighborhoodFoundingCrypto.acceptSignature(
                 neighborhoodFounderHex: invite.neighborhood_founder_pubkey,
-                neighborhoodName: invite.neighborhood_name,
+                neighborhoodIdHex: invite.neighborhood_id,
                 householdFounderHex: me,
                 boxNodeHex: boxNode,
                 acceptedAt: acceptedAt,
@@ -338,6 +340,7 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         do {
             try await admitHousehold(
                 hoodClient: signedClient(baseURLString: hoodBase), identity: identity,
+                neighborhoodIdHex: invite.neighborhood_id,
                 householdFounderHex: family)
             foundingNotice = "You approved \(name) for “\(invite.neighborhood_name)”."
             await loadFrontDoorInbox()

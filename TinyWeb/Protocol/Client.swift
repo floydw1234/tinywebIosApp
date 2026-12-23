@@ -2410,7 +2410,7 @@ public extension TinyWebClient {
     /// POST `/neighborhoods/create` on the founding family's own box.
     func foundNeighborhood(
         neighborhoodName: String,
-        householdId: String,
+        neighborhoodId: String,
         foundedAt: UInt64,
         signature: String,
         admitSignature: String,
@@ -2420,7 +2420,7 @@ public extension TinyWebClient {
             method: "POST", nodePath: "/neighborhoods/create",
             body: jsonBody([
                 "neighborhood_name": neighborhoodName,
-                "household_id": householdId,
+                "neighborhood_id": neighborhoodId,
                 "founded_at": foundedAt,
                 "signature": signature,
                 "admit_signature": admitSignature,

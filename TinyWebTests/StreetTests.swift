@@ -27,7 +27,7 @@ final class StreetViewModelTests: XCTestCase {
     private func config() -> ClanConfig {
         ClanConfig(
             neighborhood_name: "Maple Street", neighborhood_founder_pubkey: nf,
-            household_id: nf,
+            neighborhood_id: String(repeating: "4", count: 64),
             founded_at: 1, signature: "sig")
     }
 
@@ -182,7 +182,7 @@ final class StreetNavigationTests: XCTestCase {
         }
         let config = ClanConfig(
             neighborhood_name: "Maple Street", neighborhood_founder_pubkey: nfHex,
-            household_id: nfHex,
+            neighborhood_id: String(repeating: "4", count: 64),
             founded_at: 1, signature: "sig")
         let houses = StreetViewModel.houses(
             members: [
@@ -238,7 +238,7 @@ final class StreetNavigationTests: XCTestCase {
                     """.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
                     reply = (200, Data("""
-                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founded_at":1,"signature":"sig"},"members":[]}
+                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[]}
                     """.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     // "Your house" is found by the family's founder.
@@ -316,7 +316,7 @@ final class StreetNavigationTests: XCTestCase {
                     """.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
                     reply = (200, Data("""
-                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founded_at":1,"signature":"sig"},"members":[]}
+                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[]}
                     """.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     // "Your house" is found by the family's founder.

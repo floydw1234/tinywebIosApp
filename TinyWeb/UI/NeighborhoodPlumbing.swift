@@ -46,12 +46,14 @@ extension NeighborhoodSigning {
     func admitHousehold(
         hoodClient: TinyWebClient,
         identity: TinyWebIdentity,
+        neighborhoodIdHex: String,
         householdFounderHex: String
     ) async throws {
         let admittedAt = UInt64(Date().timeIntervalSince1970)
         let founderHex = identity.memberPubkeyHex
         let sig = try NeighborhoodFoundingCrypto.admitSignature(
             neighborhoodFounderHex: founderHex,
+            neighborhoodIdHex: neighborhoodIdHex,
             householdFounderHex: householdFounderHex,
             admittedAt: admittedAt,
             signer: identity)

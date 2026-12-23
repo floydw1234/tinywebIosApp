@@ -4,44 +4,42 @@ import XCTest
 final class FoundingDigestTests: XCTestCase {
     override func setUp() { super.setUp(); SodiumKit.initialize() }
 
-    func testClanFoundingAndAcceptDigestVectors() throws {
-        let nf = Data(repeating: 0xAA, count: 32)
-        let hf = Data(repeating: 0xBB, count: 32)
-        let found = try Digests.clanFoundingDigest(
-            neighborhoodFounderPubkey: nf,
-            householdId: "household-test",
-            neighborhoodName: "Maple Clan",
-            foundedAt: 1_700_086_400)
-        XCTAssertEqual(
-            found.twHex,
-            "35f5ac9ecfc2fe02e2ca70011f9e73bde27084d2fc7a76f631b85d419e451998")
-        let accept = try Digests.neighborhoodAcceptDigest(
-            neighborhoodFounderPubkey: nf,
-            neighborhoodName: "Maple Clan",
-            householdFounderPubkey: hf,
-            boxNodePubkey: Data(repeating: 0xCC, count: 32),
-            acceptedAt: 1_700_086_401)
-        XCTAssertEqual(
-            accept.twHex,
-            "36dbbfa6e53d91991b985eaa8d8662f8a689805a612fc8e5010448de6f625c5a")
-    }
-
-    /// The box pins these two values itself (`identity.rs`).
+    /// The box pins these values too (`identity.rs`), and so does the
+    /// Android app.
     func testApprovalDigestsAreTheBoxesOwn() throws {
         let nf = Data(repeating: 0x11, count: 32)
         let hf = Data(repeating: 0x22, count: 32)
+        let node = Data(repeating: 0x33, count: 32)
+        let id = Data(repeating: 0x44, count: 32)
+        let at: UInt64 = 1_800_000_000
+        XCTAssertEqual(
+            try Digests.clanFoundingDigest(
+                neighborhoodFounderPubkey: nf, neighborhoodId: id,
+                neighborhoodName: "Maple Clan", foundedAt: at).twHex,
+            "f86e7ae566c3dd3060d1397a5950925709ad29aef92ffeb802d2df421dbbc40d")
         XCTAssertEqual(
             try Digests.neighborhoodAdmitDigest(
-                neighborhoodFounderPubkey: nf, householdFounderPubkey: hf,
-                admittedAt: 1_800_000_000).twHex,
-            "29a8f3673a564b080a27f84052fdec73d22a7119bffd4312a08553db003d2f4a")
+                neighborhoodFounderPubkey: nf, neighborhoodId: id,
+                householdFounderPubkey: hf, admittedAt: at).twHex,
+            "1f2b06545a51bc7c9604f57185c87a5121deb7ccbff9a2462506485ef8491dfb")
         XCTAssertEqual(
             try Digests.neighborhoodAcceptDigest(
-                neighborhoodFounderPubkey: nf, neighborhoodName: "Maple Clan",
-                householdFounderPubkey: hf,
-                boxNodePubkey: Data(repeating: 0x33, count: 32),
-                acceptedAt: 1_800_000_000).twHex,
-            "47b33ad1935653df9782e61a47269f8fbd85bf03f302c3f8b10c407556649604")
+                neighborhoodFounderPubkey: nf, neighborhoodId: id,
+                householdFounderPubkey: hf, boxNodePubkey: node, acceptedAt: at).twHex,
+            "a9c105ecd92243f5589945cc56be709059d8f942bd48c1e35ab7a18fd48aed9e")
+        XCTAssertEqual(
+            try Digests.neighborhoodRemoveDigest(
+                neighborhoodFounderPubkey: nf, neighborhoodId: id,
+                householdFounderPubkey: hf, removedAt: at).twHex,
+            "68df8271c8a47753a43d5447e75fcff0340f69e7a4ad9bf8dd56d8364231cab4")
+        XCTAssertEqual(
+            try Digests.neighborhoodWithdrawDigest(
+                neighborhoodFounderPubkey: nf, neighborhoodId: id,
+                householdFounderPubkey: hf, removedAt: at).twHex,
+            "e6bedaff6d5bb4897bc6f7069e0a14f9f5c2674d40469f5ab5fb0be2f99d1854")
+        XCTAssertThrowsError(try Digests.neighborhoodAdmitDigest(
+            neighborhoodFounderPubkey: nf, neighborhoodId: Data(),
+            householdFounderPubkey: hf, admittedAt: at))
     }
 
     // Vectors below were computed independently with python3 /
@@ -51,27 +49,6 @@ final class FoundingDigestTests: XCTestCase {
     func testRemainingFoundingDigestVectors() throws {
         let nf = Data(repeating: 0xAA, count: 32)
         let hf = Data(repeating: 0xBB, count: 32)
-        let admit = try Digests.neighborhoodAdmitDigest(
-            neighborhoodFounderPubkey: nf,
-            householdFounderPubkey: hf,
-            admittedAt: 1_700_086_402)
-        XCTAssertEqual(
-            admit.twHex,
-            "354c31facdd0e910478f420faa9064c73b0c8d0922b32860432f6cad7d7c042d")
-        let remove = try Digests.neighborhoodRemoveDigest(
-            neighborhoodFounderPubkey: nf,
-            householdFounderPubkey: hf,
-            removedAt: 1_700_086_403)
-        XCTAssertEqual(
-            remove.twHex,
-            "6f76114d8583b0112f568c0c3936c4f1d46f29e5e7db57de229c87e01dd1e972")
-        let withdraw = try Digests.neighborhoodWithdrawDigest(
-            neighborhoodFounderPubkey: nf,
-            householdFounderPubkey: hf,
-            removedAt: 1_700_086_404)
-        XCTAssertEqual(
-            withdraw.twHex,
-            "fd2549017c5de3406c32cc7187d81e35612a44b5b930240f0888e9b7a0904db5")
         let decline = try Digests.neighborhoodDeclineDigest(
             neighborhoodFounderPubkey: nf,
             householdFounderPubkey: hf,
@@ -97,11 +74,13 @@ final class FoundingDigestTests: XCTestCase {
 }
 
 final class FoundingRequestShapeTests: XCTestCase {
+    private static let hoodId = String(repeating: "4", count: 64)
+
     override func setUp() { super.setUp(); SodiumKit.initialize() }
 
     private static let foundingKeys: Set<String> = [
         "invite_id", "neighborhood_name", "neighborhood_dataset",
-        "neighborhood_founder_pubkey", "neighborhood_household_id",
+        "neighborhood_founder_pubkey", "neighborhood_id",
         "founding_box_url", "target_box_url",
         "invited_household_founder_pubkey", "invited_household_name",
         "member_families", "expires_at", "verifier_hash",
@@ -118,6 +97,7 @@ final class FoundingRequestShapeTests: XCTestCase {
         let built = try NeighborhoodInviteBuilder.build(
             identity: identity,
             neighborhoodName: "Maple Clan",
+            neighborhoodIdHex: Self.hoodId,
             neighborhoodDataset: "hood",
             foundingBoxURL: "https://founding.test/api",
             targetBoxURL: "https://target.test/api",
@@ -138,6 +118,7 @@ final class FoundingRequestShapeTests: XCTestCase {
         let words = try XCTUnwrap(built.words)
         let derived = try FoundingInvitePayload.fromReceivedLink(parsed, words: words)
         XCTAssertEqual(derived.payload.neighborhood_name, "Maple Clan")
+        XCTAssertEqual(derived.payload.neighborhood_id, Self.hoodId)
         XCTAssertEqual(derived.payload.target_box_url, "https://target.test/api")
         XCTAssertNil(derived.payload.invited_household_name)
         XCTAssertNil(derived.payload.invited_household_founder_pubkey)
@@ -168,7 +149,7 @@ final class FoundingRequestShapeTests: XCTestCase {
             neighborhood_name: "Maple Clan",
             neighborhood_dataset: "hood",
             neighborhood_founder_pubkey: String(repeating: "b", count: 64),
-            neighborhood_household_id: String(repeating: "b", count: 64),
+            neighborhood_id: Self.hoodId,
             founding_box_url: "https://founding.test/api",
             target_box_url: "https://home.test/api",
             invited_household_founder_pubkey: identity.memberPubkeyHex,
@@ -195,8 +176,8 @@ final class FoundingRequestShapeTests: XCTestCase {
             invite_id: String(repeating: "a", count: 32),
             neighborhood_name: "Maple Clan",
             neighborhood_founder_pubkey: String(repeating: "b", count: 64),
+            neighborhood_id: Self.hoodId,
             neighborhood_dataset: "hood",
-            neighborhood_household_id: String(repeating: "b", count: 64),
             founding_box_url: "https://founding.test/api",
             target_box_url: "https://home.test/api",
             invited_household_name: "Household B",
@@ -223,7 +204,7 @@ final class FrontDoorInboxViewModelTests: XCTestCase {
             inbox: FrontDoorInboxResponse(
                 incoming: [FrontDoorInvite(
                     invite_id: "aa", neighborhood_name: "X",
-                    neighborhood_founder_pubkey: "bb")],
+                    neighborhood_founder_pubkey: "bb", neighborhood_id: "44")],
                 outgoing: []))
         XCTAssertFalse(vm.showsInbox)
         XCTAssertTrue(vm.incoming.isEmpty)
@@ -232,7 +213,7 @@ final class FrontDoorInboxViewModelTests: XCTestCase {
     func testInboxShowsForFounder() {
         let invite = FrontDoorInvite(
             invite_id: "aa", neighborhood_name: "Maple",
-            neighborhood_founder_pubkey: "bb")
+            neighborhood_founder_pubkey: "bb", neighborhood_id: "44")
         let vm = FrontDoorInboxViewModel.make(
             representsFamily: true,
             inbox: FrontDoorInboxResponse(incoming: [invite], outgoing: []))
@@ -260,7 +241,7 @@ final class FoundingRecordTests: XCTestCase {
                     reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
                 } else if path.hasSuffix("/neighborhoods/create") {
                     sawFound = true
-                    reply = (200, Data(#"{"neighborhood_dataset":"hood-1","clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"member":{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}}"#.utf8))
+                    reply = (200, Data(#"{"neighborhood_dataset":"hood-1","clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"member":{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
                 } else if path.hasSuffix("/household/config") {
@@ -274,7 +255,7 @@ final class FoundingRecordTests: XCTestCase {
                 } else if path.hasSuffix("/neighborhood/members") {
                     reply = (200, Data(#"{"members":[]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
-                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"}}"#.utf8))
+                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"}}"#.utf8))
                 } else {
                     reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
                 }
@@ -388,6 +369,7 @@ final class FoundingRecordTests: XCTestCase {
             invite_id: String(repeating: "d", count: 32),
             neighborhood_name: "Maple",
             neighborhood_founder_pubkey: nfHex,
+            neighborhood_id: String(repeating: "4", count: 64),
             neighborhood_dataset: "hood",
             invited_household_name: "House B")
         let activeBefore = model.activeFamilyId
@@ -439,7 +421,8 @@ final class FoundingRecordTests: XCTestCase {
         func invite(_ status: String?) -> FrontDoorInvite {
             FrontDoorInvite(
                 invite_id: "aa", neighborhood_name: "Maple",
-                neighborhood_founder_pubkey: "bb", invited_household_name: "Joneses",
+                neighborhood_founder_pubkey: "bb", neighborhood_id: "44",
+                invited_household_name: "Joneses",
                 status: status)
         }
         let saved = [NeighborhoodMembership(
@@ -484,7 +467,7 @@ final class FoundingRecordTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     if let httpBody = request.httpBody {
                         inviteBody = (try? JSONSerialization.jsonObject(with: httpBody)) as? [String: Any]
@@ -592,7 +575,7 @@ final class FoundingRecordTests: XCTestCase {
                     }
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/members") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
@@ -679,7 +662,7 @@ final class FoundingRecordTests: XCTestCase {
         let byLinkHex = String(repeating: "d", count: 64)
         let elsewhereHex = String(repeating: "e", count: 64)
         func sent(_ id: String, _ dataset: String, _ family: String, _ status: String, _ transport: String) -> String {
-            #"{"invite_id":"\#(id)","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"\#(dataset)","neighborhood_founder_pubkey":"\#(myHex)","invited_household_founder_pubkey":"\#(family)","invited_household_name":"Joneses","status":"\#(status)","transport":"\#(transport)"}"#
+            #"{"invite_id":"\#(id)","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"\#(dataset)","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","invited_household_founder_pubkey":"\#(family)","invited_household_name":"Joneses","status":"\#(status)","transport":"\#(transport)"}"#
         }
         let outgoing = [
             sent("aa", "hood", invitedHex, "delivered", "direct"),
@@ -701,7 +684,7 @@ final class FoundingRecordTests: XCTestCase {
                     }
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/members") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
@@ -1045,7 +1028,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                     reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
                 } else if path.hasSuffix("/neighborhoods/create") {
                     recorder?.recordFoundBody(jsonBody())
-                    reply = (200, Data("{\"neighborhood_dataset\":\"hood\",\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
+                    reply = (200, Data("{\"neighborhood_dataset\":\"hood\",\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"neighborhood_id\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     recorder?.recordInviteBody(jsonBody())
                     if let inviteReply {
@@ -1056,7 +1039,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                 } else if path.hasSuffix("/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
-                    reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}]}".utf8))
+                    reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"neighborhood_id\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}]}".utf8))
                 } else if path.hasSuffix("/neighborhood/members") {
                     reply = (200, Data(#"{"members":[]}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
@@ -1178,7 +1161,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
@@ -1254,7 +1237,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":false},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(otherFounder)","household_id":"\#(otherFounder)","founded_at":1,"signature":"sig"},"members":[]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":false},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(otherFounder)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {

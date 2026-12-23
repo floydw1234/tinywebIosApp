@@ -248,7 +248,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let otherHex = String(repeating: "b", count: 64)
         let (model, myHex, clanId, _) = try await makeModel(capture: capture)
         capture.membersJSON = "{\"members\":[\(rowJSON(otherHex, name: "Others", nf: otherHex, status: "active"))]}"
-        capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(otherHex)\",\"household_id\":\"\(otherHex)\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
+        capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(otherHex)\",\"neighborhood_id\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
         XCTAssertNotEqual(myHex, otherHex)
 
         await hoodModel(model)?.hood?.loadNeighborhoodMembers()
@@ -261,7 +261,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let capture = Capture()
         let (model, myHex, clanId, _) = try await makeModel(capture: capture)
         capture.membersJSON = "{\"members\":[\(rowJSON(myHex, name: "Mine", nf: myHex, status: "active"))]}"
-        capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
+        capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"neighborhood_id\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
 
         await hoodModel(model)?.hood?.loadNeighborhoodMembers()
 
@@ -273,7 +273,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
     }
 
     private func clanJSON(founder: String) -> String {
-        "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(founder)\",\"household_id\":\"\(founder)\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
+        "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(founder)\",\"neighborhood_id\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
     }
 
     /// `/family/roles` with `founder` as founder and this phone as a
@@ -476,7 +476,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let me = String(repeating: "a", count: 64)
         let config = ClanConfig(
             neighborhood_name: "Maple Street", neighborhood_founder_pubkey: me,
-            household_id: me,
+            neighborhood_id: String(repeating: "4", count: 64),
             founded_at: 1, signature: "sig")
         let removed = NeighborhoodMemberRow(
             household_founder_pubkey: me, household_name: "Mine",
