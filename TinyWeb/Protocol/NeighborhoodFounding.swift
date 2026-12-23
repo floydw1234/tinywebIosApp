@@ -87,20 +87,14 @@ public struct NeighborhoodMemberMutationResponse: Codable, Equatable {
     public var error: String?
 }
 
-/// Whether a successful box answer proves the local neighborhood
-/// record is stale: the box reports no neighborhood at all, or a
-/// non-empty member list (from either neighborhood endpoint) that
-/// does not show this family as an active or pending member.
-/// An empty roster while the box still reports a neighborhood is
-/// not proof of removal: right after founding (and whenever the
-/// two endpoints disagree) the roster can lag the config, and
-/// reconcile must never delete a neighborhood the box still has
-/// or one that is mid-founding. Pure and total — callers must
-/// only consult it after a successful load, never on a transport
-/// or box error, so a box that is merely unreachable can never
-/// wipe the phone's record.
+/// Whether a neighborhood's answers no longer show this family: it
+/// reports no neighborhood at all, or a non-empty member list (from
+/// either neighborhood endpoint) without this family as an active or
+/// pending member. An empty list while there still is a neighborhood
+/// says nothing: right after founding it can lag. A yes is a reason to
+/// ask the family's own box, which alone says what the family is in.
 public enum NeighborhoodStaleCheck {
-    public static func shouldForgetNeighborhood(
+    public static func isGone(
         clanConfig: ClanConfig?,
         members: [NeighborhoodMemberRow],
         myHouseholdFounderPubkey: String?
@@ -226,19 +220,9 @@ public struct InviteAnswers: Equatable {
         self.decline = decline
     }
 
-    public static func of(
-        _ invite: FrontDoorInvite, saved: [NeighborhoodMembership]
-    ) -> InviteAnswers {
+    public static func of(_ invite: FrontDoorInvite) -> InviteAnswers {
         if invite.isAnswerable { return InviteAnswers(accept: "Accept", decline: "Decline") }
-        guard invite.awaitsFounder || invite.status == "accepted" else {
-            return InviteAnswers(accept: nil, decline: nil)
-        }
-        // Not on this phone: the box took the acceptance but its answer
-        // never arrived. Accepting again gets the same answer.
-        let isSaved = saved.contains { $0.neighborhoodName == invite.neighborhood_name }
-        return InviteAnswers(
-            accept: isSaved ? nil : "Add to this phone",
-            decline: invite.awaitsFounder ? "Take back" : nil)
+        return InviteAnswers(accept: nil, decline: invite.awaitsFounder ? "Take back" : nil)
     }
 }
 

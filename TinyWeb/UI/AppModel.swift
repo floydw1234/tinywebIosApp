@@ -1667,16 +1667,9 @@ public final class AppModel: ObservableObject {
     /// everyone in the family sees them whoever founded or joined
     /// them. Until the box answers, the saved ones stay.
     private func loadNeighborhoods() async {
-        let before = activeFamilyNeighborhoodMemberships
         do {
-            if let client = signedClient {
-                let listed = try await client.getFamilyNeighborhoods()
-                guard client === signedClient else { return }
-                try frontDoor.take(listed, askedWith: before)
-            }
+            try await frontDoor.loadNeighborhoods()
         } catch {
-            // A box from before it kept this list.
-            if (error as? TinyWebClientError)?.status == 404 { return }
             RefreshStepContext.record(error: error, message: nil)
         }
     }
@@ -1837,10 +1830,7 @@ public final class AppModel: ObservableObject {
         if let read = await reread("roles", client, { try await $0.getFamilyRoles() }) {
             people.take(roles: read)
         }
-        let before = activeFamilyNeighborhoodMemberships
-        if let read = await reread("neighborhoods", client, { try await $0.getFamilyNeighborhoods() }) {
-            do { try frontDoor.take(read, askedWith: before) } catch { surface(error) }
-        }
+        _ = await reread("neighborhoods", client) { _ in try await self.frontDoor.loadNeighborhoods() }
         if let read = await reread("chores", client, { try await $0.getChores() }) {
             choreChart.take(read)
         }

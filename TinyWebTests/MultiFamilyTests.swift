@@ -50,6 +50,7 @@ final class MultiFamilyTests: XCTestCase {
     private func multiBoxClient(
         statusByHost: [String: String] = [:],
         founderStatusByHost: [String: Int] = [:],
+        neighborhoodsByHost: [String: String] = [:],
         onSetupFounder: ((String, String) -> Void)? = nil
     ) -> TinyWebClient {
         stubClient { request in
@@ -85,6 +86,9 @@ final class MultiFamilyTests: XCTestCase {
             if path.hasSuffix("/enroll/status") {
                 let status = statusByHost[host] ?? "pending"
                 return (200, Data("{\"status\":\"\(status)\"}".utf8))
+            }
+            if path.hasSuffix("/family/neighborhoods") {
+                return (200, Data("{\"neighborhoods\":[\(neighborhoodsByHost[host] ?? "")]}".utf8))
             }
             if path.hasSuffix("/users") {
                 let personName = host == "node-b.test" ? "Bee Person" : "Ay Person"
@@ -1091,7 +1095,9 @@ final class MultiFamilyTests: XCTestCase {
         _ = try families.addFamily(recordA)
 
         var posted: (member: String, device: String)?
-        let client = multiBoxClient(onSetupFounder: { member, device in
+        let client = multiBoxClient(neighborhoodsByHost: [
+            "node-b.test": #"{"dataset":"hood","name":"The Hood","status":"active"}"#,
+        ], onSetupFounder: { member, device in
             posted = (member, device)
         })
         let managerA = EnrollmentManager(

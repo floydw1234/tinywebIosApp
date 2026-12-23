@@ -380,6 +380,9 @@ final class P5NeighborhoodTests: XCTestCase {
             if path.hasSuffix("/family/visibility") {
                 return (200, Data(#"{"visibility":[],"monitoring_enabled":false}"#.utf8))
             }
+            if path.hasSuffix("/family/neighborhoods") {
+                return (200, Data(#"{"neighborhoods":[{"dataset":"hood","name":"The Hood","status":"active"}]}"#.utf8))
+            }
             if path.hasSuffix("/family/monitoring") {
                 return (200, Data(#"{"enabled":false}"#.utf8))
             }

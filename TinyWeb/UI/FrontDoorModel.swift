@@ -5,7 +5,6 @@ import Foundation
 @MainActor
 protocol FrontDoorHost: NeighborhoodSigningHost {
     var activeFamily: FamilyRecord? { get }
-    var families: [FamilyRecord] { get }
     var familyStore: FamilyStore { get }
     var familyConfig: FamilyConfig { get }
     var houseCan: Capabilities { get }
@@ -36,6 +35,11 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
     /// The received founding invite link the invited founder holds
     /// (never this phone's last issued invite link).
     @Published public var redeemFoundingLink: String = ""
+
+    /// Which question about the family's neighborhoods was asked last,
+    /// and which one the saved list answers.
+    private var neighborhoodsAsked = 0
+    private var neighborhoodsTaken = 0
 
     /// Everything the family's Front Door shows or offers.
     public func loadFrontDoor() async {
@@ -80,36 +84,20 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
 
     // MARK: Which neighborhoods the family is in
 
-    func upsertNeighborhoodMembership(
-        hoodBaseURL: String,
-        neighborhoodName: String?,
-        dataset: String?,
-        on familyId: String
-    ) throws {
-        guard let host, var record = host.familyStore.record(id: familyId) else { return }
-        let entry = NeighborhoodMembership(
-            hoodBaseURLString: hoodBaseURL,
-            neighborhoodName: neighborhoodName,
-            datasetName: dataset)
-        if let index = record.neighborhoodMemberships.firstIndex(where: {
-            $0.hoodBaseURLString == hoodBaseURL
-        }) {
-            record.neighborhoodMemberships[index] = entry
-        } else {
-            record.neighborhoodMemberships.append(entry)
-        }
-        try host.familyStore.updateFamily(record)
-    }
-
-    /// The neighborhoods the family's box just listed replace the ones
-    /// saved here. `before` is what was saved when the box was asked: if
-    /// this phone founded, joined or left one meanwhile, the answer is
-    /// already old and is dropped; the next refresh asks again.
-    func take(_ listed: [FamilyNeighborhood], askedWith before: [NeighborhoodMembership]) throws {
-        guard let host, var record = host.activeFamily,
-              record.neighborhoodMemberships.map(\.id) == before.map(\.id) else { return }
+    /// Asks the family's box which neighborhoods the family is in. Its
+    /// answer is the only thing that changes the ones on this phone;
+    /// until it comes, the last answer stays. One that arrives after the
+    /// answer to a later question is old and is dropped.
+    func loadNeighborhoods() async throws {
+        guard let host, let client = host.signedClient else { throw BoxRequestError.notConnected }
+        neighborhoodsAsked += 1
+        let question = neighborhoodsAsked
+        let listed = try await client.getFamilyNeighborhoods()
+        guard question > neighborhoodsTaken, var record = host.activeFamily else { return }
+        neighborhoodsTaken = question
+        let before = record.neighborhoodMemberships
         let rows = record.memberships(listedByBox: listed)
-        guard rows != record.neighborhoodMemberships else { return }
+        guard rows != before else { return }
         record.neighborhoodMemberships = rows
         try host.familyStore.updateFamily(record)
         for gone in before where !rows.contains(where: { $0.id == gone.id }) {
@@ -117,36 +105,16 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         }
     }
 
-    /// The family is no longer in this neighborhood: its record, the
-    /// neighborhood's model and any screen of it go. The family's own
-    /// data was never touched, so nothing reloads.
-    func forget(_ membership: NeighborhoodMembership, notice: String) {
-        guard let host, let familyId = host.activeFamilyId else { return }
-        if var record = host.familyStore.record(id: familyId) {
-            record.neighborhoodMemberships.removeAll {
-                $0.hoodBaseURLString == membership.hoodBaseURLString
-            }
-            do {
-                try host.familyStore.updateFamily(record)
-            } catch { host.surface(error); return }
-        }
-        host.closeNeighborhood(hoodBaseURLString: membership.hoodBaseURLString)
+    /// Asks whether the family is still in this neighborhood. If not, it
+    /// is gone from here, `notice` says so, and the answer is true.
+    func askIfLeft(_ membership: NeighborhoodMembership, notice: String) async throws -> Bool {
+        try await loadNeighborhoods()
+        guard let host, !host.activeFamilyNeighborhoodMemberships.contains(where: {
+            $0.id == membership.id
+        }) else { return false }
         foundingError = nil
         foundingNotice = notice
-    }
-
-    private func homeFamilyOnSameBox(as record: FamilyRecord?) -> FamilyRecord? {
-        let anchor = record ?? host?.activeFamily
-        guard let anchor else { return nil }
-        let primary = NeighborhoodFoundingURLs.primaryBase(from: anchor.nodeURLString)
-        if anchor.kind == .home,
-           NeighborhoodFoundingURLs.primaryBase(from: anchor.nodeURLString) == primary {
-            return anchor
-        }
-        return host?.families.first {
-            $0.kind == .home
-                && NeighborhoodFoundingURLs.primaryBase(from: $0.nodeURLString) == primary
-        }
+        return true
     }
 
     // MARK: Founding
@@ -227,12 +195,8 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 return
             }
             let hoodBase = NeighborhoodFoundingURLs.hoodBase(from: home.nodeURLString, dataset: dataset)
-            try upsertNeighborhoodMembership(
-                hoodBaseURL: hoodBase,
-                neighborhoodName: name,
-                dataset: dataset,
-                on: home.id)
             foundingNotice = "“\(name)” is ready."
+            try await loadNeighborhoods()
             await loadNeighborhood(hoodBaseURLString: hoodBase)
         } catch {
             foundingError = FriendlyError.foundingBoxMessage(for: error)
@@ -292,13 +256,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             let hoodBase = NeighborhoodFoundingURLs.hoodBase(
                 from: nodeBase,
                 dataset: hoodDataset)
-            if let home = homeFamilyOnSameBox(as: host.activeFamily) ?? host.activeFamily {
-                try upsertNeighborhoodMembership(
-                    hoodBaseURL: hoodBase,
-                    neighborhoodName: invite.neighborhood_name,
-                    dataset: hoodDataset,
-                    on: home.id)
-            }
             let synced = reply.synced == true
             if reply.status == FrontDoorInboxActionResponse.awaitingFounder {
                 foundingNotice = "You accepted “\(invite.neighborhood_name)”. It opens once its founder approves your family."
@@ -307,6 +264,7 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                     + (synced ? "" : " It is still arriving from the other family's box.")
             }
             await loadFrontDoorInbox()
+            try await loadNeighborhoods()
             if synced { await loadNeighborhood(hoodBaseURLString: hoodBase) }
         } catch {
             foundingError = FriendlyError.foundingBoxMessage(for: error)
@@ -380,18 +338,9 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 foundingError = err
                 return
             }
-            let notice = "Declined the invitation to “\(invite.neighborhood_name)”."
-            if let given = reply.neighborhood_dataset, let host,
-               let nodeBase = host.activeFamily?.nodeURLString {
-                let hoodBase = NeighborhoodFoundingURLs.hoodBase(from: nodeBase, dataset: given)
-                if let membership = host.activeFamilyNeighborhoodMemberships.first(where: {
-                    $0.hoodBaseURLString == hoodBase
-                }) {
-                    forget(membership, notice: notice)
-                }
-            }
-            foundingNotice = notice
+            foundingNotice = "Declined the invitation to “\(invite.neighborhood_name)”."
             await loadFrontDoorInbox()
+            try await loadNeighborhoods()
         } catch {
             foundingError = FriendlyError.foundingBoxMessage(for: error)
             askAgainIfRefused(error)

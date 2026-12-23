@@ -29,7 +29,7 @@ ck("tests: real household paths asserted", 'hasSuffix("/household/config")' in t
 ck("store: neighborhoodMemberships field", "neighborhoodMemberships" in store)
 ck("app: ensureClanFamilyRecord removed", "ensureClanFamilyRecord" not in model)
 ck("app: one model per neighborhood", "func neighborhoodModel(" in model and "case .inNeighborhood" in house_views)
-ck("app: upsert membership", "upsertNeighborhoodMembership" in door)
+ck("app: only the box's list changes memberships", "getFamilyNeighborhoods" in door and "upsertNeighborhoodMembership" not in door)
 ck("app: legacy migration on bootstrap", "migrateLegacyClanRecords" in model)
 ck("app: isClanFamily is tile view", "isClanFamily: Bool { neighborhood != nil }" in model and "activeFamily?.isClan" not in model.split("isClanFamily")[1].split("public var")[0])
 ck("app: founding notice in place", "is ready.\"" in door and "Switched to the neighborhood" not in door)

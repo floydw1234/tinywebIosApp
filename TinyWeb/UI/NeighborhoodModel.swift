@@ -54,8 +54,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
 
     /// Which surface is asking for the member list. The neighborhood
     /// home only shows who is in the neighborhood; management
-    /// (invite, remove, withdraw, dissolve/forget) lives at the
-    /// Front Door.
+    /// (invite, remove, withdraw) lives at the Front Door.
     public func membersViewState(
         for surface: NeighborhoodMembersSurface
     ) -> NeighborhoodMembersViewState {
@@ -64,7 +63,6 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             neighborhoodCan: neighborhoodCan,
             myPubkeyHex: myPubkeyHex,
             canWithdraw: canWithdrawFromNeighborhood,
-            forgetButtonTitle: forgetNeighborhoodButtonTitle,
             surface: surface)
     }
 
@@ -102,25 +100,17 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         do {
             let reply = try await client.getNeighborhoodMembers()
             let clanReply = try await client.getNeighborhoodClan()
-            // Reconcile: both box answers arrived, so a box that
-            // reports no neighborhood — or a member list without
-            // this family on it — proves the local record is stale.
-            // A failed load never reaches this check, so an
-            // unreachable box can never wipe the phone's record.
-            // Consult both rosters the box sent: the clan reply
-            // carries its own member list, and either one showing
-            // this family (or both being empty while a config is
-            // present, e.g. mid-founding) proves the record live.
-            // Matched by the family founder's key, never this phone's:
-            // a parent, kid or second phone is not its family's founder,
-            // and an unknown founder leaves the record alone.
-            if NeighborhoodStaleCheck.shouldForgetNeighborhood(
+            // Neither member list shows this family, so it may be out:
+            // its own box says. Matched by the family founder's key,
+            // never this phone's: a parent, kid or second phone is not
+            // its family's founder.
+            if NeighborhoodStaleCheck.isGone(
                 clanConfig: clanReply.clan_config,
                 members: reply.members + (clanReply.members ?? []),
-                myHouseholdFounderPubkey: host?.familyFounderPubkeyHex) {
-                host?.familyDoor?.forget(
-                    membership,
-                    notice: "That neighborhood is no longer on your box, so it has been removed from this phone. You can start a new neighborhood or join one again from the Front Door.")
+                myHouseholdFounderPubkey: host?.familyFounderPubkeyHex),
+               try await host?.familyDoor?.askIfLeft(
+                membership,
+                notice: "Your family is no longer in that neighborhood. You can start a new neighborhood or join one again from the Front Door.") == true {
                 return
             }
             neighborhoodMembers = reply.members.isEmpty
@@ -477,8 +467,11 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                 neighborhoodMembersError = err
                 return
             }
-            foundingNotice = "Your family withdrew from the neighborhood."
-            await loadNeighborhoodMembers()
+            let notice = "Your family withdrew from the neighborhood."
+            foundingNotice = notice
+            if try await host?.familyDoor?.askIfLeft(membership, notice: notice) != true {
+                await loadNeighborhoodMembers()
+            }
         } catch {
             neighborhoodMembersError = FriendlyError.foundingBoxMessage(for: error)
             askAgainIfRefused(error)
@@ -510,56 +503,6 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         }
         return nodePubkey
     }
-
-    /// Local-forget button wording: the neighborhood founder sees
-    /// the dissolve wording; the local behavior is identical.
-    public var forgetNeighborhoodButtonTitle: String {
-        neighborhoodCan.may(.approveFamilies)
-            ? "Dissolve neighborhood"
-            : "Delete this neighborhood from this phone"
-    }
-
-    /// Deletes the neighborhood from this phone only. The local
-    /// record and every cached neighborhood surface go first, with
-    /// no server round-trip; the best-effort server call
-    /// (`POST /neighborhood/withdraw`, captured before the removal)
-    /// fires afterwards and its failure is ignored — it can never
-    /// block or roll back the local forget. `serverCall` is a test
-    /// seam for that best-effort call.
-    public func forgetNeighborhoodLocally(
-        serverCall: (() async throws -> Void)? = nil
-    ) async {
-        let name = cachedClanConfig?.neighborhood_name ?? membership.neighborhoodName
-        let bestEffort: () async -> Void
-        if let serverCall {
-            bestEffort = { try? await serverCall() }
-        } else if let hood = cachedClanConfig,
-                  let client = try? signedClient(baseURLString: membership.hoodBaseURLString),
-                  let me = myPubkeyHex,
-                  let identity = try? familyIdentity() {
-            bestEffort = {
-                let removedAt = UInt64(Date().timeIntervalSince1970)
-                guard let sig = try? NeighborhoodFoundingCrypto.withdrawSignature(
-                    neighborhoodFounderHex: hood.neighborhood_founder_pubkey,
-                    neighborhoodIdHex: hood.neighborhood_id,
-                    householdFounderHex: me,
-                    removedAt: removedAt,
-                    signer: identity) else { return }
-                _ = try? await client.withdrawNeighborhoodMember(
-                    neighborhoodFounderPubkey: hood.neighborhood_founder_pubkey,
-                    householdFounderPubkey: me,
-                    removedAt: removedAt,
-                    signature: sig)
-            }
-        } else {
-            bestEffort = {}
-        }
-        let notice = name.map {
-            "“\($0)” has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
-        } ?? "The neighborhood has been removed from this phone. You can start a new neighborhood or join one again from the Front Door."
-        host?.familyDoor?.forget(membership, notice: notice)
-        await bestEffort()
-    }
 }
 
 /// Where a member-families list is being shown.
@@ -571,32 +514,29 @@ public enum NeighborhoodMembersSurface: Equatable {
 /// What one surface may show or do with the member families. Pure
 /// and total, mirroring `FrontDoorInboxViewModel`: the gates that
 /// used to live inline in `NeighborhoodMembersCard`'s view body
-/// (per-row remove, withdraw, invite, dissolve/forget title) live
-/// here, owned by the neighborhood model surface, so the home and
-/// the Front Door cannot drift apart. The actions themselves stay
+/// (per-row remove, withdraw, invite) live here, owned by the
+/// neighborhood model surface, so the home and the Front Door
+/// cannot drift apart. The actions themselves stay
 /// on `NeighborhoodModel` (`inviteFamilyToNeighborhood`,
-/// `removeNeighborhoodFamily`, `withdrawFromNeighborhood`,
-/// `forgetNeighborhoodLocally`) — this state only decides which
-/// controls a surface exposes.
+/// `removeNeighborhoodFamily`, `withdrawFromNeighborhood`) — this
+/// state only decides which controls a surface exposes.
 public struct NeighborhoodMembersViewState: Equatable {
     public var members: [NeighborhoodMemberRow]
     public var removableMembers: [NeighborhoodMemberRow]
     public var canInvite: Bool
     public var canWithdraw: Bool
-    public var forgetButtonTitle: String?
     public var showsManagement: Bool
 
     public init(
         members: [NeighborhoodMemberRow],
         removableMembers: [NeighborhoodMemberRow],
         canInvite: Bool, canWithdraw: Bool,
-        forgetButtonTitle: String?, showsManagement: Bool
+        showsManagement: Bool
     ) {
         self.members = members
         self.removableMembers = removableMembers
         self.canInvite = canInvite
         self.canWithdraw = canWithdraw
-        self.forgetButtonTitle = forgetButtonTitle
         self.showsManagement = showsManagement
     }
 
@@ -609,7 +549,6 @@ public struct NeighborhoodMembersViewState: Equatable {
         neighborhoodCan: Capabilities,
         myPubkeyHex: String?,
         canWithdraw: Bool,
-        forgetButtonTitle: String,
         surface: NeighborhoodMembersSurface
     ) -> Self {
         // Removed families stay on the box as tombstones and in the
@@ -619,7 +558,7 @@ public struct NeighborhoodMembersViewState: Equatable {
             return NeighborhoodMembersViewState(
                 members: displayMembers, removableMembers: [],
                 canInvite: false, canWithdraw: false,
-                forgetButtonTitle: nil, showsManagement: false)
+                showsManagement: false)
         }
         return NeighborhoodMembersViewState(
             members: displayMembers,
@@ -630,7 +569,6 @@ public struct NeighborhoodMembersViewState: Equatable {
             },
             canInvite: neighborhoodCan.may(.approveFamilies),
             canWithdraw: canWithdraw,
-            forgetButtonTitle: forgetButtonTitle,
             showsManagement: true)
     }
 }

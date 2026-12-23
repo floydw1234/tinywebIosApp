@@ -11,6 +11,31 @@ final class PretendBox: @unchecked Sendable {
     private var _sent: [(what: String, body: Data)] = []
     private var _asked: [String] = []
     private var _replies: [String: (Int, Data)] = [:]
+    private var _holds: [String: Hold] = [:]
+
+    /// One read whose answer, already decided, is kept back.
+    final class Hold: @unchecked Sendable {
+        private let started = AsyncStream<Void>.makeStream()
+        private let released = AsyncStream<Void>.makeStream()
+        func reached() async { for await _ in started.stream { return } }
+        func letGo() { released.continuation.yield() }
+        fileprivate func wait() async {
+            started.continuation.yield()
+            for await _ in released.stream { return }
+        }
+    }
+
+    /// Keeps back the answer to the next read of `path`.
+    func hold(_ path: String) -> Hold {
+        let hold = Hold()
+        locked { _holds[path] = hold }
+        return hold
+    }
+
+    private func held(_ request: URLRequest) -> Hold? {
+        let path = String((request.url?.path ?? "").dropFirst("/api".count))
+        return locked { _holds.removeValue(forKey: path) }
+    }
 
     private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
     /// Paths that answer 500.
@@ -61,6 +86,7 @@ final class PretendBox: @unchecked Sendable {
                 baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
             transport: { request in
                 let reply = self.handle(request)
+                if let hold = self.held(request) { await hold.wait() }
                 return (reply.1, HTTPURLResponse(
                     url: request.url!, statusCode: reply.0, httpVersion: "HTTP/1.1",
                     headerFields: ["Content-Type": "application/json"])!)

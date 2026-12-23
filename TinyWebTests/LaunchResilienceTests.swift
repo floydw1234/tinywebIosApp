@@ -194,6 +194,7 @@ final class LaunchResilienceTests: XCTestCase {
                 if path.hasSuffix("/family/visibility") {
                     return reply(200, Data(#"{"settings":[],"monitoring_enabled":false}"#.utf8))
                 }
+                if path.hasSuffix("/family/neighborhoods") { return reply(200, Data(#"{"neighborhoods":[]}"#.utf8)) }
                 if path.hasSuffix("/family/monitoring") { return reply(200, Data(#"{"enabled":false}"#.utf8)) }
                 if path.hasSuffix("/announcements") { return reply(200, Data(#"{"announcements":[]}"#.utf8)) }
                 if path.hasSuffix("/content/recent") { return reply(200, Data(#"{"envelopes":[]}"#.utf8)) }

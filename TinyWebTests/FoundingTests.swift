@@ -239,6 +239,10 @@ final class FoundingRecordTests: XCTestCase {
                 let reply: (status: Int, body: Data)
                 if path.hasSuffix("/node/info") {
                     reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
+                } else if path.hasSuffix("/family/neighborhoods") {
+                    reply = (200, Data((sawFound
+                        ? #"{"neighborhoods":[{"dataset":"hood-1","name":"Maple","status":"active"}]}"#
+                        : #"{"neighborhoods":[]}"#).utf8))
                 } else if path.hasSuffix("/neighborhoods/create") {
                     sawFound = true
                     reply = (200, Data(#"{"neighborhood_dataset":"hood-1","clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"member":{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}}"#.utf8))
@@ -303,6 +307,7 @@ final class FoundingRecordTests: XCTestCase {
     @MainActor
     func testAcceptInboxCreatesClanRecord() async throws {
         var answer = #"{"status":"accepted"}"#
+        var listed = ""
         var readNeighborhood = false
         var sent: [String: Any]?
         let member = try SodiumKit.generateSignKeyPair()
@@ -318,6 +323,8 @@ final class FoundingRecordTests: XCTestCase {
                 let reply: (status: Int, body: Data)
                 if path.hasSuffix("/node/info") {
                     reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
+                } else if path.hasSuffix("/family/neighborhoods") {
+                    reply = (200, Data("{\"neighborhoods\":[\(listed)]}".utf8))
                 } else if path.hasSuffix("/frontdoor/inbox/accept") {
                     sent = request.httpBody.flatMap {
                         (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
@@ -381,6 +388,8 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertEqual(model.frontDoor.foundingError, "The box did not confirm where the neighborhood is.")
         XCTAssertTrue(model.activeFamilyNeighborhoodMemberships.isEmpty, "never guessed")
 
+        let first = #"{"dataset":"hood-1","name":"Maple","status":"active"}"#
+        listed = first
         answer = #"{"status":"accepted","neighborhood_dataset":"hood-1","synced":false}"#
         await model.frontDoor.acceptFrontDoorInvite(invite)
         XCTAssertEqual(
@@ -401,6 +410,7 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertNil(model.frontDoor.foundingError)
 
         // Accepted before the neighborhood's founder approved the family.
+        listed = first + #",{"dataset":"hood-2","name":"Maple","status":"waiting"}"#
         answer = #"{"status":"awaiting_founder","member":null,"neighborhood_dataset":"hood-2","synced":false}"#
         await model.frontDoor.acceptFrontDoorInvite(invite)
         XCTAssertEqual(
@@ -408,7 +418,8 @@ final class FoundingRecordTests: XCTestCase {
             "You accepted “Maple”. It opens once its founder approves your family.")
         XCTAssertEqual(model.activeFamilyNeighborhoodMemberships.count, 2)
 
-        // Taken back: only the one the box names goes.
+        // Taken back: only the one the box no longer lists goes.
+        listed = first
         answer = #"{"status":"declined","neighborhood_dataset":"hood-2","cleanup":{"hood_pending_deleted":true,"founder_inbox_marked":null}}"#
         await model.frontDoor.declineFrontDoorInvite(invite)
         XCTAssertNil(model.frontDoor.foundingError)
@@ -425,20 +436,15 @@ final class FoundingRecordTests: XCTestCase {
                 invited_household_name: "Joneses",
                 status: status)
         }
-        let saved = [NeighborhoodMembership(
-            hoodBaseURLString: "https://home.test/api/d/hood-1", neighborhoodName: "Maple")]
         XCTAssertEqual(
-            InviteAnswers.of(invite("pending"), saved: []),
+            InviteAnswers.of(invite("pending")),
             InviteAnswers(accept: "Accept", decline: "Decline"))
         XCTAssertEqual(
-            InviteAnswers.of(invite("awaiting_founder"), saved: saved),
+            InviteAnswers.of(invite("awaiting_founder")),
             InviteAnswers(accept: nil, decline: "Take back"))
-        XCTAssertEqual(
-            InviteAnswers.of(invite("accepted"), saved: []),
-            InviteAnswers(accept: "Add to this phone", decline: nil), "the reply was lost")
-        for (status, memberships) in [("accepted", saved), ("declined", []), ("expired", [])] {
+        for status in ["accepted", "declined", "expired"] {
             XCTAssertEqual(
-                InviteAnswers.of(invite(status), saved: memberships),
+                InviteAnswers.of(invite(status)),
                 InviteAnswers(accept: nil, decline: nil), status)
         }
         XCTAssertEqual(
@@ -1338,29 +1344,26 @@ final class FrontDoorAndBulletinTests: XCTestCase {
         let home = NeighborhoodMembersViewState.make(
             members: members, neighborhoodCan: Capabilities([.approveFamilies]),
             myPubkeyHex: me, canWithdraw: true,
-            forgetButtonTitle: "Dissolve neighborhood", surface: .neighborhoodHome)
+            surface: .neighborhoodHome)
         XCTAssertEqual(home.members.map(\.household_name), ["Mine", "Others"])
         XCTAssertFalse(home.showsManagement)
         XCTAssertTrue(home.removableMembers.isEmpty)
         XCTAssertFalse(home.canInvite)
         XCTAssertFalse(home.canWithdraw)
-        XCTAssertNil(home.forgetButtonTitle)
 
         let door = NeighborhoodMembersViewState.make(
             members: members, neighborhoodCan: Capabilities([.approveFamilies]),
             myPubkeyHex: me, canWithdraw: true,
-            forgetButtonTitle: "Dissolve neighborhood", surface: .frontDoor)
+            surface: .frontDoor)
         XCTAssertEqual(door.members.map(\.household_name), ["Mine", "Others"])
         XCTAssertTrue(door.showsManagement)
         XCTAssertEqual(door.removableMembers.map(\.household_name), ["Others"])
         XCTAssertTrue(door.canInvite)
         XCTAssertTrue(door.canWithdraw)
-        XCTAssertEqual(door.forgetButtonTitle, "Dissolve neighborhood")
 
         let noInvite = NeighborhoodMembersViewState.make(
             members: members, neighborhoodCan: .nothing,
             myPubkeyHex: me, canWithdraw: false,
-            forgetButtonTitle: "Delete this neighborhood from this phone",
             surface: .frontDoor)
         XCTAssertFalse(noInvite.canInvite)
         XCTAssertFalse(noInvite.canWithdraw)
@@ -1389,7 +1392,7 @@ final class FrontDoorAndBulletinTests: XCTestCase {
             let state = NeighborhoodMembersViewState.make(
                 members: roster, neighborhoodCan: .nothing,
                 myPubkeyHex: founder, canWithdraw: false,
-                forgetButtonTitle: "Dissolve neighborhood", surface: surface)
+                surface: surface)
             XCTAssertEqual(
                 state.members.map(\.household_name), ["Active", "Pending"],
                 "surface \(surface) must show active and pending, not removed")

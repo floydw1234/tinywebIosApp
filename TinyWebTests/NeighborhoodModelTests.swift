@@ -3,7 +3,7 @@ import XCTest
 
 /// A family's front door to neighborhoods, and one neighborhood on its
 /// own model: what each sends to its box and shows, whichever class
-/// holds the code. Founding, accepting, inviting, forgetting and
+/// holds the code. Founding, accepting, inviting, leaving and
 /// knocking are covered in `FoundingTests` and
 /// `HoodRemovalPurgeTests`.
 final class NeighborhoodModelTests: XCTestCase {
@@ -40,9 +40,8 @@ final class NeighborhoodModelTests: XCTestCase {
         box.answer("/d/hood/neighborhood/clan", #"{"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(other)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[]}"#)
         box.answer("/d/hood/neighborhood/visits", "{\"visits\":[\(visit)]}")
         await family.people.loadFamilyPermissions()
-        try family.frontDoor.upsertNeighborhoodMembership(
-            hoodBaseURL: hoodURL, neighborhoodName: "Maple Street", dataset: "hood",
-            on: try XCTUnwrap(family.activeFamilyId))
+        box.answer("/family/neighborhoods", listed(("hood", "Maple Street")))
+        try await family.frontDoor.loadNeighborhoods()
         let hood = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL)?.hood)
         kept = family
         return (family, hood, me)
@@ -61,6 +60,7 @@ final class NeighborhoodModelTests: XCTestCase {
     func testDecliningAnInvite() async throws {
         let box = PretendBox()
         let (model, me) = try await box.phone()
+        box.answer("/family/neighborhoods", listed())
         await model.frontDoor.declineFrontDoorInvite(invite())
         let sent = try body(box, "POST /frontdoor/inbox/decline")
         XCTAssertEqual(sent["invite_id"] as? String, invite().invite_id)
@@ -211,7 +211,6 @@ final class NeighborhoodModelTests: XCTestCase {
         XCTAssertTrue(home.removableMembers.isEmpty)
         XCTAssertFalse(home.canInvite)
         XCTAssertFalse(home.canWithdraw)
-        XCTAssertNil(home.forgetButtonTitle)
         for row in home.members { XCTAssertFalse(home.canRemove(row)) }
 
         let door = hood.membersViewState(for: .frontDoor)
@@ -223,7 +222,6 @@ final class NeighborhoodModelTests: XCTestCase {
         XCTAssertFalse(door.canRemove(try XCTUnwrap(door.members.first)))
         XCTAssertTrue(door.canInvite)
         XCTAssertTrue(door.canWithdraw)
-        XCTAssertEqual(door.forgetButtonTitle, "Dissolve neighborhood")
     }
 
     @MainActor
@@ -294,10 +292,6 @@ final class NeighborhoodModelTests: XCTestCase {
         let (family, _, _) = try await inANeighborhood(box)
         family.refreshStepSleep = { _ in }
         let saved = family.activeFamilyNeighborhoodMemberships
-        // Not known to the box yet: nothing to report either.
-        await family.refreshAll()
-        XCTAssertEqual(family.activeFamilyNeighborhoodMemberships, saved)
-        XCTAssertNil(family.loaderErrors["Neighborhoods"])
         for bad in ["{}", #"{"neighborhoods":[{"name":"No address"}]}"#, #"{"neighborhoods":[{"dataset":"","name":"Elm"}]}"#] {
             box.answer("/family/neighborhoods", bad)
             await family.refreshAll()
@@ -307,17 +301,59 @@ final class NeighborhoodModelTests: XCTestCase {
         box.broken = ["/family/neighborhoods"]
         await family.refreshAll()
         XCTAssertEqual(family.activeFamilyNeighborhoodMemberships, saved)
+        XCTAssertNotNil(family.loaderErrors["Neighborhoods"])
     }
 
+    /// Asked while there was none, answered after Maple Street was founded
+    /// and listed.
     @MainActor
     func testAListFromBeforeANeighborhoodWasFoundedDoesNotRemoveIt() async throws {
         let box = PretendBox()
-        let (family, _, _) = try await inANeighborhood(box)
-        // Asked while there was none, answered after Maple Street was founded.
-        try family.frontDoor.take([], askedWith: [])
+        let (family, _) = try await box.phone()
+        box.answer("/family/neighborhoods", listed())
+        let hold = box.hold("/family/neighborhoods")
+        async let early: Void = family.frontDoor.loadNeighborhoods()
+        await hold.reached()
+
+        box.answer("/family/neighborhoods", listed(("hood", "Maple Street")))
+        try await family.frontDoor.loadNeighborhoods()
+        hold.letGo()
+        try await early
         XCTAssertEqual(family.activeFamilyNeighborhoodMemberships.map(\.displayLabel), ["Maple Street"])
-        try family.frontDoor.take([], askedWith: family.activeFamilyNeighborhoodMemberships)
+
+        box.answer("/family/neighborhoods", listed())
+        try await family.frontDoor.loadNeighborhoods()
         XCTAssertTrue(family.activeFamilyNeighborhoodMemberships.isEmpty)
+    }
+
+    /// The neighborhood goes when the family's box stops listing it, and
+    /// not before.
+    @MainActor
+    func testWithdrawingTakesTheNeighborhoodOffOnlyOnceTheBoxAgrees() async throws {
+        let box = PretendBox()
+        let (family, hood, me) = try await inANeighborhood(box)
+        await hood.loadNeighborhoodMembers()
+        box.reply(to: "POST /d/hood/neighborhood/withdraw", 500, #"{"error":"broken"}"#)
+        await hood.withdrawFromNeighborhood()
+        XCTAssertNotNil(hood.neighborhoodMembersError)
+        XCTAssertTrue(family.hasNeighborhoodMembership)
+
+        // Taken by the neighborhood, but the family's box cannot say so yet.
+        box.reply(to: "POST /d/hood/neighborhood/withdraw", 200, #"{"status":"removed"}"#)
+        box.broken = ["/family/neighborhoods"]
+        await hood.withdrawFromNeighborhood()
+        XCTAssertEqual(
+            try body(box, "POST /d/hood/neighborhood/withdraw")["household_founder_pubkey"] as? String, me)
+        XCTAssertNotNil(hood.neighborhoodMembersError)
+        XCTAssertTrue(family.hasNeighborhoodMembership)
+
+        box.broken = []
+        box.answer("/family/neighborhoods", listed())
+        await hood.withdrawFromNeighborhood()
+        XCTAssertNil(hood.neighborhoodMembersError)
+        XCTAssertFalse(family.hasNeighborhoodMembership)
+        XCTAssertNil(family.neighborhoodModel(hoodBaseURLString: hoodURL))
+        XCTAssertEqual(family.frontDoor.foundingNotice, "Your family withdrew from the neighborhood.")
     }
 
     @MainActor

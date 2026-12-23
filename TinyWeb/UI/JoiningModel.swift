@@ -204,7 +204,6 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                 host.errorMessage = "That neighborhood address is not valid."
                 return
             }
-            let hoodBase = nodeURL.absoluteString
             let tempStore = InMemoryEnrollmentStore()
             let tempManager = host.currentEnrollmentManager().managerForFamily(
                 store: tempStore, nodeURL: primaryURL)
@@ -213,29 +212,23 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                     displayName: name, deviceLabel: label
                 )
                 // Persist-first, like the setup branch: the staged
-                // record (plus its membership row) exists before
-                // the box registers anything, and founding runs
-                // through the saved family's manager, so the
-                // registered identity lands straight in the
-                // record's own store.
+                // record exists before the box registers anything,
+                // and founding runs through the saved family's
+                // manager, so the registered identity lands
+                // straight in the record's own store. Which
+                // neighborhoods it is in, its box says once open.
                 let record = try host.newFamilyRecord(
                     nodeURL: primaryURL, tempStore: tempStore, kind: nil)
                 try host.familyStore.addFamily(record, makeActive: false)
                 do {
-                    try host.frontDoor.upsertNeighborhoodMembership(
-                        hoodBaseURL: hoodBase,
-                        neighborhoodName: nil,
-                        dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
-                        on: record.id)
                     let savedManager = host.currentEnrollmentManager().managerForFamily(
                         store: host.familyStore.store(for: record.id), nodeURL: primaryURL)
                     _ = try await savedManager.setupFounder(
                         displayName: name, deviceLabel: label
                     )
                 } catch {
-                    // Founding failed: the staged record (and its
-                    // membership row, which lives on the record)
-                    // goes too, so a failure stores nothing.
+                    // Founding failed: the staged record goes
+                    // too, so a failure stores nothing.
                     try? host.familyStore.removeFamily(id: record.id)
                     throw error
                 }
@@ -252,7 +245,6 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                 host.errorMessage = "That neighborhood address is not valid."
                 return
             }
-            let hoodBase = nodeURL.absoluteString
             let tempStore = InMemoryEnrollmentStore()
             let tempManager = host.currentEnrollmentManager().managerForFamily(
                 store: tempStore, nodeURL: primaryURL)
@@ -263,11 +255,6 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                 let record = try host.newFamilyRecord(
                     nodeURL: primaryURL, tempStore: tempStore, kind: nil)
                 try host.familyStore.addFamily(record, makeActive: false)
-                try host.frontDoor.upsertNeighborhoodMembership(
-                    hoodBaseURL: hoodBase,
-                    neighborhoodName: nil,
-                    dataset: FamilyRecord.hostedDatasetName(forNodeURL: nodeURL),
-                    on: record.id)
                 let savedManager = host.currentEnrollmentManager().managerForFamily(
                     store: host.familyStore.store(for: record.id), nodeURL: primaryURL)
                 _ = try await savedManager.begin(inviteId: inviteId)

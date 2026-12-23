@@ -179,8 +179,7 @@ struct FrontDoorInboxCard: View {
                 Text(status).font(.caption)
             }
             if incoming {
-                let answers = InviteAnswers.of(
-                    invite, saved: model.activeFamilyNeighborhoodMemberships)
+                let answers = InviteAnswers.of(invite)
                 HStack {
                     if let accept = answers.accept {
                         Button(accept) {
@@ -209,9 +208,8 @@ struct FrontDoorInboxCard: View {
 // MARK: - Neighborhood membership
 
 /// Read-only member list for the neighborhood home: who is in the
-/// neighborhood, and nothing to manage. Invite, remove, withdraw
-/// and dissolve/forget live at the Front Door
-/// (`NeighborhoodMembersCard`); the gates are owned by
+/// neighborhood, and nothing to manage. Invite, remove and withdraw
+/// live at the Front Door (`NeighborhoodMembersCard`); the gates are owned by
 /// `NeighborhoodMembersViewState`, not by this view.
 struct NeighborhoodMemberListCard: View {
     @ObservedObject var hood: NeighborhoodModel
@@ -244,13 +242,13 @@ struct NeighborhoodMemberListCard: View {
 }
 
 /// Member-family management at the Front Door: the same member
-/// list, plus invite, remove, withdraw and dissolve/forget wired
-/// to the existing `NeighborhoodModel` actions. Which controls
-/// appear comes from `NeighborhoodMembersViewState` for the
-/// `.frontDoor` surface — no gate is re-implemented here.
+/// list, plus invite, remove and withdraw wired to the existing
+/// `NeighborhoodModel` actions. Which controls appear comes from
+/// `NeighborhoodMembersViewState` for the `.frontDoor` surface — no
+/// gate is re-implemented here.
 struct NeighborhoodMembersCard: View {
     @ObservedObject var hood: NeighborhoodModel
-    @State private var showForgetConfirmation = false
+    @State private var showWithdrawConfirmation = false
 
     private var state: NeighborhoodMembersViewState {
         hood.membersViewState(for: .frontDoor)
@@ -285,32 +283,21 @@ struct NeighborhoodMembersCard: View {
                     }
                 }
                 if state.canWithdraw {
-                    Button("Withdraw our family") {
-                        Task { await hood.withdrawFromNeighborhood() }
-                    }
-                    .buttonStyle(.glass)
-                }
-                // Local forget: always offered at the Front Door,
-                // even when the box no longer lists this family
-                // (then Withdraw never appears). It removes the
-                // neighborhood from this phone only; no box answer
-                // is needed for it to work.
-                if let forgetTitle = state.forgetButtonTitle {
-                    Button(forgetTitle, role: .destructive) {
-                        showForgetConfirmation = true
+                    Button("Withdraw our family", role: .destructive) {
+                        showWithdrawConfirmation = true
                     }
                     .buttonStyle(.glass)
                     .confirmationDialog(
-                        forgetTitle,
-                        isPresented: $showForgetConfirmation,
+                        "Withdraw our family",
+                        isPresented: $showWithdrawConfirmation,
                         titleVisibility: .visible
                     ) {
-                        Button(forgetTitle, role: .destructive) {
-                            Task { await hood.forgetNeighborhoodLocally() }
+                        Button("Withdraw our family", role: .destructive) {
+                            Task { await hood.withdrawFromNeighborhood() }
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("This removes the neighborhood from this phone only. Other families keep their neighborhood, and you can join again if you are invited.")
+                        Text("Your whole family leaves this neighborhood. Other families keep it, and you can join again if you are invited.")
                     }
                 }
                 if state.canInvite {
