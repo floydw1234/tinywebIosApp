@@ -45,7 +45,7 @@ public enum HouseDestination: Hashable {
     case frontDoor
     case utilityRoom
     case bedroom(String) // member pubkey hex
-    case group(String) // group id hex (non-bulletin groups)
+    case group(String) // group id hex (any group, bulletin included)
     case familyMap(centeredOn: String?) // member pubkey hex, if any
     case photo(String) // wall photo blob id hex
     case photoWall

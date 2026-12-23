@@ -1619,7 +1619,7 @@ final class FrontDoorAndBulletinTests: XCTestCase {
             members: members, neighborhoodCan: Capabilities([.approveFamilies]),
             myPubkeyHex: me, canWithdraw: true,
             forgetButtonTitle: "Dissolve neighborhood", surface: .neighborhoodHome)
-        XCTAssertEqual(home.members, members)
+        XCTAssertEqual(home.members.map(\.household_name), ["Mine", "Others"])
         XCTAssertFalse(home.showsManagement)
         XCTAssertTrue(home.removableMembers.isEmpty)
         XCTAssertFalse(home.canInvite)
@@ -1630,7 +1630,7 @@ final class FrontDoorAndBulletinTests: XCTestCase {
             members: members, neighborhoodCan: Capabilities([.approveFamilies]),
             myPubkeyHex: me, canWithdraw: true,
             forgetButtonTitle: "Dissolve neighborhood", surface: .frontDoor)
-        XCTAssertEqual(door.members, members)
+        XCTAssertEqual(door.members.map(\.household_name), ["Mine", "Others"])
         XCTAssertTrue(door.showsManagement)
         XCTAssertEqual(door.removableMembers.map(\.household_name), ["Others"])
         XCTAssertTrue(door.canInvite)
@@ -1644,5 +1644,36 @@ final class FrontDoorAndBulletinTests: XCTestCase {
             surface: .frontDoor)
         XCTAssertFalse(noInvite.canInvite)
         XCTAssertFalse(noInvite.canWithdraw)
+    }
+
+    /// Removed families are hidden on both surfaces: an active and
+    /// a pending family show, a removed family does not.
+    func testRemovedFamiliesHiddenOnBothSurfaces() {
+        let founder = String(repeating: "f", count: 64)
+        func row(_ founder: String, _ name: String, _ status: String) -> NeighborhoodMemberRow {
+            NeighborhoodMemberRow(
+                household_founder_pubkey: founder, household_name: name,
+                neighborhood_founder_pubkey: founder, status: status,
+                admitted_at: 1, admit_signature: "aa",
+                accepted_at: nil, accept_signature: nil,
+                removed_at: status == "removed" ? 2 : nil,
+                removed_signature: status == "removed" ? "bb" : nil,
+                capabilities: nil)
+        }
+        let roster = [
+            row(String(repeating: "a", count: 64), "Active", "active"),
+            row(String(repeating: "b", count: 64), "Pending", "pending"),
+            row(String(repeating: "c", count: 64), "Removed", "removed"),
+        ]
+        for surface in [NeighborhoodMembersSurface.neighborhoodHome, .frontDoor] {
+            let state = NeighborhoodMembersViewState.make(
+                members: roster, neighborhoodCan: .nothing,
+                myPubkeyHex: founder, canWithdraw: false,
+                forgetButtonTitle: "Dissolve neighborhood", surface: surface)
+            XCTAssertEqual(
+                state.members.map(\.household_name), ["Active", "Pending"],
+                "surface \(surface) must show active and pending, not removed")
+            XCTAssertFalse(state.members.contains { $0.status == "removed" })
+        }
     }
 }
