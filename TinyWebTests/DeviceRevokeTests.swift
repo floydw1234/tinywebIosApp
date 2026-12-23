@@ -219,7 +219,7 @@ final class DeviceRevokeTests: XCTestCase {
     func testFounderRevokesAnotherMembersDeviceAndReloads() async {
         let box = StubBox()
         let model = await founderModelWithDevices(box: box)
-        XCTAssertTrue(model.isFamilyFounder)
+        XCTAssertEqual(model.myFamilyRole, .founder)
         let target = model.people.familyRoles.first { $0.member == Self.otherMember }!
         XCTAssertTrue(target.may(.revokeDevices))
         let device = model.householdDevices(forMember: Self.otherMember)[0]

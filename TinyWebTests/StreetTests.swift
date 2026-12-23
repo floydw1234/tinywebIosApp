@@ -27,7 +27,7 @@ final class StreetViewModelTests: XCTestCase {
     private func config() -> ClanConfig {
         ClanConfig(
             neighborhood_name: "Maple Street", neighborhood_founder_pubkey: nf,
-            household_id: nf, founding_household_name: "Founders",
+            household_id: nf,
             founded_at: 1, signature: "sig")
     }
 
@@ -45,6 +45,14 @@ final class StreetViewModelTests: XCTestCase {
         XCTAssertTrue(houses[1].isYours)
         XCTAssertFalse(houses[1].isFounding)
         XCTAssertFalse(houses[2].isFounding || houses[2].isYours)
+    }
+
+    func testAFamilyNotHeardFromIsStillShown() throws {
+        let row = try JSONDecoder().decode(NeighborhoodMemberRow.self, from: Data(
+            #"{"household_founder_pubkey":"aa","household_name":"","neighborhood_founder_pubkey":"aa","status":"active","admitted_at":1,"admit_signature":"a"}"#.utf8))
+        XCTAssertEqual(row.familyName, "A family")
+        let houses = StreetViewModel.houses(members: [row], clanConfig: nil, myFamilyFounderHex: nil)
+        XCTAssertEqual(houses.map(\.householdName), ["A family"])
     }
 
     func testFoundingDetectedFromRosterWithoutClanConfig() throws {
@@ -174,7 +182,7 @@ final class StreetNavigationTests: XCTestCase {
         }
         let config = ClanConfig(
             neighborhood_name: "Maple Street", neighborhood_founder_pubkey: nfHex,
-            household_id: nfHex, founding_household_name: "Founders",
+            household_id: nfHex,
             founded_at: 1, signature: "sig")
         let houses = StreetViewModel.houses(
             members: [
@@ -230,7 +238,7 @@ final class StreetNavigationTests: XCTestCase {
                     """.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
                     reply = (200, Data("""
-                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}
+                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founded_at":1,"signature":"sig"},"members":[]}
                     """.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     // "Your house" is found by the family's founder.
@@ -308,7 +316,7 @@ final class StreetNavigationTests: XCTestCase {
                     """.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
                     reply = (200, Data("""
-                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}
+                    {"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\(nfHex)","household_id":"\(nfHex)","founded_at":1,"signature":"sig"},"members":[]}
                     """.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     // "Your house" is found by the family's founder.

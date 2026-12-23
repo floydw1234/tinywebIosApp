@@ -1973,14 +1973,15 @@ public extension TinyWebClient {
         try await submitContent(envelopeBytes)
     }
 
-    /// POST /push/register (signed): this device's APNs VoIP
-    /// token, so the box can wake the phone for a call invite.
-    func registerPushToken(tokenHex: String) async throws {
+    /// POST /push/register (signed): one of this device's two APNs
+    /// tokens, so the box can ring the phone or notify it.
+    func registerPushToken(tokenHex: String, platform: PushPlatform = .calls) async throws {
         guard let identity else { throw TinyWebClientError.missingIdentity }
         _ = try await perform(makeRequest(
             method: "POST", nodePath: "/push/register",
             body: jsonBody(PushWake.registerBody(
-                tokenHex: tokenHex, devicePubkeyHex: identity.devicePubkeyHex)),
+                tokenHex: tokenHex, platform: platform,
+                devicePubkeyHex: identity.devicePubkeyHex)),
             contentType: "application/json", signed: true
         ))
     }
@@ -1992,6 +1993,19 @@ public extension TinyWebClient {
         _ = try await perform(makeRequest(
             method: "POST", nodePath: "/push/unregister",
             body: jsonBody(PushWake.unregisterBody(devicePubkeyHex: identity.devicePubkeyHex)),
+            contentType: "application/json", signed: true
+        ))
+    }
+
+    /// POST /push/notices (signed): what happened for this person
+    /// since `after`, the `latest` of the answer before; nil the
+    /// first time.
+    func takeNotices(after: Int64?) async throws -> NoticesResponse {
+        var body: [String: Any] = [:]
+        if let after { body["after"] = after }
+        return try await performJSON(makeRequest(
+            method: "POST", nodePath: "/push/notices",
+            body: jsonBody(body),
             contentType: "application/json", signed: true
         ))
     }
@@ -2160,6 +2174,15 @@ public extension TinyWebClient {
             method: "GET", nodePath: "/family/roles", signed: true
         ))
         return reply.members
+    }
+
+    /// GET /family/neighborhoods (signed). The neighborhoods this
+    /// member's family is in, as its own box lists them.
+    func getFamilyNeighborhoods() async throws -> [FamilyNeighborhood] {
+        let reply: FamilyNeighborhoodsResponse = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/family/neighborhoods", signed: true
+        ))
+        return reply.neighborhoods
     }
 
     /// POST /family/roles (signed) `{member_pubkey, role}` plus
@@ -2388,7 +2411,6 @@ public extension TinyWebClient {
     func foundNeighborhood(
         neighborhoodName: String,
         householdId: String,
-        foundingHouseholdName: String,
         foundedAt: UInt64,
         signature: String,
         admitSignature: String,
@@ -2399,7 +2421,6 @@ public extension TinyWebClient {
             body: jsonBody([
                 "neighborhood_name": neighborhoodName,
                 "household_id": householdId,
-                "founding_household_name": foundingHouseholdName,
                 "founded_at": foundedAt,
                 "signature": signature,
                 "admit_signature": admitSignature,
@@ -2476,7 +2497,6 @@ public extension TinyWebClient {
     func admitNeighborhoodMember(
         neighborhoodFounderPubkey: String,
         householdFounderPubkey: String,
-        householdName: String,
         admittedAt: UInt64,
         admitSignature: String
     ) async throws -> NeighborhoodMemberMutationResponse {
@@ -2485,7 +2505,6 @@ public extension TinyWebClient {
             body: jsonBody([
                 "neighborhood_founder_pubkey": neighborhoodFounderPubkey,
                 "household_founder_pubkey": householdFounderPubkey,
-                "household_name": householdName,
                 "admitted_at": admittedAt,
                 "admit_signature": admitSignature,
             ]),
@@ -2530,22 +2549,6 @@ public extension TinyWebClient {
         ))
     }
 
-    /// POST `/neighborhood/roster` on a hood dataset base: the
-    /// household founder pushes a refreshed signed family roster
-    /// (`{household_founder_pubkey, family_roster}`; see
-    /// `FamilyRosterBuilder.body`). Sent signed like the sibling
-    /// hood mutations; the handler itself verifies only the body
-    /// signature.
-    func pushNeighborhoodRoster(
-        body: [String: Any]
-    ) async throws -> NeighborhoodRosterResponse {
-        try await performJSON(makeRequest(
-            method: "POST", nodePath: "/neighborhood/roster",
-            body: jsonBody(body),
-            contentType: "application/json", signed: true
-        ))
-    }
-
     /// GET `/frontdoor/inbox` (founders only).
     func getFrontDoorInbox() async throws -> FrontDoorInboxResponse {
         try await performJSON(makeRequest(
@@ -2565,14 +2568,12 @@ public extension TinyWebClient {
         ))
     }
 
-    /// POST `/frontdoor/inbox/accept`, with the family's signed roster
-    /// (`FamilyRosterBuilder.signedRoster`) so the neighborhood knows who
-    /// lives there from the start.
+    /// POST `/frontdoor/inbox/accept`. Who is in the family is not sent:
+    /// the neighborhood asks the family's box.
     func acceptFrontDoorInbox(
         inviteId: String,
         acceptedAt: UInt64,
-        acceptSignature: String,
-        familyRoster: [String: Any]
+        acceptSignature: String
     ) async throws -> FrontDoorInboxActionResponse {
         try await performJSON(makeRequest(
             method: "POST", nodePath: "/frontdoor/inbox/accept",
@@ -2580,7 +2581,6 @@ public extension TinyWebClient {
                 "invite_id": inviteId,
                 "accepted_at": acceptedAt,
                 "accept_signature": acceptSignature,
-                "family_roster": familyRoster,
             ]),
             contentType: "application/json", signed: true
         ))

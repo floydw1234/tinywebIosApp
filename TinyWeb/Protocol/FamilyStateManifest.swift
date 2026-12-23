@@ -28,6 +28,12 @@ import Foundation
 /// on forget.
 public enum FamilyStateManifest {
 
+    /// How far a family's notices were read on this phone. Its
+    /// neighborhoods' come from the family's box too.
+    public static func noticesSeenKey(familyId: String) -> String {
+        "notices.seen.v1.\(familyId)"
+    }
+
     // MARK: Game secrets (Crazy Eights salt; battleship salt+fleet)
 
     /// Owner-keyed Crazy Eights salt key. Game ids are lowercase hex
@@ -189,8 +195,8 @@ public enum FamilyStateManifest {
     /// Erases exactly [familyId]'s durable manifest state from
     /// [defaults]: v1 game secrets, photo-seen marker, house
     /// last-entered badges, missed-call marks, announcement dismiss,
-    /// location-sharing choice, voice-lobby tip, and persisted parent
-    /// invite. The `FamilyRecord` itself is
+    /// location-sharing choice, voice-lobby tip, how far notices were
+    /// read, and persisted parent invite. The `FamilyRecord` itself is
     /// erased by `FamilyStore.removeFamily` (its single writer);
     /// in-memory TURN/blob entries are erased by the caller through
     /// [TurnCaches] / [eraseBlobCacheEntries]. Unadopted legacy
@@ -207,6 +213,7 @@ public enum FamilyStateManifest {
         defaults.removeObject(
             forKey: AnnouncementDismissStore(defaults: defaults).key(familyId: familyId))
         defaults.removeObject(forKey: joinedLobbyKey(familyId: familyId))
+        defaults.removeObject(forKey: noticesSeenKey(familyId: familyId))
         let badgePrefix = HouseBadgeStore(defaults: defaults).keyPrefix(familyId: familyId)
         let missedPrefix = MissedCallStore(defaults: defaults).keyPrefix(familyId: familyId)
         // Badge keys of its neighborhoods already share the family's

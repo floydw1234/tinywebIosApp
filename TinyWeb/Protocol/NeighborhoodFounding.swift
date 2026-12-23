@@ -15,7 +15,6 @@ public struct ClanConfig: Codable, Equatable {
     public var neighborhood_name: String
     public var neighborhood_founder_pubkey: String
     public var household_id: String
-    public var founding_household_name: String
     public var founded_at: UInt64
     public var signature: String
 
@@ -23,14 +22,12 @@ public struct ClanConfig: Codable, Equatable {
         neighborhood_name: String,
         neighborhood_founder_pubkey: String,
         household_id: String,
-        founding_household_name: String,
         founded_at: UInt64,
         signature: String
     ) {
         self.neighborhood_name = neighborhood_name
         self.neighborhood_founder_pubkey = neighborhood_founder_pubkey
         self.household_id = household_id
-        self.founding_household_name = founding_household_name
         self.founded_at = founded_at
         self.signature = signature
     }
@@ -55,6 +52,13 @@ public struct NeighborhoodMemberRow: Codable, Equatable, Identifiable, CarriesCa
     public var capabilities: Capabilities?
 
     public var id: String { household_founder_pubkey }
+
+    /// What the family calls itself now. Blank from the box means the
+    /// family's own box has not said its name to this one yet.
+    public var familyName: String {
+        let name = household_name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "A family" : name
+    }
 }
 
 public struct NeighborhoodFoundResponse: Codable, Equatable {
@@ -566,8 +570,12 @@ public enum NeighborhoodFoundingCrypto {
     public static func clanFoundSignatures(
         identity: TinyWebIdentity,
         neighborhoodName: String,
+        boxNodeHex: String,
         foundedAt: UInt64
     ) throws -> (found: String, admit: String, accept: String) {
+        guard let boxNode = try? TinyWebHex.decode(boxNodeHex), boxNode.count == 32 else {
+            throw NeighborhoodFoundingError.invalidPubkey
+        }
         let founder = identity.member.publicKey
         let householdId = identity.memberPubkeyHex
         let foundDigest = try Digests.clanFoundingDigest(
@@ -581,7 +589,9 @@ public enum NeighborhoodFoundingCrypto {
             admittedAt: foundedAt)
         let acceptDigest = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: founder,
+            neighborhoodName: neighborhoodName,
             householdFounderPubkey: founder,
+            boxNodePubkey: boxNode,
             acceptedAt: foundedAt)
         return (
             try sign(digest: foundDigest, identity: identity),
@@ -613,17 +623,22 @@ public enum NeighborhoodFoundingCrypto {
 
     public static func acceptSignature(
         neighborhoodFounderHex: String,
+        neighborhoodName: String,
         householdFounderHex: String,
+        boxNodeHex: String,
         acceptedAt: UInt64,
         signer: TinyWebIdentity
     ) throws -> String {
         guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
-              let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32 else {
+              let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32,
+              let boxNode = try? TinyWebHex.decode(boxNodeHex), boxNode.count == 32 else {
             throw NeighborhoodFoundingError.invalidPubkey
         }
         let digest = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: nf,
+            neighborhoodName: neighborhoodName,
             householdFounderPubkey: hf,
+            boxNodePubkey: boxNode,
             acceptedAt: acceptedAt)
         return try sign(digest: digest, identity: signer)
     }
@@ -679,89 +694,6 @@ public enum NeighborhoodFoundingCrypto {
             householdFounderPubkey: hf,
             removedAt: removedAt)
         return try sign(digest: digest, identity: signer)
-    }
-}
-
-public struct NeighborhoodRosterResponse: Codable, Equatable {
-    public var household_founder_pubkey: String
-    public var member_pubkeys: [String]
-    public var updated_at: UInt64
-    public var signature: String
-    public var error: String?
-}
-
-/// Builds the founder-signed roster for `POST /neighborhood/roster`.
-/// Mirrors the server derivation (`primary_family_member_pubkeys`):
-/// resident members only — helpers never propagate — with the
-/// household founder always included. The list is sorted ascending
-/// by raw key bytes and deduplicated, exactly as
-/// `neighborhood_roster_digest` normalizes it, so wire order equals
-/// digest order.
-public enum FamilyRosterBuilder {
-    public static func memberPubkeys(
-        roles: [FamilyMemberRole], founderHex: String
-    ) throws -> [Data] {
-        let founder = founderHex
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard let founderData = try? TinyWebHex.decode(founder),
-              founderData.count == 32 else {
-            throw NeighborhoodFoundingError.invalidPubkey
-        }
-        var members: [Data] = [founderData]
-        for entry in roles where !entry.isHelper {
-            let hex = entry.member
-                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let data = try? TinyWebHex.decode(hex), data.count == 32 else {
-                throw NeighborhoodFoundingError.invalidPubkey
-            }
-            if !members.contains(data) { members.append(data) }
-        }
-        members.sort { $0.twHex < $1.twHex }
-        return members
-    }
-
-    /// Sorted, deduplicated resident member pubkeys as hex.
-    public static func memberPubkeyHexes(
-        roles: [FamilyMemberRole], founderHex: String
-    ) throws -> [String] {
-        try memberPubkeys(roles: roles, founderHex: founderHex).map { $0.twHex }
-    }
-
-    /// The exact roster-push body:
-    /// `{household_founder_pubkey, family_roster: {member_pubkeys,
-    /// updated_at, signature}}` — the only fields
-    /// `parse_family_roster_body` reads. The signature is the
-    /// founder member key over `neighborhoodRosterDigest`.
-    public static func body(
-        identity: TinyWebIdentity,
-        roles: [FamilyMemberRole],
-        updatedAt: UInt64
-    ) throws -> [String: Any] {
-        [
-            "household_founder_pubkey": identity.memberPubkeyHex,
-            "family_roster": try signedRoster(
-                identity: identity, roles: roles, updatedAt: updatedAt),
-        ]
-    }
-
-    /// `family_roster` itself, as a push and an acceptance both carry it.
-    public static func signedRoster(
-        identity: TinyWebIdentity,
-        roles: [FamilyMemberRole],
-        updatedAt: UInt64
-    ) throws -> [String: Any] {
-        let members = try memberPubkeys(roles: roles, founderHex: identity.memberPubkeyHex)
-        let digest = try Digests.neighborhoodRosterDigest(
-            householdFounderPubkey: identity.member.publicKey,
-            memberPubkeys: members,
-            updatedAt: updatedAt)
-        let signature = try NeighborhoodFoundingCrypto.sign(
-            digest: digest, identity: identity)
-        return [
-            "member_pubkeys": members.map { $0.twHex },
-            "updated_at": updatedAt,
-            "signature": signature,
-        ]
     }
 }
 

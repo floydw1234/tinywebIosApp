@@ -232,7 +232,7 @@ struct NeighborhoodMemberListCard: View {
                 } else {
                     ForEach(state.members) { row in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(row.household_name).font(.headline)
+                            Text(row.familyName).font(.headline)
                             Text(row.status).font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -272,7 +272,7 @@ struct NeighborhoodMembersCard: View {
                     ForEach(state.members) { row in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(row.household_name).font(.headline)
+                                Text(row.familyName).font(.headline)
                                 Text(row.status).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()

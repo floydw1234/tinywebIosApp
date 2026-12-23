@@ -4,12 +4,12 @@ import SwiftUI
 /// the screen; an enrolled phone sees the House.
 @main
 struct TinyWebApp: App {
-    @StateObject private var phone = PhoneModel()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
         WindowGroup {
-            AppShell(phone: phone)
-                .task { await phone.model.bootstrap() }
+            AppShell(phone: delegate.phone)
+                .task { await delegate.phone.model.bootstrap() }
         }
     }
 }

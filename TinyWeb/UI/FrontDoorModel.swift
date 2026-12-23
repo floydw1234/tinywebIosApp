@@ -11,7 +11,6 @@ protocol FrontDoorHost: NeighborhoodSigningHost {
     var houseCan: Capabilities { get }
     var joining: JoiningModel { get }
     var remoteInvites: RemoteInvitesModel { get }
-    var rosterPush: RosterPushModel { get }
     var activeFamilyNeighborhoodMemberships: [NeighborhoodMembership] { get }
     func neighborhoodModel(hoodBaseURLString: String) -> AppModel?
     func closeNeighborhood(hoodBaseURLString: String)
@@ -102,6 +101,22 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         try host.familyStore.updateFamily(record)
     }
 
+    /// The neighborhoods the family's box just listed replace the ones
+    /// saved here. `before` is what was saved when the box was asked: if
+    /// this phone founded, joined or left one meanwhile, the answer is
+    /// already old and is dropped; the next refresh asks again.
+    func take(_ listed: [FamilyNeighborhood], askedWith before: [NeighborhoodMembership]) throws {
+        guard let host, var record = host.activeFamily,
+              record.neighborhoodMemberships.map(\.id) == before.map(\.id) else { return }
+        let rows = record.memberships(listedByBox: listed)
+        guard rows != record.neighborhoodMemberships else { return }
+        record.neighborhoodMemberships = rows
+        try host.familyStore.updateFamily(record)
+        for gone in before where !rows.contains(where: { $0.id == gone.id }) {
+            host.closeNeighborhood(hoodBaseURLString: gone.hoodBaseURLString)
+        }
+    }
+
     /// The family is no longer in this neighborhood: its record, the
     /// neighborhood's model and any screen of it go. The family's own
     /// data was never touched, so nothing reloads.
@@ -152,12 +167,11 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             foundingError = "Your family is unavailable, so the neighborhood cannot be started."
             return
         }
-        let household: String
         switch FoundingNamePlan.plan(
             currentHouseholdName: host.familyConfig.householdName,
             inlineFamilyName: inlineFamilyName) {
-        case .foundWithSavedName(let saved):
-            household = saved
+        case .foundWithSavedName:
+            break
         case .saveThenFound(let newName):
             guard let saver = try? primarySignedClient() else {
                 foundingError = "Could not reach your box to save your family name."
@@ -169,7 +183,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             do {
                 let saved = try await saver.setHouseholdName(newName)
                 host.tookFamilyName(saved)
-                household = saved.trimmedHouseholdName ?? newName
             } catch {
                 isFoundingBusy = false
                 foundingError = "Could not save your family name: \(FriendlyError.foundingBoxMessage(for: error))"
@@ -186,15 +199,19 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         do {
             let identity = try familyIdentity()
             let client = try primarySignedClient()
+            guard let boxNode = try await client.nodeInfo().node_pubkey, !boxNode.isEmpty else {
+                foundingError = Self.boxDidNotSayWhoItIs
+                return
+            }
             let foundedAt = UInt64(Date().timeIntervalSince1970)
             let sigs = try NeighborhoodFoundingCrypto.clanFoundSignatures(
                 identity: identity,
                 neighborhoodName: name,
+                boxNodeHex: boxNode,
                 foundedAt: foundedAt)
             let reply = try await client.foundNeighborhood(
                 neighborhoodName: name,
                 householdId: identity.memberPubkeyHex,
-                foundingHouseholdName: household,
                 foundedAt: foundedAt,
                 signature: sigs.found,
                 admitSignature: sigs.admit,
@@ -221,6 +238,9 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         }
     }
 
+    /// Joining a neighborhood signs for the box the family lives on.
+    private static let boxDidNotSayWhoItIs = "Your box did not say who it is. Update it and try again."
+
     // MARK: Invites to this family
 
     public func acceptFrontDoorInvite(_ invite: FrontDoorInvite) async {
@@ -238,19 +258,22 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         defer { isFoundingBusy = false }
         foundingError = nil
         do {
-            let roster = try await host.rosterPush.freshSignedRoster(
-                client: client, identity: identity)
+            guard let boxNode = try await client.nodeInfo().node_pubkey, !boxNode.isEmpty else {
+                foundingError = Self.boxDidNotSayWhoItIs
+                return
+            }
             let acceptedAt = UInt64(Date().timeIntervalSince1970)
             let acceptSig = try NeighborhoodFoundingCrypto.acceptSignature(
                 neighborhoodFounderHex: invite.neighborhood_founder_pubkey,
+                neighborhoodName: invite.neighborhood_name,
                 householdFounderHex: me,
+                boxNodeHex: boxNode,
                 acceptedAt: acceptedAt,
                 signer: identity)
             let reply = try await client.acceptFrontDoorInbox(
                 inviteId: invite.invite_id,
                 acceptedAt: acceptedAt,
-                acceptSignature: acceptSig,
-                familyRoster: roster)
+                acceptSignature: acceptSig)
             if let err = reply.error {
                 foundingError = err
                 return
@@ -315,7 +338,7 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         do {
             try await admitHousehold(
                 hoodClient: signedClient(baseURLString: hoodBase), identity: identity,
-                householdFounderHex: family, householdName: name)
+                householdFounderHex: family)
             foundingNotice = "You approved \(name) for “\(invite.neighborhood_name)”."
             await loadFrontDoorInbox()
             await loadNeighborhood(hoodBaseURLString: hoodBase)

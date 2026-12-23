@@ -17,11 +17,13 @@ final class FoundingDigestTests: XCTestCase {
             "35f5ac9ecfc2fe02e2ca70011f9e73bde27084d2fc7a76f631b85d419e451998")
         let accept = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: nf,
+            neighborhoodName: "Maple Clan",
             householdFounderPubkey: hf,
+            boxNodePubkey: Data(repeating: 0xCC, count: 32),
             acceptedAt: 1_700_086_401)
         XCTAssertEqual(
             accept.twHex,
-            "ad5344a424995f39ec2c2cf47ce031194ca8a9e39dfdf50e39649a45fa33d0fd")
+            "36dbbfa6e53d91991b985eaa8d8662f8a689805a612fc8e5010448de6f625c5a")
     }
 
     /// The box pins these two values itself (`identity.rs`).
@@ -35,9 +37,11 @@ final class FoundingDigestTests: XCTestCase {
             "29a8f3673a564b080a27f84052fdec73d22a7119bffd4312a08553db003d2f4a")
         XCTAssertEqual(
             try Digests.neighborhoodAcceptDigest(
-                neighborhoodFounderPubkey: nf, householdFounderPubkey: hf,
+                neighborhoodFounderPubkey: nf, neighborhoodName: "Maple Clan",
+                householdFounderPubkey: hf,
+                boxNodePubkey: Data(repeating: 0x33, count: 32),
                 acceptedAt: 1_800_000_000).twHex,
-            "dfea226adc626f80370741a1b9ced31e081da310f1758d098d23989ae3d79a9b")
+            "47b33ad1935653df9782e61a47269f8fbd85bf03f302c3f8b10c407556649604")
     }
 
     // Vectors below were computed independently with python3 /
@@ -252,9 +256,11 @@ final class FoundingRecordTests: XCTestCase {
             transport: { request in
                 let path = request.url?.path ?? ""
                 let reply: (status: Int, body: Data)
-                if path.hasSuffix("/neighborhoods/create") {
+                if path.hasSuffix("/node/info") {
+                    reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
+                } else if path.hasSuffix("/neighborhoods/create") {
                     sawFound = true
-                    reply = (200, Data(#"{"neighborhood_dataset":"hood-1","clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"member":{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}}"#.utf8))
+                    reply = (200, Data(#"{"neighborhood_dataset":"hood-1","clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"member":{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
                 } else if path.hasSuffix("/household/config") {
@@ -268,7 +274,7 @@ final class FoundingRecordTests: XCTestCase {
                 } else if path.hasSuffix("/neighborhood/members") {
                     reply = (200, Data(#"{"members":[]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
-                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"}}"#.utf8))
+                    reply = (200, Data(#"{"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"}}"#.utf8))
                 } else {
                     reply = (404, Data(#"{"error":"unexpected"}"#.utf8))
                 }
@@ -318,7 +324,6 @@ final class FoundingRecordTests: XCTestCase {
         var answer = #"{"status":"accepted"}"#
         var readNeighborhood = false
         var sent: [String: Any]?
-        var rolesStatus = 200
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
@@ -330,7 +335,9 @@ final class FoundingRecordTests: XCTestCase {
                 let path = request.url?.path ?? ""
                 if path.contains("/d/hood-1/") { readNeighborhood = true }
                 let reply: (status: Int, body: Data)
-                if path.hasSuffix("/frontdoor/inbox/accept") {
+                if path.hasSuffix("/node/info") {
+                    reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
+                } else if path.hasSuffix("/frontdoor/inbox/accept") {
                     sent = request.httpBody.flatMap {
                         (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
                     }
@@ -338,7 +345,7 @@ final class FoundingRecordTests: XCTestCase {
                 } else if path.hasSuffix("/frontdoor/inbox/decline") {
                     reply = (200, Data(answer.utf8))
                 } else if path.hasSuffix("/family/roles") {
-                    reply = (rolesStatus, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
+                    reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
                 } else if path.hasSuffix("/household/config") {
                     reply = (200, Data(#"{"household_name":"House B"}"#.utf8))
                 } else if path.hasSuffix("/family/visibility") {
@@ -384,15 +391,11 @@ final class FoundingRecordTests: XCTestCase {
             neighborhood_dataset: "hood",
             invited_household_name: "House B")
         let activeBefore = model.activeFamilyId
-        rolesStatus = 500
         await model.frontDoor.acceptFrontDoorInvite(invite)
-        XCTAssertNotNil(model.frontDoor.foundingError)
-        XCTAssertNil(sent, "nothing is signed from a list the box did not confirm")
-        rolesStatus = 200
-        await model.frontDoor.acceptFrontDoorInvite(invite)
-        let roster = try XCTUnwrap(sent?["family_roster"] as? [String: Any])
-        XCTAssertEqual(roster["member_pubkeys"] as? [String], [myHex])
-        XCTAssertEqual((roster["signature"] as? String)?.count, 128)
+        let accepted = try XCTUnwrap(sent)
+        XCTAssertEqual(
+            Set(accepted.keys), ["invite_id", "accepted_at", "accept_signature"],
+            "who is in the family is not sent")
         XCTAssertEqual(model.frontDoor.foundingError, "The box did not confirm where the neighborhood is.")
         XCTAssertTrue(model.activeFamilyNeighborhoodMemberships.isEmpty, "never guessed")
 
@@ -481,7 +484,7 @@ final class FoundingRecordTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     if let httpBody = request.httpBody {
                         inviteBody = (try? JSONSerialization.jsonObject(with: httpBody)) as? [String: Any]
@@ -589,7 +592,7 @@ final class FoundingRecordTests: XCTestCase {
                     }
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/members") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
@@ -657,7 +660,7 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertEqual(admitBodies.count, 1)
         XCTAssertEqual(admit["neighborhood_founder_pubkey"] as? String, myHex)
         XCTAssertEqual(admit["household_founder_pubkey"] as? String, invitedHex)
-        XCTAssertEqual(admit["household_name"] as? String, "Joneses")
+        XCTAssertNil(admit["household_name"])
         XCTAssertNotNil(admit["admitted_at"])
         XCTAssertEqual((admit["admit_signature"] as? String)?.count, 128)
     }
@@ -698,7 +701,7 @@ final class FoundingRecordTests: XCTestCase {
                     }
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/members") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
@@ -761,7 +764,7 @@ final class FoundingRecordTests: XCTestCase {
         let admit = try XCTUnwrap(admitBodies.first)
         XCTAssertEqual(admit["neighborhood_founder_pubkey"] as? String, myHex)
         XCTAssertEqual(admit["household_founder_pubkey"] as? String, invitedHex)
-        XCTAssertEqual(admit["household_name"] as? String, "Joneses")
+        XCTAssertNil(admit["household_name"])
         XCTAssertNotNil(admit["admitted_at"])
         XCTAssertEqual((admit["admit_signature"] as? String)?.count, 128)
 
@@ -775,156 +778,24 @@ final class FoundingRecordTests: XCTestCase {
     }
 }
 
-final class RosterDigestTests: XCTestCase {
-    override func setUp() { super.setUp(); SodiumKit.initialize() }
-
-    // Vectors computed independently with python3/hashlib from the
-    // identity.rs layout: SHA256("TWNBHROSTER\0" || founder(32) ||
-    // count u64 LE || sorted deduped members || updated_at u64 LE).
-    func testNeighborhoodRosterDigestVectors() throws {
-        let aa = Data(repeating: 0xAA, count: 32)
-        let bb = Data(repeating: 0xBB, count: 32)
-        let cc = Data(repeating: 0xCC, count: 32)
-        // Unsorted input [BB, AA] digests as sorted [AA, BB].
-        XCTAssertEqual(
-            try Digests.neighborhoodRosterDigest(
-                householdFounderPubkey: aa, memberPubkeys: [bb, aa],
-                updatedAt: 1_700_086_400).twHex,
-            "96d71dbf13acf3e13494e58a4c98368935e1211c6c2f1e7fc5e1912f9ee6d916")
-        XCTAssertEqual(
-            try Digests.neighborhoodRosterDigest(
-                householdFounderPubkey: bb, memberPubkeys: [bb],
-                updatedAt: 1).twHex,
-            "5f942220fcdcb4a49a154ad560259824e3d17da6367b42e4aba5c2803824599d")
-        // Duplicates collapse before the count is hashed.
-        XCTAssertEqual(
-            try Digests.neighborhoodRosterDigest(
-                householdFounderPubkey: aa, memberPubkeys: [cc, aa, bb, bb],
-                updatedAt: 1_700_086_500).twHex,
-            "d75dee2cbd799b9339fb90acea40ec2308a0e9931d4e5b0f0cbac4039c4ad7b2")
-    }
-
-    /// One vector recomputed by hand in the test: the byte layout
-    /// is assembled literally and hashed, then compared with the
-    /// digest function — no shared helper builds the expectation.
-    func testNeighborhoodRosterDigestRecomputedByHand() throws {
-        let founder = Data(repeating: 0xAA, count: 32)
-        let other = Data(repeating: 0xBB, count: 32)
-        let updatedAt: UInt64 = 1_700_086_400
-        var bytes = Data("TWNBHROSTER\0".utf8)
-        bytes.append(founder)
-        var count = UInt64(2).littleEndian
-        bytes.append(Data(bytes: &count, count: 8))
-        bytes.append(founder) // sorted: AA before BB
-        bytes.append(other)
-        var stamp = updatedAt.littleEndian
-        bytes.append(Data(bytes: &stamp, count: 8))
-        let expected = Digests.sha256(bytes)
-        let digest = try Digests.neighborhoodRosterDigest(
-            householdFounderPubkey: founder,
-            memberPubkeys: [other, founder, other],
-            updatedAt: updatedAt)
-        XCTAssertEqual(digest, expected)
-    }
-
-    func testNeighborhoodRosterDigestRejectsShortKeys() {
-        XCTAssertThrowsError(try Digests.neighborhoodRosterDigest(
-            householdFounderPubkey: Data(repeating: 1, count: 31),
-            memberPubkeys: [], updatedAt: 1))
-        XCTAssertThrowsError(try Digests.neighborhoodRosterDigest(
-            householdFounderPubkey: Data(repeating: 1, count: 32),
-            memberPubkeys: [Data(repeating: 2, count: 16)], updatedAt: 1))
-    }
-}
-
-final class FamilyRosterBuilderTests: XCTestCase {
-    override func setUp() { super.setUp(); SodiumKit.initialize() }
-
-    private func role(
-        _ hex: String, _ role: FamilyRole, kind: String? = "resident"
-    ) -> FamilyMemberRole {
-        FamilyMemberRole(member: hex, role: role, membershipKind: kind)
-    }
-
-    func testRosterSortsDedupsExcludesHelpersIncludesFounder() throws {
-        let founder = String(repeating: "aa", count: 32)
-        let memberB = String(repeating: "bb", count: 32)
-        let helper = String(repeating: "cc", count: 32)
-        let hexes = try FamilyRosterBuilder.memberPubkeyHexes(
-            roles: [
-                role(memberB, .user),
-                role(helper, .user, kind: "helper"),
-                role(memberB, .user), // duplicate row collapses
-            ],
-            founderHex: founder)
-        XCTAssertEqual(hexes, [founder, memberB])
-    }
-
-    func testRosterIncludesFounderEvenWhenRolesLackFounderRow() throws {
-        let founder = String(repeating: "aa", count: 32)
-        let memberB = String(repeating: "bb", count: 32)
-        let hexes = try FamilyRosterBuilder.memberPubkeyHexes(
-            roles: [role(memberB, .user)], founderHex: founder)
-        XCTAssertEqual(hexes, [founder, memberB])
-    }
-
-    func testRosterRejectsInvalidKeys() {
-        XCTAssertThrowsError(try FamilyRosterBuilder.memberPubkeyHexes(
-            roles: [role("zz", .user)],
-            founderHex: String(repeating: "aa", count: 32)))
-        XCTAssertThrowsError(try FamilyRosterBuilder.memberPubkeyHexes(
-            roles: [], founderHex: "aa"))
-    }
-
-    func testBodyHasExactServerKeysAndVerifiableSignature() throws {
-        let member = try SodiumKit.generateSignKeyPair()
-        let identity = TinyWebIdentity(member: member, device: member)
-        let otherHex = String(repeating: "bb", count: 32)
-        let body = try FamilyRosterBuilder.body(
-            identity: identity,
-            roles: [role(otherHex, .user)],
-            updatedAt: 1_700_086_400)
-        XCTAssertEqual(Set(body.keys), ["household_founder_pubkey", "family_roster"])
-        XCTAssertEqual(body["household_founder_pubkey"] as? String, member.publicKey.twHex)
-        let roster = try XCTUnwrap(body["family_roster"] as? [String: Any])
-        XCTAssertEqual(Set(roster.keys), ["member_pubkeys", "updated_at", "signature"])
-        XCTAssertEqual(roster["updated_at"] as? UInt64, 1_700_086_400)
-        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
-        XCTAssertEqual(members, [member.publicKey.twHex, otherHex].sorted())
-        let signature = try XCTUnwrap(roster["signature"] as? String)
-        let digest = try Digests.neighborhoodRosterDigest(
-            householdFounderPubkey: member.publicKey,
-            memberPubkeys: members.map { try TinyWebHex.decode($0) },
-            updatedAt: 1_700_086_400)
-        XCTAssertTrue(SodiumKit.verifyDetached(
-            signature: try TinyWebHex.decode(signature),
-            message: digest, publicKey: member.publicKey))
-    }
-}
-
-final class RosterPushTriggerTests: XCTestCase {
+/// The neighborhood asks the family's box who is in the family; the
+/// phone tells it nothing.
+final class FamilyChangesStayHomeTests: XCTestCase {
     override func setUp() { super.setUp(); SodiumKit.initialize() }
 
     private final class Capture {
         var paths: [String] = []
-        var rosterBodies: [[String: Any]] = []
-        var rosterStatus = 200
-        var memberRemoved = false
-        var failRoles = false
-        var joined = false
     }
 
     @MainActor
     private func makeModel(
-        myRole: String, withClan: Bool, capture: Capture,
-        clanCount: Int = 1,
+        capture: Capture,
         presenceExchangeHandler: LettingInModel.PresenceExchangeHandler? = nil
     ) async throws -> AppModel {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
         let otherHex = String(repeating: "bb", count: 32)
-        let helperHex = String(repeating: "cc", count: 32)
         let client = TinyWebClient(
             configuration: TinyWebClientConfiguration(
                 baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
@@ -932,38 +803,19 @@ final class RosterPushTriggerTests: XCTestCase {
                 let path = request.url?.path ?? ""
                 capture.paths.append(path)
                 let reply: (status: Int, body: Data)
-                if path.hasSuffix("/neighborhood/roster") {
-                    if let httpBody = request.httpBody,
-                       let json = try? JSONSerialization.jsonObject(with: httpBody) as? [String: Any] {
-                        capture.rosterBodies.append(json)
-                    }
-                    if capture.rosterStatus == 200 {
-                        reply = (200, Data(#"{"household_founder_pubkey":"\#(myHex)","member_pubkeys":["\#(myHex)"],"updated_at":1,"signature":"\#(String(repeating: "ab", count: 64))"}"#.utf8))
-                    } else {
-                        reply = (capture.rosterStatus, Data(#"{"error":"Family roster is not newer than the stored roster"}"#.utf8))
-                    }
-                } else if path.hasSuffix("/enroll/presence-challenge") {
+                if path.hasSuffix("/enroll/presence-challenge") {
                     reply = (200, Data("{\"nonce\":\"\(String(repeating: "ab", count: 32))\",\"expires_at\":4102444800}".utf8))
                 } else if path.hasSuffix("/enroll/approve") {
-                    capture.joined = true
                     let joinerHex = String(repeating: "dd", count: 32)
                     let joinerDeviceHex = String(repeating: "ee", count: 32)
                     reply = (200, Data("{\"status\":\"approved\",\"member_pubkey\":\"\(joinerHex)\",\"device_pubkey\":\"\(joinerDeviceHex)\",\"approver\":\"founder\"}".utf8))
                 } else if path.hasSuffix("/family/roles") {
                     if request.httpMethod == "POST" {
                         reply = (200, Data(#"{}"#.utf8))
-                    } else if capture.failRoles {
-                        reply = (500, Data(#"{"error":"Family roles unavailable"}"#.utf8))
-                    } else if capture.joined {
-                        let joinerHex = String(repeating: "dd", count: 32)
-                        reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"\(myRole)\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(otherHex)\",\"username\":\"Bee\",\"role\":\"user\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(joinerHex)\",\"username\":\"Alex\",\"role\":\"user\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(helperHex)\",\"username\":\"Help\",\"role\":\"user\",\"membership_kind\":\"helper\"}]}".utf8))
-                    } else if capture.memberRemoved {
-                        reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"\(myRole)\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(helperHex)\",\"username\":\"Help\",\"role\":\"user\",\"membership_kind\":\"helper\"}]}".utf8))
                     } else {
-                        reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"\(myRole)\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(otherHex)\",\"username\":\"Bee\",\"role\":\"user\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(helperHex)\",\"username\":\"Help\",\"role\":\"user\",\"membership_kind\":\"helper\"}]}".utf8))
+                        reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\",\"membership_kind\":\"resident\"},{\"member_pubkey\":\"\(otherHex)\",\"username\":\"Bee\",\"role\":\"user\",\"membership_kind\":\"resident\"}]}".utf8))
                     }
                 } else if path.hasSuffix("/family/remove") {
-                    capture.memberRemoved = true
                     reply = (200, Data(#"{}"#.utf8))
                 } else if path.hasSuffix("/household/config") {
                     reply = (200, Data(#"{"household_name":"Smiths"}"#.utf8))
@@ -991,16 +843,11 @@ final class RosterPushTriggerTests: XCTestCase {
             nodeURLString: "https://home.test/api", meta: meta,
             memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
         _ = try families.addFamily(record)
-        if withClan {
-            for index in 0..<max(clanCount, 1) {
-                let hoodPath = index == 0 ? "hood" : "hood\(index + 1)"
-                let clan = FamilyRecord(
-                    nodeURLString: "https://home.test/api/d/\(hoodPath)", meta: meta,
-                    memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
-                _ = try families.addFamily(clan, makeActive: false)
-            }
-            try families.setActive(id: record.id)
-        }
+        let clan = FamilyRecord(
+            nodeURLString: "https://home.test/api/d/hood", meta: meta,
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .clan)
+        _ = try families.addFamily(clan, makeActive: false)
+        try families.setActive(id: record.id)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
         let model = AppModel(
@@ -1008,131 +855,45 @@ final class RosterPushTriggerTests: XCTestCase {
             groupSessions: GroupSessionManager(
                 identityProvider: { try manager.identity() },
                 stateFileURL: FileManager.default.temporaryDirectory
-                    .appendingPathComponent("tw-roster-\(UUID().uuidString).json")),
+                    .appendingPathComponent("tw-stayhome-\(UUID().uuidString).json")),
             configuration: client.configuration,
             familyStore: families,
             presenceExchangeHandler: presenceExchangeHandler)
         await model.bootstrap()
         await model.people.loadFamilyPermissions()
         capture.paths = []
-        capture.rosterBodies = []
         return model
     }
 
     @MainActor
-    func testRoleChangePushesRosterToClan() async throws {
+    func testChangingAndRemovingSomeoneTellsNoNeighborhood() async throws {
         let capture = Capture()
-        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
+        let model = try await makeModel(capture: capture)
+        XCTAssertEqual(model.activeFamilyNeighborhoodMemberships.count, 1)
+        capture.paths = []
         let otherHex = String(repeating: "bb", count: 32)
         await model.people.setFamilyRole(member: otherHex, role: .superUser)
-        XCTAssertEqual(capture.rosterBodies.count, 1)
-        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
-        let body = try XCTUnwrap(capture.rosterBodies.first)
-        let roster = try XCTUnwrap(body["family_roster"] as? [String: Any])
-        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
-        XCTAssertTrue(members.contains(otherHex))
-        XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)),
-                       "helpers never propagate to a neighborhood")
-        XCTAssertNil(model.rosterPush.rosterPushError)
-    }
-
-    @MainActor
-    func testRemovalPushesRosterWithoutRemovedMember() async throws {
-        let capture = Capture()
-        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
-        let otherHex = String(repeating: "bb", count: 32)
         let removed = await model.people.removeFamilyMember(member: otherHex)
         XCTAssertTrue(removed)
-        XCTAssertEqual(capture.rosterBodies.count, 1)
-        let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
-        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
-        XCTAssertFalse(members.contains(otherHex))
-        XCTAssertNil(model.rosterPush.rosterPushError)
+        XCTAssertNil(model.people.familyPermissionsError)
+        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/family/remove") })
+        XCTAssertFalse(capture.paths.contains { $0.contains("/d/") })
     }
 
     @MainActor
-    func testNonFounderNeverPushes() async throws {
-        let capture = Capture()
-        let model = try await makeModel(myRole: "user", withClan: true, capture: capture)
-        await model.rosterPush.pushFamilyRosterToNeighborhoods()
-        XCTAssertTrue(capture.rosterBodies.isEmpty)
-        XCTAssertNil(model.rosterPush.rosterPushError)
-    }
-
-    @MainActor
-    func testNoClanRecordPushesNothing() async throws {
-        let capture = Capture()
-        let model = try await makeModel(myRole: "founder", withClan: false, capture: capture)
-        let otherHex = String(repeating: "bb", count: 32)
-        await model.people.setFamilyRole(member: otherHex, role: .superUser)
-        XCTAssertTrue(capture.rosterBodies.isEmpty)
-        XCTAssertNil(model.rosterPush.rosterPushError)
-    }
-
-    @MainActor
-    func testFailedPushSurfacesAndRetryClears() async throws {
-        let capture = Capture()
-        capture.rosterStatus = 409
-        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
-        let otherHex = String(repeating: "bb", count: 32)
-        let removed = await model.people.removeFamilyMember(member: otherHex)
-        XCTAssertTrue(removed, "the removal itself still succeeds")
-        XCTAssertNotNil(model.rosterPush.rosterPushError)
-        XCTAssertTrue(model.rosterPush.rosterPushError?.contains("not newer") == true)
-        capture.rosterStatus = 200
-        await model.rosterPush.retryRosterPush()
-        XCTAssertNil(model.rosterPush.rosterPushError)
-        XCTAssertEqual(capture.rosterBodies.count, 2)
-        let first = try XCTUnwrap(
-            ((capture.rosterBodies[0]["family_roster"] as? [String: Any])?["updated_at"] as? NSNumber)?.uint64Value)
-        let second = try XCTUnwrap(
-            ((capture.rosterBodies[1]["family_roster"] as? [String: Any])?["updated_at"] as? NSNumber)?.uint64Value)
-        XCTAssertGreaterThan(second, first, "retry must send a newer updated_at")
-    }
-
-    @MainActor
-    func testFailedRolesRefetchAbortsPushWithoutSigningStaleRoster() async throws {
-        let capture = Capture()
-        let model = try await makeModel(myRole: "founder", withClan: true, capture: capture)
-        let otherHex = String(repeating: "bb", count: 32)
-        // The removal succeeds on the box, but every roles
-        // re-fetch after it fails, so the model still holds the
-        // stale roles (which include the removed member). The
-        // push must abort rather than sign that stale roster.
-        capture.failRoles = true
-        let removed = await model.people.removeFamilyMember(member: otherHex)
-        XCTAssertTrue(removed, "the removal itself still succeeds")
-        XCTAssertTrue(capture.rosterBodies.isEmpty,
-                      "no roster may be signed or sent from stale roles")
-        XCTAssertFalse(capture.paths.contains { $0.hasSuffix("/neighborhood/roster") })
-        let pushError = try XCTUnwrap(model.rosterPush.rosterPushError)
-        XCTAssertTrue(pushError.contains("neighborhood roster could not be updated"))
-        // Once roles load again, Retry pushes the fresh roster
-        // (without the removed member) and clears the error.
-        capture.failRoles = false
-        await model.rosterPush.retryRosterPush()
-        XCTAssertNil(model.rosterPush.rosterPushError)
-        XCTAssertEqual(capture.rosterBodies.count, 1)
-        let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
-        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
-        XCTAssertFalse(members.contains(otherHex))
-    }
-
-    @MainActor
-    func testApprovalPushesRosterToClan() async throws {
+    func testLettingSomeoneInTellsNoNeighborhood() async throws {
         let capture = Capture()
         let model = try await makeModel(
-            myRole: "founder", withClan: true, capture: capture,
+            capture: capture,
             presenceExchangeHandler: { _, _, _ in
                 PresenceExchangeResult(
                     joinerName: "Alex", signature: Data(repeating: 0xCD, count: 64))
             })
-        let joinerHex = String(repeating: "dd", count: 32)
         let pending = PendingJoiner(
             code: "abc123",
             displayName: "Alex",
             deviceLabel: "Kid iPhone",
-            memberPubkey: joinerHex,
+            memberPubkey: String(repeating: "dd", count: 32),
             devicePubkey: String(repeating: "ee", count: 32),
             certHash: String(repeating: "ff", count: 32),
             expiresAt: 4_102_444_800)
@@ -1141,34 +902,7 @@ final class RosterPushTriggerTests: XCTestCase {
         await model.lettingIn.approveNearbyJoin(nearby)
         XCTAssertNil(model.lettingIn.joinApprovalError(for: nearby))
         XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/enroll/approve") })
-        XCTAssertEqual(capture.rosterBodies.count, 1)
-        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
-        let roster = try XCTUnwrap(capture.rosterBodies.first?["family_roster"] as? [String: Any])
-        let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
-        XCTAssertTrue(members.contains(joinerHex),
-                      "the newly approved member must reach the neighborhood roster")
-        XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)))
-        XCTAssertNil(model.rosterPush.rosterPushError)
-    }
-
-    @MainActor
-    func testRoleChangePushesRosterToEveryClan() async throws {
-        let capture = Capture()
-        let model = try await makeModel(
-            myRole: "founder", withClan: true, capture: capture, clanCount: 2)
-        let otherHex = String(repeating: "bb", count: 32)
-        await model.people.setFamilyRole(member: otherHex, role: .superUser)
-        XCTAssertEqual(capture.rosterBodies.count, 2,
-                       "one roster push per clan record")
-        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood/neighborhood/roster") })
-        XCTAssertTrue(capture.paths.contains { $0.hasSuffix("/d/hood2/neighborhood/roster") })
-        for body in capture.rosterBodies {
-            let roster = try XCTUnwrap(body["family_roster"] as? [String: Any])
-            let members = try XCTUnwrap(roster["member_pubkeys"] as? [String])
-            XCTAssertTrue(members.contains(otherHex))
-            XCTAssertFalse(members.contains(String(repeating: "cc", count: 32)))
-        }
-        XCTAssertNil(model.rosterPush.rosterPushError)
+        XCTAssertFalse(capture.paths.contains { $0.contains("/d/") })
     }
 }
 
@@ -1307,9 +1041,11 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                     } else {
                         reply = (saveStatus, Data(#"{"error":"Only a household admin may update the household config"}"#.utf8))
                     }
+                } else if path.hasSuffix("/node/info") {
+                    reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
                 } else if path.hasSuffix("/neighborhoods/create") {
                     recorder?.recordFoundBody(jsonBody())
-                    reply = (200, Data("{\"neighborhood_dataset\":\"hood\",\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"The Smiths\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
+                    reply = (200, Data("{\"neighborhood_dataset\":\"hood\",\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     recorder?.recordInviteBody(jsonBody())
                     if let inviteReply {
@@ -1320,7 +1056,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                 } else if path.hasSuffix("/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/clan") {
-                    reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"The Smiths\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}]}".utf8))
+                    reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}]}".utf8))
                 } else if path.hasSuffix("/neighborhood/members") {
                     reply = (200, Data(#"{"members":[]}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
@@ -1379,8 +1115,9 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         XCTAssertEqual(recorder.saveBodies.count, 1)
         XCTAssertEqual(recorder.saveBodies.first?["household_name"] as? String, "The Smiths")
         XCTAssertEqual(recorder.foundBodies.count, 1)
-        XCTAssertEqual(
-            recorder.foundBodies.first?["founding_household_name"] as? String, "The Smiths")
+        XCTAssertNil(
+            recorder.foundBodies.first?["founding_household_name"],
+            "the box asks the family its name")
         let saveIndex = try XCTUnwrap(recorder.calls.firstIndex {
             $0.hasPrefix("POST") && $0.hasSuffix("/household/config") })
         let foundIndex = try XCTUnwrap(recorder.calls.firstIndex {
@@ -1441,7 +1178,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founding_household_name":"Smiths","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","household_id":"\#(myHex)","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
@@ -1489,7 +1226,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.people.loadFamilyPermissions()
-        XCTAssertFalse(model.isFamilyFounder, "scenario requires NOT a family founder")
+        XCTAssertNotEqual(model.myFamilyRole, .founder, "scenario requires NOT a family founder")
         defer { withExtendedLifetime(model) {} }
         let hood = try XCTUnwrap(
             model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood")?.hood)
@@ -1517,7 +1254,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
                 if path.hasSuffix("/d/hood/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
-                    reply = (200, Data(#"{"capabilities":{"can_approve_families":false},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(otherFounder)","household_id":"\#(otherFounder)","founding_household_name":"Founders","founded_at":1,"signature":"sig"},"members":[]}"#.utf8))
+                    reply = (200, Data(#"{"capabilities":{"can_approve_families":false},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(otherFounder)","household_id":"\#(otherFounder)","founded_at":1,"signature":"sig"},"members":[]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
@@ -1563,7 +1300,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
             familyStore: families)
         await model.bootstrap()
         await model.people.loadFamilyPermissions()
-        XCTAssertTrue(model.isFamilyFounder, "scenario: family founder but NOT neighborhood founder")
+        XCTAssertEqual(model.myFamilyRole, .founder, "scenario: family founder but NOT neighborhood founder")
         defer { withExtendedLifetime(model) {} }
         let hood = try XCTUnwrap(
             model.neighborhoodModel(hoodBaseURLString: "https://home.test/api/d/hood")?.hood)

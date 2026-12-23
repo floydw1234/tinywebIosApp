@@ -4,14 +4,20 @@ import Foundation
 import os
 import PushKit
 
+/// The two ways to push to an iPhone, each with its own token. Its raw
+/// value is the box's `platform`.
+public enum PushPlatform: String, CaseIterable, Sendable {
+    /// The PushKit token. iOS makes every push to it ring as a call.
+    case calls = "apns"
+    /// The ordinary token: shows a notification.
+    case notices = "apns-alert"
+}
+
 /// Pure, testable logic for VoIP push wake-ups: token coding,
 /// the registration payload shape, and the wake decision
 /// (report a real invite, report a placeholder, or stay quiet
 /// because the in-app ring is already showing that call).
 public enum PushWake {
-    /// Payload `platform` for every push registration.
-    public static let apnsPlatform = "apns"
-
     /// APNs environment registrations use, derived from the
     /// build rather than a free-standing constant: debug builds
     /// carry the `development` aps-environment entitlement
@@ -53,9 +59,11 @@ public enum PushWake {
     /// `device_pubkey` when the member has several trusted
     /// devices (`resolve_push_device`), so the registering
     /// device always names itself.
-    public static func registerBody(tokenHex: String, devicePubkeyHex: String? = nil) -> [String: Any] {
+    public static func registerBody(
+        tokenHex: String, platform: PushPlatform = .calls, devicePubkeyHex: String? = nil
+    ) -> [String: Any] {
         var body: [String: Any] = [
-            "platform": apnsPlatform,
+            "platform": platform.rawValue,
             "token": tokenHex,
             "environment": apnsEnvironment,
         ]
@@ -65,9 +73,9 @@ public enum PushWake {
         return body
     }
 
-    /// JSON body for `POST /push/unregister`.
+    /// JSON body for `POST /push/unregister`: the call token's.
     public static func unregisterBody(devicePubkeyHex: String? = nil) -> [String: Any] {
-        var body: [String: Any] = ["platform": apnsPlatform]
+        var body: [String: Any] = ["platform": PushPlatform.calls.rawValue]
         if let devicePubkeyHex, !devicePubkeyHex.isEmpty {
             body["device_pubkey"] = devicePubkeyHex
         }
@@ -322,6 +330,9 @@ public final class VoIPPushManager: NSObject {
 
     /// Latest token as lowercase hex; nil after invalidation.
     public private(set) var currentTokenHex: String?
+    /// The phone's other token, for notifications. Kept beside the
+    /// call token so that every family registers both.
+    public var noticeTokenHex: String?
 
     /// A token arrived or rotated. Called on every launch too —
     /// PushKit re-delivers the current token to its delegate.

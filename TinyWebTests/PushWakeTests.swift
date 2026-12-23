@@ -72,7 +72,8 @@ final class PushWakeTests: XCTestCase {
     }
 
     func testRegistrationConstantsMatchDevBuilds() {
-        XCTAssertEqual(PushWake.apnsPlatform, "apns")
+        XCTAssertEqual(PushPlatform.calls.rawValue, "apns")
+        XCTAssertEqual(PushPlatform.notices.rawValue, "apns-alert")
         // Dev builds: aps-environment is development, so the box
         // must be told "sandbox".
         XCTAssertEqual(PushWake.apnsEnvironment, "sandbox")
@@ -162,6 +163,8 @@ final class PushWakeTests: XCTestCase {
         XCTAssertEqual(register["token"] as? String, "cafe")
         XCTAssertEqual(register["environment"] as? String, "sandbox")
         XCTAssertEqual(register["device_pubkey"] as? String, "dd33")
+        let notices = PushWake.registerBody(tokenHex: "cafe", platform: .notices)
+        XCTAssertEqual(notices["platform"] as? String, "apns-alert")
         let unregister = PushWake.unregisterBody(devicePubkeyHex: "dd33")
         XCTAssertEqual(unregister["platform"] as? String, "apns")
         XCTAssertEqual(unregister["device_pubkey"] as? String, "dd33")

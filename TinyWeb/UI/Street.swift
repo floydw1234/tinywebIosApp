@@ -74,7 +74,7 @@ public enum StreetViewModel {
         let houses = active.map { row in
             StreetHouse(
                 householdFounderPubkey: row.household_founder_pubkey,
-                householdName: row.household_name,
+                householdName: row.familyName,
                 isFounding: founding != nil && row.household_founder_pubkey == founding,
                 isYours: myFamilyFounderHex != nil && row.household_founder_pubkey == myFamilyFounderHex)
         }

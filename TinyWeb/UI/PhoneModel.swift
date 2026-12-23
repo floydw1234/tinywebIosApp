@@ -32,6 +32,10 @@ public final class PhoneModel: ObservableObject {
     private let locationSharingStore: LocationSharingStore
     /// From leaving for another app until coming back.
     private var wasInBackground = false
+    /// Where notifications go; nil shows none and asks for none.
+    var noticeCenter: (any NoticeCenter)?
+    /// Injectable for tests.
+    var noticeDefaults: UserDefaults = .standard
     /// Injectable for tests.
     var isInBackground: () -> Bool = { UIApplication.shared.applicationState == .background }
     /// Family models by family id, made on first use.
@@ -160,6 +164,7 @@ public final class PhoneModel: ObservableObject {
             model = AppModel(gateAfter: model)
         }
         model.enterScreen()
+        noticesSeenOnScreen()
     }
 
     /// The family store could not be read: nothing on this phone may
@@ -216,14 +221,20 @@ public final class PhoneModel: ObservableObject {
 
     // MARK: Push and calls
 
-    /// Every family's box gets this phone's token, so a call from a
-    /// family that is not on screen can wake the phone too.
-    private func pushTokenUpdated(_ hex: String) {
+    /// The phone's token for notifications arrived or changed.
+    func noticeTokenUpdated(_ hex: String) {
+        voIPPushManager.noticeTokenHex = hex
+        pushTokenUpdated(hex, for: .notices)
+    }
+
+    /// Every family's box gets this phone's tokens, so a call or a
+    /// notice from a family that is not on screen reaches it too.
+    private func pushTokenUpdated(_ hex: String, for platform: PushPlatform = .calls) {
         guard model.storeFatalMessage == nil else { return }
-        model.wakes.pushTokenUpdated(hex)
+        model.wakes.pushTokenUpdated(hex, for: platform)
         for record in enrolledFamilies where record.id != model.familyId {
             if let existing = models[record.id] {
-                existing.wakes.pushTokenUpdated(hex)
+                existing.wakes.pushTokenUpdated(hex, for: platform)
             } else {
                 // Registers the phone's current token as it connects.
                 _ = familyModel(for: record)
@@ -242,6 +253,66 @@ public final class PhoneModel: ObservableObject {
         }
         model.wakes.setAppActive(active)
         for other in models.values where other !== model { other.wakes.setAppActive(active) }
+        if active {
+            if !enrolledFamilies.isEmpty { noticeCenter?.askPermission() }
+            noticesSeenOnScreen()
+        }
+    }
+
+    // MARK: Notices
+
+    /// A push said that something happened, not what or in which
+    /// family. Every family's box is asked, all at once so that one
+    /// that cannot be reached delays nobody. The family on screen
+    /// shows its news itself.
+    func handleNotice() async {
+        guard let noticeCenter, model.storeFatalMessage == nil else { return }
+        let families = enrolledFamilies.map { (id: $0.id, model: familyModel(for: $0)) }
+        let onScreen = voIPPushManager.isAppActive ? model.familyId : nil
+        let answers = await withTaskGroup(
+            of: (String, [NodeNotice]?).self
+        ) { group -> [(String, [NodeNotice]?)] in
+            for family in families {
+                group.addTask {
+                    (family.id, await self.takeNotices(of: family.model, familyId: family.id))
+                }
+            }
+            var answers: [(String, [NodeNotice]?)] = []
+            for await answer in group { answers.append(answer) }
+            return answers
+        }
+        // The push's own words stay up while they may be about a
+        // family whose box did not answer.
+        if answers.allSatisfy({ $0.1 != nil }) || answers.contains(where: { $0.1?.isEmpty == false }) {
+            await noticeCenter.clear(familyId: nil)
+        }
+        for (familyId, notices) in answers where familyId != onScreen {
+            notices?.forEach { noticeCenter.show($0, familyId: familyId) }
+        }
+    }
+
+    /// The family on screen is being looked at: its notifications have
+    /// done their work, and what is new is seen there.
+    private func noticesSeenOnScreen() {
+        guard let noticeCenter, voIPPushManager.isAppActive, model.storeFatalMessage == nil,
+              let familyId = model.familyId,
+              enrolledFamilies.contains(where: { $0.id == familyId }) else { return }
+        let onScreen = model
+        Task {
+            await noticeCenter.clear(familyId: nil)
+            await noticeCenter.clear(familyId: familyId)
+            _ = await takeNotices(of: onScreen, familyId: familyId)
+        }
+    }
+
+    /// What is new in one family, and remembers how far that was read.
+    /// Nil when its box could not be asked: next time asks the same.
+    private func takeNotices(of family: AppModel, familyId: String) async -> [NodeNotice]? {
+        let key = FamilyStateManifest.noticesSeenKey(familyId: familyId)
+        let after = (noticeDefaults.object(forKey: key) as? NSNumber)?.int64Value
+        guard let answer = await family.wakes.fetchNotices(after: after) else { return nil }
+        noticeDefaults.set(NSNumber(value: answer.latest), forKey: key)
+        return answer.notices
     }
 
     private var modelWithCall: AppModel { callModel ?? model }

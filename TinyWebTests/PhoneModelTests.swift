@@ -14,6 +14,8 @@ final class PhoneModelTests: XCTestCase {
     private final class Boxes: @unchecked Sendable {
         private let lock = NSLock()
         private var signals: [String: String] = [:]
+        /// Each box's notices, by id; a box without an entry is off.
+        private var notices: [String: [Int]] = [:]
         private var asked: [String] = []
         private var held: [CheckedContinuation<Void, Never>] = []
         private var holding = false
@@ -25,6 +27,21 @@ final class PhoneModelTests: XCTestCase {
         func signalsJSON(host: String) -> String {
             lock.lock(); defer { lock.unlock() }
             return signals[host] ?? #"{"signals":[],"count":0}"#
+        }
+        func setNotices(_ ids: [Int]?, host: String) {
+            lock.lock(); defer { lock.unlock() }
+            notices[host] = ids
+        }
+        /// As the box answers: what is numbered after `after`.
+        func noticesJSON(host: String, body: Data?) -> String? {
+            lock.lock(); defer { lock.unlock() }
+            guard let ids = notices[host] else { return nil }
+            let asked = body.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            let after = (asked?["after"] as? NSNumber)?.intValue ?? 0
+            let rows = ids.filter { $0 > after }.map {
+                "{\"id\":\($0),\"title\":\"\(host)\",\"text\":\"New message from Kim\",\"created_at\":1}"
+            }
+            return "{\"latest\":\(ids.max() ?? 0),\"notices\":[\(rows.joined(separator: ","))]}"
         }
         func note(_ request: String) {
             lock.lock(); defer { lock.unlock() }
@@ -72,6 +89,9 @@ final class PhoneModelTests: XCTestCase {
                 var body = Data(#"{"error":"unexpected"}"#.utf8)
                 if path.hasSuffix("/calls/signals") {
                     body = Data(boxes.signalsJSON(host: host).utf8)
+                } else if path.hasSuffix("/push/notices"),
+                          let answer = boxes.noticesJSON(host: host, body: request.httpBody) {
+                    body = Data(answer.utf8)
                 } else if path.hasSuffix("/users") {
                     body = Data(#"{"users":[]}"#.utf8)
                 } else if path.hasSuffix("/locations") {
@@ -209,6 +229,67 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(decision, .reportPlaceholder)
         XCTAssertNil(phone.callModel)
         XCTAssertTrue(phone.model.calls.callPhase.isActive)
+    }
+
+    @MainActor
+    private final class Shade: NoticeCenter {
+        var shown: [String] = []
+        var cleared: [String?] = []
+        func askPermission() {}
+        func show(_ notice: NodeNotice, familyId: String) { shown.append("\(notice.title) \(notice.id)") }
+        func clear(familyId: String?) async { cleared.append(familyId) }
+    }
+
+    /// A push says only that something happened. Each family's box is
+    /// asked what, each notice is shown once, and never over the family
+    /// that is on screen.
+    @MainActor
+    func testANoticeShowsWhatEachBoxSaysOnce() async throws {
+        let boxes = Boxes()
+        let (phone, a, b) = try twoFamilyPhone(boxes)
+        await phone.model.bootstrap()
+        let shade = Shade()
+        phone.noticeCenter = shade
+        phone.noticeDefaults = try XCTUnwrap(UserDefaults(suiteName: "tw-notices-\(UUID().uuidString)"))
+        phone.voIPPushManager.isAppActive = false
+
+        // Neither box answers: the push's own words are all there is.
+        await phone.handleNotice()
+        XCTAssertEqual(shade.shown, [])
+        XCTAssertEqual(shade.cleared, [])
+
+        boxes.setNotices([1, 2], host: "node-a.test")
+        boxes.setNotices([7], host: "node-b.test")
+        await phone.handleNotice()
+        XCTAssertEqual(shade.shown.sorted(), ["node-a.test 1", "node-a.test 2", "node-b.test 7"])
+        XCTAssertEqual(shade.cleared, [nil], "the push's own words are replaced")
+        await phone.handleNotice()
+        XCTAssertEqual(shade.shown.count, 3, "each once")
+
+        // With A on screen, only B's is shown, and A's is not told later.
+        phone.voIPPushManager.isAppActive = true
+        boxes.setNotices([1, 2, 3], host: "node-a.test")
+        boxes.setNotices([7, 8], host: "node-b.test")
+        await phone.handleNotice()
+        XCTAssertEqual(shade.shown.suffix(1), ["node-b.test 8"])
+        phone.voIPPushManager.isAppActive = false
+        await phone.handleNotice()
+        XCTAssertEqual(shade.shown.count, 4)
+        XCTAssertEqual(phone.model.familyId, a.id)
+        XCTAssertNotNil(phone.familyStore.record(id: b.id))
+    }
+
+    /// Both tokens go to every family's box.
+    @MainActor
+    func testTheNoticeTokenReachesEveryFamily() async throws {
+        let boxes = Boxes()
+        let (phone, _, _) = try twoFamilyPhone(boxes)
+        await phone.model.bootstrap()
+        phone.noticeTokenUpdated("a1b2")
+        let deadline = Date().addingTimeInterval(5)
+        func told() -> Set<String> { Set(boxes.requests().filter { $0.hasSuffix("/push/register") }) }
+        while told().count < 2, Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(told(), ["node-a.test/api/push/register", "node-b.test/api/push/register"])
     }
 
     /// Late work for a forgotten family cannot put its record back.

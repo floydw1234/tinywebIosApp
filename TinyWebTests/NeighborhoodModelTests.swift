@@ -3,8 +3,8 @@ import XCTest
 
 /// A family's front door to neighborhoods, and one neighborhood on its
 /// own model: what each sends to its box and shows, whichever class
-/// holds the code. Founding, accepting, inviting, forgetting, knocking
-/// and the roster push are covered in `FoundingTests` and
+/// holds the code. Founding, accepting, inviting, forgetting and
+/// knocking are covered in `FoundingTests` and
 /// `HoodRemovalPurgeTests`.
 final class NeighborhoodModelTests: XCTestCase {
     private let hoodURL = "https://home.test/api/d/hood"
@@ -37,7 +37,7 @@ final class NeighborhoodModelTests: XCTestCase {
         box.answer("/family/visibility", #"{"visibility":[],"monitoring_enabled":false}"#)
         box.answer("/family/monitoring", #"{"enabled":false}"#)
         box.answer("/d/hood/neighborhood/members", "{\"members\":[\(row(me, "Mine", #"{"can_withdraw":true}"#)),\(row(other, "Others"))]}")
-        box.answer("/d/hood/neighborhood/clan", #"{"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(other)","household_id":"\#(other)","founding_household_name":"Others","founded_at":1,"signature":"sig"},"members":[]}"#)
+        box.answer("/d/hood/neighborhood/clan", #"{"clan_config":{"neighborhood_name":"Maple Street","neighborhood_founder_pubkey":"\#(other)","household_id":"\#(other)","founded_at":1,"signature":"sig"},"members":[]}"#)
         box.answer("/d/hood/neighborhood/visits", "{\"visits\":[\(visit)]}")
         await family.people.loadFamilyPermissions()
         try family.frontDoor.upsertNeighborhoodMembership(
@@ -238,6 +238,75 @@ final class NeighborhoodModelTests: XCTestCase {
         await hood.denyHostVisit(knock)
         XCTAssertNotNil(hood.streetVisitNotice)
         XCTAssertNotEqual(hood.streetVisitNotice, "Knock declined.")
+    }
+
+    // MARK: The family's box says which neighborhoods it is in
+
+    private func listed(_ rows: (String, String)...) -> String {
+        let all = rows.map { #"{"dataset":"\#($0.0)","name":"\#($0.1)","status":"active"}"# }
+        return "{\"neighborhoods\":[\(all.joined(separator: ","))]}"
+    }
+
+    /// Two people in one family, on two phones: this one founded nothing.
+    @MainActor
+    func testEveryPhoneInTheFamilyShowsTheNeighborhoodsTheBoxLists() async throws {
+        let box = PretendBox()
+        let (family, _) = try await box.phone()
+        family.refreshStepSleep = { _ in }
+        XCTAssertTrue(family.activeFamilyNeighborhoodMemberships.isEmpty)
+
+        box.answer("/family/neighborhoods", listed(("hood", "Maple Street")))
+        await family.refreshAll()
+        XCTAssertEqual(family.activeFamilyNeighborhoodMemberships, [NeighborhoodMembership(
+            hoodBaseURLString: hoodURL, neighborhoodName: "Maple Street", datasetName: "hood")])
+        let maple = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL))
+
+        // Another is joined: the first keeps its own model.
+        box.answer("/family/neighborhoods", listed(("elm", "Elm Road"), ("hood", "Maple Street")))
+        await family.refreshAll()
+        XCTAssertEqual(family.activeFamilyNeighborhoodMemberships.map(\.displayLabel), ["Elm Road", "Maple Street"])
+        XCTAssertTrue(family.neighborhoodModel(hoodBaseURLString: hoodURL) === maple)
+
+        // The family left one; coming back to the app is enough to see it.
+        box.answer("/family/neighborhoods", listed(("elm", "Elm Road")))
+        family.refreshPermissions()
+        for _ in 0..<200 where family.activeFamilyNeighborhoodMemberships.count > 1 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(family.activeFamilyNeighborhoodMemberships.map(\.displayLabel), ["Elm Road"])
+        XCTAssertNil(family.neighborhoodModel(hoodBaseURLString: hoodURL))
+    }
+
+    @MainActor
+    func testABoxThatCannotListNeighborhoodsTakesNoneAway() async throws {
+        let box = PretendBox()
+        let (family, _, _) = try await inANeighborhood(box)
+        family.refreshStepSleep = { _ in }
+        let saved = family.activeFamilyNeighborhoodMemberships
+        // Not known to the box yet: nothing to report either.
+        await family.refreshAll()
+        XCTAssertEqual(family.activeFamilyNeighborhoodMemberships, saved)
+        XCTAssertNil(family.loaderErrors["Neighborhoods"])
+        for bad in ["{}", #"{"neighborhoods":[{"name":"No address"}]}"#, #"{"neighborhoods":[{"dataset":"","name":"Elm"}]}"#] {
+            box.answer("/family/neighborhoods", bad)
+            await family.refreshAll()
+            XCTAssertEqual(family.activeFamilyNeighborhoodMemberships, saved, bad)
+            XCTAssertNotNil(family.loaderErrors["Neighborhoods"], bad)
+        }
+        box.broken = ["/family/neighborhoods"]
+        await family.refreshAll()
+        XCTAssertEqual(family.activeFamilyNeighborhoodMemberships, saved)
+    }
+
+    @MainActor
+    func testAListFromBeforeANeighborhoodWasFoundedDoesNotRemoveIt() async throws {
+        let box = PretendBox()
+        let (family, _, _) = try await inANeighborhood(box)
+        // Asked while there was none, answered after Maple Street was founded.
+        try family.frontDoor.take([], askedWith: [])
+        XCTAssertEqual(family.activeFamilyNeighborhoodMemberships.map(\.displayLabel), ["Maple Street"])
+        try family.frontDoor.take([], askedWith: family.activeFamilyNeighborhoodMemberships)
+        XCTAssertTrue(family.activeFamilyNeighborhoodMemberships.isEmpty)
     }
 
     @MainActor

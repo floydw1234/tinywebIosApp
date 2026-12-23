@@ -272,7 +272,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             do {
                 try await admitHousehold(
                     hoodClient: hoodClient, identity: identity,
-                    householdFounderHex: founderHex, householdName: name)
+                    householdFounderHex: founderHex)
                 admittedAny = true
             } catch {
                 foundingError = "An invite you sent names \(name), but its admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
@@ -344,7 +344,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                 .map {
                     NeighborhoodMemberFamily(
                         household_founder_pubkey: $0.household_founder_pubkey,
-                        household_name: $0.household_name)
+                        household_name: $0.familyName)
                 }
             let now = UInt64(Date().timeIntervalSince1970)
             let built = try NeighborhoodInviteBuilder.build(
@@ -369,14 +369,11 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             // nobody and the words UX below stands unchanged.
             let invitedFounder = inviteReply.invited_household_founder_pubkey?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let invitedName = inviteReply.invited_household_name?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !invitedFounder.isEmpty && !invitedName.isEmpty {
+            if !invitedFounder.isEmpty {
                 do {
                     try await admitHousehold(
                         hoodClient: hoodClient, identity: identity,
-                        householdFounderHex: invitedFounder,
-                        householdName: invitedName)
+                        householdFounderHex: invitedFounder)
                 } catch {
                     foundingError = "The invite was sent to \(target), but the admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
                     return
@@ -431,7 +428,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                 return
             }
             if peerNode == nil {
-                neighborhoodMembersNotice = "Removed \(row.household_name). This phone does not know that family’s box node key, so the founding box could not unpair it directly; the removal still applies and the removed box drops itself when it sees it."
+                neighborhoodMembersNotice = "Removed \(row.familyName). This phone does not know that family’s box node key, so the founding box could not unpair it directly; the removal still applies and the removed box drops itself when it sees it."
             }
             await loadNeighborhoodMembers()
         } catch {

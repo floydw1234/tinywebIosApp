@@ -25,6 +25,59 @@ public struct NeighborhoodMembership: Codable, Equatable, Identifiable, Hashable
     }
 }
 
+/// One neighborhood the family's box says the family is in.
+public struct FamilyNeighborhood: Decodable, Equatable {
+    /// The neighborhood's name on that box, as in `/d/<dataset>`.
+    public var dataset: String
+    public var name: String
+
+    public init(dataset: String, name: String) {
+        self.dataset = dataset
+        self.name = name
+    }
+}
+
+/// Reply from `GET /family/neighborhoods`. The whole list or a
+/// failure, never part of it: what it does not list leaves the phone.
+public struct FamilyNeighborhoodsResponse: Decodable, Equatable {
+    public var neighborhoods: [FamilyNeighborhood]
+
+    private enum CodingKeys: String, CodingKey { case neighborhoods }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        neighborhoods = try container.decode([FamilyNeighborhood].self, forKey: .neighborhoods)
+        guard neighborhoods.allSatisfy({ !$0.dataset.isEmpty }) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .neighborhoods, in: container,
+                debugDescription: "A listed neighborhood has no address")
+        }
+    }
+}
+
+extension FamilyRecord {
+    /// This family's neighborhoods as exactly the ones its box lists.
+    /// One the phone already had keeps its row and learns its name.
+    func memberships(listedByBox listed: [FamilyNeighborhood]) -> [NeighborhoodMembership] {
+        let box = NeighborhoodFoundingURLs.primaryBase(from: nodeURLString)
+        var rows: [NeighborhoodMembership] = []
+        for given in listed {
+            let known = neighborhoodMemberships.first {
+                FamilyRecord.hostedDatasetName(forNodeURLString: $0.hoodBaseURLString) == given.dataset
+                    && NeighborhoodFoundingURLs.primaryBase(from: $0.hoodBaseURLString) == box
+            }
+            var row = known ?? NeighborhoodMembership(
+                hoodBaseURLString: NeighborhoodFoundingURLs.hoodBase(from: box, dataset: given.dataset),
+                datasetName: given.dataset)
+            if !given.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                row.neighborhoodName = given.name
+            }
+            if !rows.contains(where: { $0.id == row.id }) { rows.append(row) }
+        }
+        return rows
+    }
+}
+
 // The hood refresh step list lives with the other refresh steps in
 // AppModel.performRefreshAll — the one owner of signedClient and of
 // which steps run in which view context. No second copy here.

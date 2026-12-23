@@ -46,8 +46,7 @@ extension NeighborhoodSigning {
     func admitHousehold(
         hoodClient: TinyWebClient,
         identity: TinyWebIdentity,
-        householdFounderHex: String,
-        householdName: String
+        householdFounderHex: String
     ) async throws {
         let admittedAt = UInt64(Date().timeIntervalSince1970)
         let founderHex = identity.memberPubkeyHex
@@ -59,7 +58,6 @@ extension NeighborhoodSigning {
         let reply = try await hoodClient.admitNeighborhoodMember(
             neighborhoodFounderPubkey: founderHex,
             householdFounderPubkey: householdFounderHex,
-            householdName: householdName,
             admittedAt: admittedAt,
             admitSignature: sig)
         if let err = reply.error { throw TinyWebClientError.node(status: 200, message: err) }

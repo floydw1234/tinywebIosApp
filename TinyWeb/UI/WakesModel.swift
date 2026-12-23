@@ -14,29 +14,29 @@ protocol WakesHost: CallHost {
 
 extension AppModel: WakesHost {}
 
-/// Waking the phone for one family's calls: the push token its box
-/// holds, and what a wake turns out to be.
+/// Waking the phone for one family: the push tokens its box holds,
+/// and what a wake turns out to be.
 @MainActor
 final class WakesModel: CallFeature {
     weak var host: (any WakesHost)?
     var callHost: (any CallHost)? { host }
     private var storeFatalMessage: String? { host?.storeFatalMessage }
 
-    /// Token that arrived before enrollment existed; registered
+    /// Tokens that arrived before enrollment existed; registered
     /// as soon as a signed client is built.
-    private var pendingPushTokenHex: String?
+    private var pendingPushTokens: [PushPlatform: String] = [:]
 
-    /// A PushKit token arrived or rotated. Kept until enrollment
+    /// A token arrived or rotated. Kept until enrollment
     /// exists, then registered with the box; before that there is
     /// nobody to register as.
-    func pushTokenUpdated(_ hex: String) {
-        pendingPushTokenHex = hex
+    func pushTokenUpdated(_ hex: String, for platform: PushPlatform = .calls) {
+        pendingPushTokens[platform] = hex
         VoIPPushManager.log.info("Push token pending registration, prefix \(PushWake.tokenPrefix(hex), privacy: .public)")
         registerPendingPushToken()
     }
 
     func pushTokenInvalidated() {
-        pendingPushTokenHex = nil
+        pendingPushTokens[.calls] = nil
         guard let client = signedClient else { return }
         Task {
             do {
@@ -48,14 +48,15 @@ final class WakesModel: CallFeature {
         }
     }
 
-    /// This family is connected: its box gets the phone's token.
+    /// This family is connected: its box gets the phone's tokens.
     func registerCurrentPushToken() {
-        guard let hex = voIPPushManager?.currentTokenHex ?? pendingPushTokenHex else { return }
-        pendingPushTokenHex = hex
+        if let hex = voIPPushManager?.currentTokenHex { pendingPushTokens[.calls] = hex }
+        if let hex = voIPPushManager?.noticeTokenHex { pendingPushTokens[.notices] = hex }
+        guard !pendingPushTokens.isEmpty else { return }
         registerPendingPushToken()
     }
 
-    /// Registers the pending token when a signed client exists;
+    /// Registers the pending tokens when a signed client exists;
     /// a no-op before enrollment. Failures are logged, never
     /// shown — the next launch or token change retries.
     private func registerPendingPushToken() {
@@ -63,13 +64,15 @@ final class WakesModel: CallFeature {
             VoIPPushManager.log.error("Push registration refused: family store could not be opened")
             return
         }
-        guard let hex = pendingPushTokenHex, let client = signedClient else { return }
-        Task {
-            do {
-                try await client.registerPushToken(tokenHex: hex)
-                VoIPPushManager.log.info("Push token registered, prefix \(PushWake.tokenPrefix(hex), privacy: .public)")
-            } catch {
-                VoIPPushManager.log.error("Push register failed: \(error.localizedDescription, privacy: .public)")
+        guard let client = signedClient else { return }
+        for (platform, hex) in pendingPushTokens {
+            Task {
+                do {
+                    try await client.registerPushToken(tokenHex: hex, platform: platform)
+                    VoIPPushManager.log.info("Push token registered for \(platform.rawValue, privacy: .public), prefix \(PushWake.tokenPrefix(hex), privacy: .public)")
+                } catch {
+                    VoIPPushManager.log.error("Push register failed for \(platform.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
     }
@@ -217,6 +220,21 @@ final class WakesModel: CallFeature {
             registerPendingPushToken()
         } else {
             voIPPushManager?.appDidEnterBackground()
+        }
+    }
+
+    /// What happened for this person since `after`, from this family's
+    /// box, or nil when it could not be asked. Like a call wake, it can
+    /// come before bootstrap has built the signed client.
+    func fetchNotices(after: Int64?) async -> NoticesResponse? {
+        guard storeFatalMessage == nil else { return nil }
+        if signedClient == nil { host?.buildSignedClient() }
+        guard let client = signedClient else { return nil }
+        do {
+            return try await withWakeTimeout { try await client.takeNotices(after: after) }
+        } catch {
+            VoIPPushManager.log.error("Asking the family box what is new failed: \(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 }

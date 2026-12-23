@@ -190,8 +190,7 @@ final class CapabilitiesTests: XCTestCase {
 
     // MARK: No local rules
 
-    /// Who may do what is read from the box. The one role check left in
-    /// the model decides whose key signs the neighborhood roster.
+    /// Who may do what is read from the box.
     func testNoScreenWorksOutWhoMayDoWhat() throws {
         let ui = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -201,9 +200,7 @@ final class CapabilitiesTests: XCTestCase {
         XCTAssertGreaterThan(files.count, 30)
         for file in files {
             let source = try String(contentsOf: file, encoding: .utf8)
-            let uses = source.components(separatedBy: "isFamilyFounder").count - 1
-            let allowed = ["AppModel.swift": 1, "RosterPushModel.swift": 2][file.lastPathComponent] ?? 0
-            XCTAssertEqual(uses, allowed, file.lastPathComponent)
+            XCTAssertFalse(source.contains("isFamilyFounder"), file.lastPathComponent)
             XCTAssertFalse(source.contains(".isAdmin"), file.lastPathComponent)
         }
     }

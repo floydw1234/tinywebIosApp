@@ -122,7 +122,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertNil(hoodModel(model), file: file, line: line)
         XCTAssertFalse(model.families.contains(where: \.isClan), file: file, line: line)
         XCTAssertNil(model.hood, "a family holds no neighborhood state", file: file, line: line)
-        XCTAssertTrue(model.isFamilyFounder, file: file, line: line)
+        XCTAssertEqual(model.myFamilyRole, .founder, file: file, line: line)
         XCTAssertNotNil(model.frontDoor.foundingNotice, file: file, line: line)
     }
 
@@ -248,7 +248,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let otherHex = String(repeating: "b", count: 64)
         let (model, myHex, clanId, _) = try await makeModel(capture: capture)
         capture.membersJSON = "{\"members\":[\(rowJSON(otherHex, name: "Others", nf: otherHex, status: "active"))]}"
-        capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(otherHex)\",\"household_id\":\"\(otherHex)\",\"founding_household_name\":\"Others\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
+        capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(otherHex)\",\"household_id\":\"\(otherHex)\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
         XCTAssertNotEqual(myHex, otherHex)
 
         await hoodModel(model)?.hood?.loadNeighborhoodMembers()
@@ -261,7 +261,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let capture = Capture()
         let (model, myHex, clanId, _) = try await makeModel(capture: capture)
         capture.membersJSON = "{\"members\":[\(rowJSON(myHex, name: "Mine", nf: myHex, status: "active"))]}"
-        capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founding_household_name\":\"Mine\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
+        capture.clanJSON = "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"household_id\":\"\(myHex)\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
 
         await hoodModel(model)?.hood?.loadNeighborhoodMembers()
 
@@ -273,7 +273,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
     }
 
     private func clanJSON(founder: String) -> String {
-        "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(founder)\",\"household_id\":\"\(founder)\",\"founding_household_name\":\"Founders\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
+        "{\"clan_config\":{\"neighborhood_name\":\"Maple Street\",\"neighborhood_founder_pubkey\":\"\(founder)\",\"household_id\":\"\(founder)\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[]}"
     }
 
     /// `/family/roles` with `founder` as founder and this phone as a
@@ -294,7 +294,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.rolesJSON = rolesWithFounder(founderHex)
         let (model, myHex, _, _) = try await makeModel(capture: capture)
         XCTAssertNotEqual(myHex, founderHex)
-        XCTAssertFalse(model.isFamilyFounder)
+        XCTAssertNotEqual(model.myFamilyRole, .founder)
         XCTAssertEqual(model.familyFounderPubkeyHex, founderHex)
         capture.membersJSON = "{\"members\":[\(rowJSON(founderHex, name: "Mine", nf: founderHex, status: "active"))]}"
         capture.clanJSON = clanJSON(founder: founderHex)
@@ -476,7 +476,7 @@ final class HoodRemovalPurgeTests: XCTestCase {
         let me = String(repeating: "a", count: 64)
         let config = ClanConfig(
             neighborhood_name: "Maple Street", neighborhood_founder_pubkey: me,
-            household_id: me, founding_household_name: "Mine",
+            household_id: me,
             founded_at: 1, signature: "sig")
         let removed = NeighborhoodMemberRow(
             household_founder_pubkey: me, household_name: "Mine",

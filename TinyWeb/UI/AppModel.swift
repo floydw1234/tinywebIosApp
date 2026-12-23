@@ -147,7 +147,6 @@ public final class AppModel: ObservableObject {
     public let lobby = LobbyModel()
     public let missedCalls = MissedCallsModel()
     public let frontDoor = FrontDoorModel()
-    public let rosterPush = RosterPushModel()
     /// The neighborhood this model is for; nil on a family's, which
     /// has no neighborhood's state of its own.
     public let hood: NeighborhoodModel?
@@ -500,7 +499,6 @@ public final class AppModel: ObservableObject {
         missedCalls.host = self
         wakes.host = self
         frontDoor.host = self
-        rosterPush.host = self
         hood?.host = self
         Publishers.MergeMany(
             gameRoom.objectWillChange, choreChart.objectWillChange,
@@ -512,7 +510,7 @@ public final class AppModel: ObservableObject {
             joining.objectWillChange, messages.objectWillChange,
             calls.objectWillChange, groupCalls.objectWillChange,
             lobby.objectWillChange, missedCalls.objectWillChange,
-            frontDoor.objectWillChange, rosterPush.objectWillChange)
+            frontDoor.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
         hood?.objectWillChange
@@ -1599,6 +1597,7 @@ public final class AppModel: ObservableObject {
         parallelSteps.append(RefreshStepWork(name: "People & permissions", idempotent: true) { await self.people.loadFamilyPermissions() })
         parallelSteps.append(RefreshStepWork(name: "Photo wall", idempotent: true) { await self.photoWall.refreshPhotoPosts() })
         if !inNeighborhoodView {
+            parallelSteps.append(RefreshStepWork(name: "Neighborhoods", idempotent: true) { await self.loadNeighborhoods() })
             // Household operations stay home (Dec 3): no chores,
             // games or locations refresh against the clan dataset.
             parallelSteps.append(RefreshStepWork(name: "Locations", idempotent: true) { await self.location.loadLocations() })
@@ -1662,6 +1661,24 @@ public final class AppModel: ObservableObject {
             errorMessage = nil
         }
         warningMessage = nil
+    }
+
+    /// Which neighborhoods the family is in, from its own box, so
+    /// everyone in the family sees them whoever founded or joined
+    /// them. Until the box answers, the saved ones stay.
+    private func loadNeighborhoods() async {
+        let before = activeFamilyNeighborhoodMemberships
+        do {
+            if let client = signedClient {
+                let listed = try await client.getFamilyNeighborhoods()
+                guard client === signedClient else { return }
+                try frontDoor.take(listed, askedWith: before)
+            }
+        } catch {
+            // A box from before it kept this list.
+            if (error as? TinyWebClientError)?.status == 404 { return }
+            RefreshStepContext.record(error: error, message: nil)
+        }
     }
 
     /// Home-dataset step: the neighborhood view's step list in
@@ -1778,10 +1795,6 @@ public final class AppModel: ObservableObject {
         return FamilyPermissions.entry(for: me, in: myFamilyRolesList)
     }
 
-    /// Whose key signs for the family in its neighborhoods. Who may
-    /// do what is the box's to say, not this.
-    var isFamilyFounder: Bool { myFamilyRole == .founder }
-
     /// This family's founder, from the family's own member list on
     /// its box. A neighborhood names each member family by its
     /// founder's key, so this (not this phone's key) is what to look
@@ -1823,6 +1836,10 @@ public final class AppModel: ObservableObject {
         }
         if let read = await reread("roles", client, { try await $0.getFamilyRoles() }) {
             people.take(roles: read)
+        }
+        let before = activeFamilyNeighborhoodMemberships
+        if let read = await reread("neighborhoods", client, { try await $0.getFamilyNeighborhoods() }) {
+            do { try frontDoor.take(read, askedWith: before) } catch { surface(error) }
         }
         if let read = await reread("chores", client, { try await $0.getChores() }) {
             choreChart.take(read)

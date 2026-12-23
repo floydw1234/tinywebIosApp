@@ -1023,19 +1023,27 @@ public enum Digests {
         ]))
     }
 
-    /// `SHA256("TWNBHACCEPT\0" || nf (32) || hf (32) ||
-    /// accepted_at (u64 LE))`. Names no family: it may change its name.
+    /// `SHA256("TWNBHACCEPT\0" || nf (32) || SHA256(neighborhood_name) ||
+    /// hf (32) || box_node (32) || accepted_at (u64 LE))`. Names no
+    /// family: it may change its name. It names the box the family lives
+    /// on, so every other box of the neighborhood can check which one
+    /// speaks for this family.
     public static func neighborhoodAcceptDigest(
         neighborhoodFounderPubkey: Data,
+        neighborhoodName: String,
         householdFounderPubkey: Data,
+        boxNodePubkey: Data,
         acceptedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
         try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(boxNodePubkey, .invalidMemberPubkeyLength)
         return sha256(concat([
             Data("TWNBHACCEPT\0".utf8),
             neighborhoodFounderPubkey,
+            sha256(Data(neighborhoodName.utf8)),
             householdFounderPubkey,
+            boxNodePubkey,
             u64le(acceptedAt),
         ]))
     }
@@ -1070,33 +1078,6 @@ public enum Digests {
             householdFounderPubkey,
             u64le(removedAt),
         ]))
-    }
-
-    /// `SHA256("TWNBHROSTER\0" || household_founder (32) ||
-    /// member_count (u64 LE) || member pubkeys (32 each, sorted
-    /// ascending, deduplicated) || updated_at (u64 LE))`.
-    /// Byte-identical to `identity::neighborhood_roster_digest`;
-    /// signed by the household founder's member key.
-    public static func neighborhoodRosterDigest(
-        householdFounderPubkey: Data,
-        memberPubkeys: [Data],
-        updatedAt: UInt64
-    ) throws -> Data {
-        try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
-        var sorted: [Data] = []
-        for member in memberPubkeys {
-            try require32(member, .invalidMemberPubkeyLength)
-            if !sorted.contains(member) { sorted.append(member) }
-        }
-        sorted.sort { $0.twHex < $1.twHex }
-        var parts: [Data] = [
-            Data("TWNBHROSTER\0".utf8),
-            householdFounderPubkey,
-            u64le(UInt64(sorted.count)),
-        ]
-        for member in sorted { parts.append(member) }
-        parts.append(u64le(updatedAt))
-        return sha256(concat(parts))
     }
 
     /// `SHA256("TWNBHDECLIN\0" || nf (32) || hf (32) ||
