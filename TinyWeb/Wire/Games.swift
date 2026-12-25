@@ -44,8 +44,6 @@ public struct GameRecord: Equatable {
         self.signature = signature
     }
 
-    public static let kinds: Set<String> = ["setout", "move", "resign", "finish"]
-
     public func encoded() -> Data {
         var w = ProtobufWriter()
         w.writeBytesField(1, gameId)

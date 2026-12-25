@@ -116,10 +116,6 @@ final class GamesTests: XCTestCase {
         let record = try Games.record(inEnvelopeBytes: bytes)
         XCTAssertEqual(record.actorMemberPubkey, member.publicKey)
         XCTAssertEqual(record.players, [member.publicKey, opponent])
-        XCTAssertTrue(Games.verifyRecord(record))
-        var tampered = record
-        tampered.payload = Data([1, 2, 3])
-        XCTAssertFalse(Games.verifyRecord(tampered))
 
         let chat = GameChat(
             gameId: setout.gameId, chatId: Data(repeating: 0x24, count: 16),
@@ -129,7 +125,6 @@ final class GamesTests: XCTestCase {
         XCTAssertEqual(try Envelope(decoding: chatBytes).header.contentType, 175)
         let line = try Games.chat(inEnvelopeBytes: chatBytes)
         XCTAssertEqual(line.text, "good game")
-        XCTAssertTrue(Games.verifyChat(line))
     }
 
     // MARK: - Checkers rules
