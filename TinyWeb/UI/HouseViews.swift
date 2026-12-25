@@ -415,7 +415,23 @@ struct RoomBadge: View {
 struct LivingRoomView: View {
     @ObservedObject var model: AppModel
 
+    // Bug 3 (Dec 25): in a neighborhood this room was a band of tiles in
+    // the middle of a black screen. The background covered only the
+    // tiles and the stack sat centered; like every other room (and
+    // Android's living room) it now fills the screen and starts at the
+    // top, scrolling when it is long.
     var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                rooms
+            }
+        }
+        .navigationTitle(NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily))
+        .task { await model.photoWall.refreshPhotoPosts() }
+    }
+
+    private var rooms: some View {
         VStack(spacing: 0) {
             // Watch/TV stays home-only in the clan slice: one
             // household TV does not re-aim at a clan dataset.
@@ -439,12 +455,10 @@ struct LivingRoomView: View {
                         ? "The neighborhood's box sets up the bulletin board. It will appear here once the box has it ready."
                         : "Your family box sets up the family chat. It will appear here once the box has it ready.")
                 )
-                Spacer()
+                .padding(.top, 24)
             }
         }
-        .background(AppBackground())
-        .navigationTitle(NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily))
-        .task { await model.photoWall.refreshPhotoPosts() }
+        .padding(.bottom, 16)
     }
 
     /// The group chat as a tile, mirroring `photoWallTile`: a
