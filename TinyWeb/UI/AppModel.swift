@@ -72,7 +72,6 @@ enum RefreshStepContext {
 /// Nothing is swallowed silently.
 @MainActor
 public final class AppModel: ObservableObject {
-    // Host services (exposed to features via FeatureHostServices)
     /// This family's enrollment manager. Read it through
     /// `currentEnrollmentManager()` / `activeIdentity()`, which move
     /// it onto the family's own record once that record exists.
