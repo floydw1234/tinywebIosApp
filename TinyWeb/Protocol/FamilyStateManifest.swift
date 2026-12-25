@@ -257,10 +257,5 @@ public enum FamilyStateManifest {
             lock.lock(); defer { lock.unlock() }
             byFamily.removeValue(forKey: familyId)
         }
-
-        public func clearAll() {
-            lock.lock(); defer { lock.unlock() }
-            byFamily.removeAll()
-        }
     }
 }

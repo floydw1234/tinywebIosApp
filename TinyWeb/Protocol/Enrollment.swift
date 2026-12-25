@@ -244,13 +244,6 @@ public final class EnrollmentManager {
         self.nowProvider = now
     }
 
-    /// Points every call from now on at another family box,
-    /// keeping the API key. A scanned code carries its box, so
-    /// joining or setting up always talks to that box.
-    public func useNode(_ baseURL: URL) {
-        client = clientForNode(baseURL)
-    }
-
     /// Stores the box TLS fingerprint in enrollment meta when
     /// the node publishes one (from `/node/info` or pairing).
     @discardableResult
@@ -429,26 +422,6 @@ public final class EnrollmentManager {
         client = client.withConfiguration(config)
     }
 
-    /// This manager's client re-pointed at another family box,
-    /// keeping transport, API key and clock — the template from
-    /// which per-family managers (and their signed clients) are
-    /// built when the phone switches families.
-    public func clientForNode(_ baseURL: URL) -> TinyWebClient {
-        // The stored pin (when the store loads) is this family's
-        // own trust state, including no pin at all; only a load
-        // failure keeps the client's current pin rather than
-        // silently downgrading to unpinned.
-        let pin: String?
-        do {
-            pin = TlsPinning.normalizeFingerprint(try storedTlsPin())
-        } catch {
-            pin = client.configuration.tlsCertSha256
-        }
-        return client.withConfiguration(TinyWebClientConfiguration(
-            baseURL: baseURL, apiKey: client.configuration.apiKey,
-            tlsCertSha256: pin))
-    }
-
     /// A manager for one family: the given scoped store, this
     /// manager's transport/API key/clock, pointed at `nodeURL`
     /// (`nil` when the family's stored URL is blank — the manager
@@ -505,10 +478,6 @@ public final class EnrollmentManager {
             throw EnrollmentError.keysNotLoaded
         }
         return TinyWebIdentity(member: member, device: device)
-    }
-
-    public func keysLoaded() throws -> Bool {
-        try memberKeyPair() != nil && deviceKeyPair() != nil
     }
 
     // MARK: State machine

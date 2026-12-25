@@ -141,7 +141,6 @@ public final class SharedLocalVideo {
     public private(set) var previewTrack: RTCVideoTrack?
     public private(set) var usingFrontCamera = true
     private var leases = 0
-    public var isLeased: Bool { leases > 0 }
 
     public init() { RTCInitializeSSL() }
 
@@ -673,18 +672,6 @@ public final class CallEngine: NSObject {
         for item in queued {
             await applyRemoteCandidate(item.candidate, count: item.count, type: item.type)
         }
-    }
-
-    /// My DTLS fingerprint value (hex only) from the current
-    /// local description.
-    public var localFingerprint: String? {
-        peerConnection?.localDescription.flatMap { Calls.fingerprintValue(fromSDP: $0.sdp) }
-    }
-
-    /// The remote side's DTLS fingerprint value (hex only) from
-    /// their SDP, when set.
-    public var remoteFingerprint: String? {
-        peerConnection?.remoteDescription.flatMap { Calls.fingerprintValue(fromSDP: $0.sdp) }
     }
 
     // MARK: In-call controls

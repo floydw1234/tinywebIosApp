@@ -124,44 +124,6 @@ public enum Games {
         ).encoded()
     }
 
-    /// Structure + signature check for a game record (the
-    /// node's enrollment checks stay on the node).
-    public static func verifyRecord(_ record: GameRecord) -> Bool {
-        guard record.gameId.count == 16 else { return false }
-        guard GameRecord.kinds.contains(record.kind) else { return false }
-        guard record.actorMemberPubkey.count == 32,
-              record.actorDevicePubkey.count == 32,
-              record.signature.count == 64 else { return false }
-        if record.kind == "setout" {
-            guard record.seq == 0, !record.gameKind.isEmpty else { return false }
-            guard (2...6).contains(record.players.count),
-                  record.players.allSatisfy({ $0.count == 32 }) else { return false }
-        } else {
-            guard record.seq != 0, record.players.isEmpty, record.gameKind.isEmpty else { return false }
-        }
-        guard let digest = try? Digests.gameRecordDigest(record: record) else { return false }
-        return SodiumKit.verifyDetached(
-            signature: record.signature,
-            message: digest,
-            publicKey: record.actorDevicePubkey
-        )
-    }
-
-    /// Structure + signature check for a game-chat line.
-    public static func verifyChat(_ chat: GameChat) -> Bool {
-        guard chat.gameId.count == 16, chat.chatId.count == 16 else { return false }
-        guard chat.actorMemberPubkey.count == 32,
-              chat.actorDevicePubkey.count == 32,
-              chat.signature.count == 64,
-              !chat.text.isEmpty else { return false }
-        guard let digest = try? Digests.gameChatDigest(chat: chat) else { return false }
-        return SodiumKit.verifyDetached(
-            signature: chat.signature,
-            message: digest,
-            publicKey: chat.actorDevicePubkey
-        )
-    }
-
     /// The record inside a game-record envelope built locally.
     public static func record(inEnvelopeBytes bytes: Data) throws -> GameRecord {
         try GameRecord(decoding: Envelope(decoding: bytes).payloadCiphertext)

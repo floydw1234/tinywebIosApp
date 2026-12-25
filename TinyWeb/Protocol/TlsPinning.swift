@@ -15,8 +15,6 @@ public enum TlsPinning {
         "The box at this address does not match this family's box. Try again in a moment, or check the box address with a family member."
     public static let unparsableCertificateMessage =
         "Could not reach the box to check it. Try again in a moment."
-    public static let unreachablePlainMessage =
-        "Could not reach the box. Check it is plugged in and you are online."
 
     /// Normalizes a fingerprint from the node or enrollment JSON:
     /// lowercase hex without spaces or colons, 64 chars (32 bytes).
@@ -177,15 +175,6 @@ public enum TlsPinning {
     /// stands.
     public static func pinAfterReply(existing: String?, reply: String?) -> String? {
         normalizeFingerprint(existing)
-    }
-
-    /// True only for cert-specific `URLError`s. Plain network
-    /// failures (`.cancelled`, `.secureConnectionFailed`, stalls)
-    /// are NOT certificate failures on their own; a genuine pin
-    /// mismatch is proven by the rejection log (see
-    /// `TlsPinRejectionLog`), not by guessing from the error.
-    public static func looksLikeCertificateFailure(_ error: Error) -> Bool {
-        isCertSpecificError(error)
     }
 
     /// Cert-specific URLError check used by `transportError`:

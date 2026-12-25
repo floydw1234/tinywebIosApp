@@ -121,8 +121,6 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         Self.hostedDatasetName(forNodeURLString: nodeURLString)
     }
 
-    public var isHostedBase: Bool { hostedDatasetName != nil }
-
     public static func hostedDatasetName(forNodeURLString value: String) -> String? {
         guard let url = URL(string: value) else { return nil }
         return hostedDatasetName(forNodeURL: url)

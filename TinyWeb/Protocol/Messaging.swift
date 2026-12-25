@@ -176,17 +176,6 @@ public enum Messaging {
         return String(decoding: plaintext, as: UTF8.self)
     }
 
-    /// Throwing variant of `decryptText` for tests/callers that
-    /// need the failure reason.
-    public static func decryptedText(of message: Message, ourKeyPair: TWSignKeyPair) throws -> String {
-        let plaintext = try SodiumKit.decryptPayload(
-            message.encryptedPayload,
-            recipientEd25519Pubkeys: message.header.recipientsPubkey,
-            ourKeyPair: ourKeyPair
-        )
-        return String(decoding: plaintext, as: UTF8.self)
-    }
-
     /// Mirrors Messages.tsx `decodeAll`: decrypts each message and
     /// resolves the conversation partner (the other recipient when
     /// we are the sender).

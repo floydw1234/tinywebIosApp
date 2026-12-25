@@ -1,32 +1,4 @@
 import Foundation
-import SwiftUI
-
-/// Host-provided services handed to every feature module.
-/// Features must go through this, never globals.
-public struct FeatureHostServices {
-    public let model: AppModel
-
-    public init(model: AppModel) { self.model = model }
-
-    /// Enrollment state machine for the ACTIVE family, via the
-    /// model's guarded accessor (Keychain-backed in the app):
-    /// never a previous family's manager in-session.
-    @MainActor public var enrollmentManager: EnrollmentManager { model.currentEnrollmentManager() }
-    /// Signed client when enrolled, else nil. Resolved through
-    /// the model's guarded accessor so it always carries the
-    /// active family's keys at the active family's box.
-    @MainActor public var client: TinyWebClient? {
-        guard model.signedClient != nil else { return nil }
-        return try? model.activeSignedClient()
-    }
-    /// Group ratchet/share manager.
-    @MainActor public var groupSessions: GroupSessionManager { model.groupSessions }
-    /// Latest family configuration (unrestricted on failure).
-    @MainActor public var familyConfig: FamilyConfig { model.familyConfig }
-
-    @MainActor public func showError(_ message: String) { model.showError(message) }
-    public func refreshAll() async { await model.refreshAll() }
-}
 
 /// One baked-in feature ("App") module descriptor. No downloaded
 /// code: features ship in the binary and are shown/hidden by the
@@ -35,21 +7,11 @@ public struct TinyWebFeature {
     public let id: String
     public let title: String
     public let systemImage: String
-    public let makeRoot: (FeatureHostServices) -> AnyView
 
-    public init(
-        id: String, title: String, systemImage: String,
-        makeRoot: @escaping (FeatureHostServices) -> AnyView
-    ) {
+    public init(id: String, title: String, systemImage: String) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
-        self.makeRoot = makeRoot
-    }
-
-    @ViewBuilder
-    public func rootView(services: FeatureHostServices) -> some View {
-        makeRoot(services)
     }
 }
 
@@ -65,26 +27,17 @@ public enum FeatureRegistry {
     public static let settingsId = "settings"
     /// Box app ids with no baked-in feature of their own. They gate
     /// sections inside House rooms instead (see the House helpers
-    /// below); `filesId` gates nothing today, as files have no room.
+    /// below).
     public static let locationId = "location"
     public static let photosId = "photos"
-    public static let filesId = "files"
 
     /// All baked-in tab features, in tab order. The join UI is
     /// not here: the host renders it as the pre-enrollment gate.
     public static let bakedIn: [TinyWebFeature] = [
-        TinyWebFeature(id: peopleId, title: "People", systemImage: "person.2") { services in
-            AnyView(PeopleView(model: services.model))
-        },
-        TinyWebFeature(id: chatId, title: "Messages", systemImage: "bubble.left.and.bubble.right") { services in
-            AnyView(ChatView(model: services.model))
-        },
-        TinyWebFeature(id: eventsId, title: "Events", systemImage: "calendar") { services in
-            AnyView(EventsView(model: services.model))
-        },
-        TinyWebFeature(id: settingsId, title: "Settings", systemImage: "gearshape") { services in
-            AnyView(SettingsView(model: services.model))
-        },
+        TinyWebFeature(id: peopleId, title: "People", systemImage: "person.2"),
+        TinyWebFeature(id: chatId, title: "Messages", systemImage: "bubble.left.and.bubble.right"),
+        TinyWebFeature(id: eventsId, title: "Events", systemImage: "calendar"),
+        TinyWebFeature(id: settingsId, title: "Settings", systemImage: "gearshape"),
     ]
 
     /// Box ids are aliases for client features: `messages` is

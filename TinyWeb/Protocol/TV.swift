@@ -10,8 +10,6 @@ import Foundation
 public enum TV {
     /// Drift past this many seconds triggers a resync seek.
     public static let driftToleranceSeconds: Double = 2
-    /// Seats fresher than this are "on the couch" on the node.
-    public static let seatFreshnessSeconds: UInt64 = 120
     /// Seconds after the end of an item before standby turns the TV off.
     public static let standbyAutoOffDelaySeconds: UInt64 = 60
     /// Inclusive playback-rate bounds for TvState field 12.

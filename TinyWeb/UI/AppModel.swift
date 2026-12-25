@@ -72,7 +72,6 @@ enum RefreshStepContext {
 /// Nothing is swallowed silently.
 @MainActor
 public final class AppModel: ObservableObject {
-    // Host services (exposed to features via FeatureHostServices)
     /// This family's enrollment manager. Read it through
     /// `currentEnrollmentManager()` / `activeIdentity()`, which move
     /// it onto the family's own record once that record exists.
@@ -1093,7 +1092,6 @@ public final class AppModel: ObservableObject {
         guard let mine = myDevicePubkeyHex, !mine.isEmpty else { return false }
         return mine.lowercased() == device.device_pubkey.lowercased()
     }
-    public var hostServices: FeatureHostServices { FeatureHostServices(model: self) }
     public var visibleFeatures: [TinyWebFeature] {
         FeatureRegistry.visibleFeatures(
             config: familyConfig, isEnrolled: hasEnrolledFamily)
@@ -1947,13 +1945,6 @@ public final class AppModel: ObservableObject {
     public let gameRoom = GamesModel()
 
     // MARK: Formatting helpers
-
-    /// Plain-words description of a failure for the UI. Kept for
-    /// existing call sites; all wording comes from FriendlyError,
-    /// so raw bodies and Swift descriptions never reach the screen.
-    public static func describe(_ error: Error) -> String {
-        FriendlyError.message(for: error)
-    }
 
     public static func formatTime(_ unix: UInt64) -> String {
         let formatter = DateFormatter()
