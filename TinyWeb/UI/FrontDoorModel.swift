@@ -31,10 +31,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
     @Published public private(set) var isFoundingBusy: Bool = false
     @Published public private(set) var frontDoorInbox: FrontDoorInboxResponse?
     @Published public private(set) var frontDoorInboxError: String?
-    @Published public var redeemFoundingWords: String = ""
-    /// The received founding invite link the invited founder holds
-    /// (never this phone's last issued invite link).
-    @Published public var redeemFoundingLink: String = ""
 
     /// Which question about the family's neighborhoods was asked last,
     /// and which one the saved list answers.
@@ -347,83 +343,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             foundingNotice = "Declined the invitation to “\(invite.neighborhood_name)”."
             await loadFrontDoorInbox()
             try await loadNeighborhoods()
-        } catch {
-            foundingError = FriendlyError.foundingBoxMessage(for: error)
-            askAgainIfRefused(error)
-        }
-    }
-
-    public func redeemFoundingInviteWords() async {
-        guard let client = try? primarySignedClient() else {
-            foundingError = "Your box connection is unavailable, so the invite cannot be redeemed."
-            return
-        }
-        let words = redeemFoundingWords.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else {
-            foundingError = "Enter the three words from the invite."
-            return
-        }
-        isFoundingBusy = true
-        defer { isFoundingBusy = false }
-        foundingError = nil
-        do {
-            let parts = words.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            guard parts.count == 3 else {
-                foundingError = "Enter exactly three words."
-                return
-            }
-            // Source the full founding payload from the RECEIVED
-            // invite: the link the invited founder holds, or a
-            // stored received invite in the inbox. Never from this
-            // phone's last issued invite.
-            let payload: FoundingInvitePayload
-            let wordKeyHex: String
-            let receivedLink: RemoteInviteLink?
-            if !redeemFoundingLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                guard let parsed = try? RemoteInviteLinkCodec.parse(redeemFoundingLink) else {
-                    foundingError = "That is not a complete founding invite link. Paste the whole received link and try again."
-                    return
-                }
-                receivedLink = parsed
-            } else {
-                receivedLink = host?.joining.remoteJoinLink
-            }
-            if let receivedLink {
-                do {
-                    let derived = try FoundingInvitePayload.fromReceivedLink(
-                        receivedLink, words: parts)
-                    payload = derived.payload
-                    wordKeyHex = derived.wordKeyHex
-                } catch {
-                    foundingError = "That link could not be opened with these words, or it does not carry the founding invite details. Paste the received founding link and check the three words."
-                    return
-                }
-            } else if let stored = frontDoorInbox?.incoming.first(where: {
-                $0.sealed_payload?.isEmpty == false
-            }) {
-                let key = try RemoteInviteCrypto.wordKey(
-                    inviteIdHex: stored.invite_id, words: parts)
-                guard let derived = FoundingInvitePayload.fromStoredInvite(
-                    stored, wordKeyHex: key.twHex) else {
-                    foundingError = "The stored invite is missing founding details, so it cannot be redeemed. Paste the received founding link instead."
-                    return
-                }
-                payload = derived
-                wordKeyHex = key.twHex
-            } else {
-                foundingError = "Paste the received founding invite link first, then the three words."
-                return
-            }
-            let reply = try await client.redeemFrontDoorInbox(
-                payload: payload, wordKeyHex: wordKeyHex)
-            if let err = reply.error {
-                foundingError = err
-                return
-            }
-            foundingNotice = "Invite landed in your Front Door inbox."
-            redeemFoundingWords = ""
-            redeemFoundingLink = ""
-            await loadFrontDoorInbox()
         } catch {
             foundingError = FriendlyError.foundingBoxMessage(for: error)
             askAgainIfRefused(error)

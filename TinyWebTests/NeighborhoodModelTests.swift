@@ -75,39 +75,6 @@ final class NeighborhoodModelTests: XCTestCase {
     }
 
     @MainActor
-    func testRedeemingAnInviteNeedsItsLinkAndThreeWords() async throws {
-        let box = PretendBox()
-        let (model, _) = try await box.phone()
-        await model.frontDoor.redeemFoundingInviteWords()
-        XCTAssertEqual(model.frontDoor.foundingError, "Enter the three words from the invite.")
-        model.frontDoor.redeemFoundingWords = "one two"
-        await model.frontDoor.redeemFoundingInviteWords()
-        XCTAssertEqual(model.frontDoor.foundingError, "Enter exactly three words.")
-        model.frontDoor.redeemFoundingWords = "one two three"
-        await model.frontDoor.redeemFoundingInviteWords()
-        XCTAssertEqual(model.frontDoor.foundingError, "Paste the received founding invite link first, then the three words.")
-        XCTAssertTrue(box.sent.isEmpty)
-
-        let founder = TinyWebIdentity(
-            member: try SodiumKit.generateSignKeyPair(), device: try SodiumKit.generateSignKeyPair())
-        let built = try NeighborhoodInviteBuilder.build(
-            identity: founder, neighborhoodName: "Maple Street",
-            neighborhoodIdHex: String(repeating: "4", count: 64), neighborhoodDataset: "hood",
-            foundingBoxURL: "https://other.test/api", targetBoxURL: "https://home.test/api",
-            memberFamilies: [], now: UInt64(Date().timeIntervalSince1970))
-        model.frontDoor.redeemFoundingLink = try XCTUnwrap(built.link)
-        model.frontDoor.redeemFoundingWords = try XCTUnwrap(built.words).joined(separator: " ")
-        await model.frontDoor.redeemFoundingInviteWords()
-        XCTAssertNil(model.frontDoor.foundingError)
-        XCTAssertEqual(
-            try body(box, "POST /frontdoor/inbox/redeem")["neighborhood_founder_pubkey"] as? String,
-            founder.memberPubkeyHex)
-        XCTAssertEqual(model.frontDoor.foundingNotice, "Invite landed in your Front Door inbox.")
-        XCTAssertEqual(model.frontDoor.redeemFoundingLink, "")
-        XCTAssertEqual(model.frontDoor.redeemFoundingWords, "")
-    }
-
-    @MainActor
     func testTheInboxIsForWhoeverMayActForTheFamily() async throws {
         let box = PretendBox()
         let (family, hood, _) = try await inANeighborhood(box)

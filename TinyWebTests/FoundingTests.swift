@@ -44,6 +44,14 @@ final class FoundingDigestTests: XCTestCase {
                 neighborhoodFounderPubkey: nf, neighborhoodId: id,
                 householdFounderPubkey: hf, removedAt: at).twHex,
             "e6bedaff6d5bb4897bc6f7069e0a14f9f5c2674d40469f5ab5fb0be2f99d1854")
+        XCTAssertEqual(
+            try Digests.neighborhoodInviteDigest(
+                neighborhoodFounderPubkey: nf, neighborhoodId: id,
+                inviteId: Data(repeating: 0x66, count: 16), expiresAt: at).twHex,
+            "c9f23d4cb47a72fb105dcede2f9b693ff45fb343babbec84441bf51ea3110881")
+        XCTAssertThrowsError(try Digests.neighborhoodInviteDigest(
+            neighborhoodFounderPubkey: nf, neighborhoodId: id,
+            inviteId: Data(repeating: 0x66, count: 32), expiresAt: at))
         XCTAssertThrowsError(try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: nf, neighborhoodId: Data(),
             householdFounderPubkey: hf, familyId: family, admittedAt: at))
@@ -93,117 +101,45 @@ final class FoundingRequestShapeTests: XCTestCase {
         "neighborhood_founder_pubkey", "neighborhood_id",
         "founding_box_url", "target_box_url",
         "invited_household_founder_pubkey", "invited_household_name",
-        "member_families", "expires_at", "verifier_hash",
-        "sealed_payload", "signature",
+        "member_families", "expires_at", "signature",
     ]
 
     /// Box-URL only (Williams decision, Dec 15, 2026): the invite
     /// builder takes a target box URL and no name or founder key,
     /// so the issued body carries the box URLs and no invited
-    /// household name or founder.
+    /// household name or founder. Any box address works, a path
+    /// included, and the founder signs the invitation itself.
     func testInviteBuilderEmitsURLOnlyPayloadKeys() throws {
         let member = try SodiumKit.generateSignKeyPair()
         let identity = TinyWebIdentity(member: member, device: member)
-        let built = try NeighborhoodInviteBuilder.build(
+        let inviteId = Data(repeating: 0x66, count: 16)
+        let body = try NeighborhoodInviteBuilder.build(
             identity: identity,
             neighborhoodName: "Maple Clan",
             neighborhoodIdHex: Self.hoodId,
             neighborhoodDataset: "hood",
             foundingBoxURL: "https://founding.test/api",
-            targetBoxURL: "https://target.test/api",
+            targetBoxURL: " https://target.test/d/parents/ ",
             memberFamilies: [NeighborhoodMemberFamily(
                 household_founder_pubkey: member.publicKey.twHex,
                 household_name: "Founding Household")],
-            now: 1_700_000_000)
+            now: 1_700_000_000,
+            inviteId: inviteId)
         let urlOnlyKeys = Self.foundingKeys.subtracting(
             ["invited_household_founder_pubkey", "invited_household_name"])
-        XCTAssertEqual(Set(built.body.keys), urlOnlyKeys)
-        XCTAssertEqual(built.body["target_box_url"] as? String, "https://target.test/api")
-        XCTAssertEqual(built.body["founding_box_url"] as? String, "https://founding.test/api")
-        XCTAssertNil(built.body["invited_household_name"])
-        XCTAssertNil(built.body["invited_household_founder_pubkey"])
-        // The received link rebuilds the same URL-only payload.
-        let link = try XCTUnwrap(built.link)
-        let parsed = try RemoteInviteLinkCodec.parse(link)
-        let words = try XCTUnwrap(built.words)
-        let derived = try FoundingInvitePayload.fromReceivedLink(parsed, words: words)
-        XCTAssertEqual(derived.payload.neighborhood_name, "Maple Clan")
-        XCTAssertEqual(derived.payload.neighborhood_id, Self.hoodId)
-        XCTAssertEqual(derived.payload.target_box_url, "https://target.test/api")
-        XCTAssertNil(derived.payload.invited_household_name)
-        XCTAssertNil(derived.payload.invited_household_founder_pubkey)
-        XCTAssertEqual(Set(derived.payload.body().keys), urlOnlyKeys)
+        XCTAssertEqual(Set(body.keys), urlOnlyKeys)
+        XCTAssertEqual(body["target_box_url"] as? String, "https://target.test/d/parents")
+        XCTAssertEqual(body["founding_box_url"] as? String, "https://founding.test/api")
+        XCTAssertEqual(body["invite_id"] as? String, inviteId.twHex)
+        let expires = try XCTUnwrap(body["expires_at"] as? UInt64)
+        XCTAssertEqual(expires, 1_700_000_000 + NeighborhoodInviteBuilder.expirySeconds)
+        let digest = try Digests.neighborhoodInviteDigest(
+            neighborhoodFounderPubkey: member.publicKey,
+            neighborhoodId: try TinyWebHex.decode(Self.hoodId),
+            inviteId: inviteId, expiresAt: expires)
         XCTAssertEqual(
-            derived.payload.redeemBody(wordKeyHex: derived.wordKeyHex)["verifier_hash"] as? String,
-            built.body["verifier_hash"] as? String)
-    }
-
-    func testRedeemBodyIsFullPayloadPlusWordKey() async throws {
-        var captured: URLRequest?
-        let client = TinyWebClient(
-            configuration: TinyWebClientConfiguration(
-                baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
-            transport: { request in
-                captured = request
-                return (Data(#"{"status":"pending"}"#.utf8), HTTPURLResponse(
-                    url: request.url!, statusCode: 200,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type": "application/json"])!)
-            },
-            now: { Date(timeIntervalSince1970: 1_700_000_000) })
-        let identity = TinyWebIdentity(
-            member: try SodiumKit.generateSignKeyPair(),
-            device: try SodiumKit.generateSignKeyPair())
-        let payload = FoundingInvitePayload(
-            invite_id: String(repeating: "a", count: 32),
-            neighborhood_name: "Maple Clan",
-            neighborhood_dataset: "hood",
-            neighborhood_founder_pubkey: String(repeating: "b", count: 64),
-            neighborhood_id: Self.hoodId,
-            founding_box_url: "https://founding.test/api",
-            target_box_url: "https://home.test/api",
-            invited_household_founder_pubkey: identity.memberPubkeyHex,
-            invited_household_name: "Household B",
-            member_families: [],
-            expires_at: 1_700_086_400,
-            verifier_hash: String(repeating: "c", count: 64),
-            sealed_payload: "sealed",
-            signature: String(repeating: "d", count: 128))
-        _ = try await client.withIdentity(identity).redeemFrontDoorInbox(
-            payload: payload, wordKeyHex: String(repeating: "e", count: 64))
-        XCTAssertEqual(captured?.url?.path, "/api/frontdoor/inbox/redeem")
-        let body = try XCTUnwrap(captured?.httpBody)
-        let json = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: body) as? [String: Any])
-        XCTAssertEqual(Set(json.keys), Self.foundingKeys.union(["word_key"]))
-        XCTAssertEqual(json["word_key"] as? String, String(repeating: "e", count: 64))
-        XCTAssertEqual(json["neighborhood_name"] as? String, "Maple Clan")
-    }
-
-    func testStoredInviteRebuildsRedeemPayload() throws {
-        let wordKeyHex = String(repeating: "e", count: 64)
-        let invite = FrontDoorInvite(
-            invite_id: String(repeating: "a", count: 32),
-            neighborhood_name: "Maple Clan",
-            neighborhood_founder_pubkey: String(repeating: "b", count: 64),
-            neighborhood_id: Self.hoodId,
-            neighborhood_dataset: "hood",
-            founding_box_url: "https://founding.test/api",
-            target_box_url: "https://home.test/api",
-            invited_household_name: "Household B",
-            expires_at: 1_700_086_400,
-            sealed_payload: "sealed",
-            signature: String(repeating: "d", count: 128))
-        let payload = try XCTUnwrap(
-            FoundingInvitePayload.fromStoredInvite(invite, wordKeyHex: wordKeyHex))
-        let body = payload.redeemBody(wordKeyHex: wordKeyHex)
-        XCTAssertEqual(Set(body.keys), Self.foundingKeys
-            .subtracting(["invited_household_founder_pubkey"]).union(["word_key"]))
-        // Verifier is recomputed from the word key.
-        let keyData = try TinyWebHex.decode(wordKeyHex)
-        XCTAssertEqual(
-            body["verifier_hash"] as? String,
-            RemoteInviteCrypto.verifierHash(wordKey: keyData).twHex)
+            body["signature"] as? String,
+            try NeighborhoodFoundingCrypto.sign(digest: digest, identity: identity))
     }
 }
 
@@ -451,7 +387,7 @@ final class FoundingRecordTests: XCTestCase {
                 status: status)
         }
         XCTAssertEqual(
-            InviteAnswers.of(invite("pending")),
+            InviteAnswers.of(invite("delivered")),
             InviteAnswers(accept: "Accept", decline: "Decline"))
         XCTAssertEqual(
             InviteAnswers.of(invite("awaiting_founder")),
@@ -492,7 +428,7 @@ final class FoundingRecordTests: XCTestCase {
                     if let httpBody = request.httpBody {
                         inviteBody = (try? JSONSerialization.jsonObject(with: httpBody)) as? [String: Any]
                     }
-                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
+                    reply = (200, Data(#"{"delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
                     reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
@@ -599,7 +535,7 @@ final class FoundingRecordTests: XCTestCase {
                 } else if path.hasSuffix("/d/hood/neighborhood/members") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
-                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa","invited_household_founder_pubkey":"\#(invitedHex)","invited_family_id":"\#(testFamilyIdHex)","invited_household_name":"Joneses"}"#.utf8))
+                    reply = (200, Data(#"{"delivered":true,"invite_id":"aa","invited_household_founder_pubkey":"\#(invitedHex)","invited_family_id":"\#(testFamilyIdHex)","invited_household_name":"Joneses"}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
                     reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/visits") {
@@ -680,16 +616,16 @@ final class FoundingRecordTests: XCTestCase {
         let myHex = member.publicKey.twHex
         let invitedHex = String(repeating: "b", count: 64)
         let acceptedFirstHex = String(repeating: "c", count: 64)
-        let byLinkHex = String(repeating: "d", count: 64)
+        let thirdHex = String(repeating: "d", count: 64)
         let elsewhereHex = String(repeating: "e", count: 64)
-        func sent(_ id: String, _ dataset: String, _ family: String, _ status: String, _ transport: String) -> String {
-            #"{"invite_id":"\#(id)","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"\#(dataset)","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","invited_household_founder_pubkey":"\#(family)","invited_family_id":"\#(testFamilyIdHex)","invited_household_name":"Joneses","status":"\#(status)","transport":"\#(transport)"}"#
+        func sent(_ id: String, _ dataset: String, _ family: String, _ status: String) -> String {
+            #"{"invite_id":"\#(id)","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"\#(dataset)","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","invited_household_founder_pubkey":"\#(family)","invited_family_id":"\#(testFamilyIdHex)","invited_household_name":"Joneses","status":"\#(status)"}"#
         }
         let outgoing = [
-            sent("aa", "hood", invitedHex, "delivered", "direct"),
-            sent("ab", "hood", acceptedFirstHex, "awaiting_founder", "direct"),
-            sent("ac", "hood", byLinkHex, "awaiting_founder", "words"),
-            sent("ad", "elm", elsewhereHex, "delivered", "direct"),
+            sent("aa", "hood", invitedHex, "delivered"),
+            sent("ab", "hood", acceptedFirstHex, "awaiting_founder"),
+            sent("ac", "hood", thirdHex, "awaiting_founder"),
+            sent("ad", "elm", elsewhereHex, "delivered"),
         ].joined(separator: ",")
         var admitBodies: [[String: Any]] = []
         let client = TinyWebClient(
@@ -763,8 +699,8 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertNil(hood.foundingError)
         XCTAssertEqual(
             admitBodies.map { $0["household_founder_pubkey"] as? String },
-            [invitedHex, acceptedFirstHex],
-            "one sent by link waits for the founder's tap, and one to another neighborhood is not let in here")
+            [invitedHex, acceptedFirstHex, thirdHex],
+            "one to another neighborhood is not let in here")
         let admit = try XCTUnwrap(admitBodies.first)
         XCTAssertEqual(admit["neighborhood_founder_pubkey"] as? String, myHex)
         XCTAssertEqual(admit["household_founder_pubkey"] as? String, invitedHex)
@@ -773,13 +709,14 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertNotNil(admit["admitted_at"])
         XCTAssertEqual((admit["admit_signature"] as? String)?.count, 128)
 
+        // By hand, for when that did not go through.
         let asked = try XCTUnwrap(JSONDecoder().decode(
             [FrontDoorInvite].self, from: Data("[\(outgoing)]".utf8)).first { $0.invite_id == "ac" })
         admitBodies = []
         await model.frontDoor.approveFamily(asked)
         XCTAssertNil(model.frontDoor.foundingError)
         XCTAssertEqual(
-            admitBodies.filter { $0["household_founder_pubkey"] as? String == byLinkHex }.count, 1)
+            admitBodies.filter { $0["household_founder_pubkey"] as? String == thirdHex }.count, 1)
     }
 }
 
@@ -1068,7 +1005,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                     if let inviteReply {
                         reply = (inviteReply.status, Data(inviteReply.body.utf8))
                     } else {
-                        reply = (200, Data(#"{"transport":"words","delivered":false,"invite_id":"aa"}"#.utf8))
+                        reply = (200, Data(#"{"delivered":true,"invite_id":"aa"}"#.utf8))
                     }
                 } else if path.hasSuffix("/neighborhood/admit") {
                     reply = (200, Data(#"{"status":"pending"}"#.utf8))
@@ -1202,7 +1139,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
-                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
+                    reply = (200, Data(#"{"delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
                     reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
@@ -1278,7 +1215,7 @@ final class NeighborhoodInviteGateTests: XCTestCase {
                 } else if path.hasSuffix("/d/hood/neighborhood/clan") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":false},"clan_config":{"neighborhood_name":"Maple","neighborhood_founder_pubkey":"\#(otherFounder)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"},"members":[]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
-                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa"}"#.utf8))
+                    reply = (200, Data(#"{"delivered":true,"invite_id":"aa"}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {
                     reply = (200, Data("{\"members\":[{\"member_pubkey\":\"\(myHex)\",\"username\":\"Me\",\"role\":\"founder\"}]}".utf8))
                 } else if path.hasSuffix("/household/config") {

@@ -2568,18 +2568,6 @@ public extension TinyWebClient {
         ))
     }
 
-    /// POST `/frontdoor/inbox/redeem` — full founding payload
-    /// (`parse_founding_payload` field set) plus `word_key`.
-    func redeemFrontDoorInbox(
-        payload: FoundingInvitePayload, wordKeyHex: String
-    ) async throws -> FrontDoorInboxActionResponse {
-        try await performJSON(makeRequest(
-            method: "POST", nodePath: "/frontdoor/inbox/redeem",
-            body: jsonBody(payload.redeemBody(wordKeyHex: wordKeyHex)),
-            contentType: "application/json", signed: true
-        ))
-    }
-
     /// POST `/frontdoor/inbox/accept`. Who is in the family is not sent:
     /// the neighborhood asks the family's box.
     func acceptFrontDoorInbox(

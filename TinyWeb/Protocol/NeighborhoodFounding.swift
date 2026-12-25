@@ -8,7 +8,6 @@ public enum NeighborhoodFoundingError: Error, Equatable {
     case missingHouseholdName
     case missingNeighborhoodName
     case missingInviteTarget
-    case foundingDetailsUnavailable
 }
 
 public struct ClanConfig: Codable, Equatable {
@@ -123,12 +122,8 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
     public var invited_household_name: String?
     public var member_families: [NeighborhoodMemberFamily]?
     public var expires_at: UInt64?
-    public var transport: String?
-    public var delivered: Bool?
     public var direction: String?
     public var status: String?
-    public var verifier_hash: String?
-    public var sealed_payload: String?
     public var signature: String?
 
     public var id: String { invite_id }
@@ -146,12 +141,8 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
         invited_household_name: String? = nil,
         member_families: [NeighborhoodMemberFamily]? = nil,
         expires_at: UInt64? = nil,
-        transport: String? = nil,
-        delivered: Bool? = nil,
         direction: String? = nil,
         status: String? = nil,
-        verifier_hash: String? = nil,
-        sealed_payload: String? = nil,
         signature: String? = nil
     ) {
         self.invite_id = invite_id
@@ -166,12 +157,8 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
         self.invited_household_name = invited_household_name
         self.member_families = member_families
         self.expires_at = expires_at
-        self.transport = transport
-        self.delivered = delivered
         self.direction = direction
         self.status = status
-        self.verifier_hash = verifier_hash
-        self.sealed_payload = sealed_payload
         self.signature = signature
     }
 }
@@ -182,7 +169,7 @@ extension FrontDoorInvite {
     public var awaitsFounder: Bool { status == FrontDoorInboxActionResponse.awaitingFounder }
 
     public var isAnswerable: Bool {
-        status == nil || status == "pending" || status == "delivered"
+        status == nil || status == "delivered"
     }
 
     /// The neighborhood's name on the box that founded it.
@@ -196,8 +183,6 @@ extension FrontDoorInvite {
         let named = invited_household_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let family = named.isEmpty ? "The other family" : named
         switch status {
-        case "pending":
-            return received ? "Waiting for your answer." : "Not delivered yet. Share its link and three words."
         case "delivered":
             return received ? "Waiting for your answer." : "Delivered. Waiting for \(family) to answer."
         case FrontDoorInboxActionResponse.awaitingFounder:
@@ -206,7 +191,6 @@ extension FrontDoorInvite {
                 : "\(family) accepted. Approve them to let them in."
         case "accepted": return received ? "You joined." : "\(family) joined."
         case "declined": return received ? "You declined." : "\(family) declined."
-        case "burned": return "Closed after too many wrong tries at the words."
         case "expired": return "Expired."
         case "cancelled": return "Cancelled."
         default: return status
@@ -265,7 +249,6 @@ public struct FrontDoorInboxActionResponse: Codable, Equatable {
 }
 
 public struct NeighborhoodInviteIssueResponse: Codable, Equatable {
-    public var transport: String?
     public var delivered: Bool?
     public var direction: String?
     public var invite_id: String?
@@ -282,54 +265,8 @@ public struct FamilyIdRecord: Codable, Equatable {
     public var error: String?
 }
 
-/// Sealed founding-invite payload carried by the shareable link.
-/// It carries every founding field the words redeem needs, so the
-/// invited founder can rebuild the full server payload from the
-/// received link plus the three words.
-public struct FoundingSealedPayload: Codable, Equatable {
-    public var v: Int
-    public var invite_id: String
-    public var neighborhood_id: String
-    public var role: String
-    public var membership_kind: String
-    public var sponsor: String
-    public var issuer: String
-    public var expires_at: UInt64
-    public var signature: String
-    public var neighborhood_name: String
-    public var neighborhood_dataset: String
-    public var founding_box_url: String
-    public var target_box_url: String
-    public var invited_household_founder_pubkey: String?
-    public var invited_household_name: String?
-    public var member_families: [NeighborhoodMemberFamily]
-
-    public init(
-        v: Int = 2, invite_id: String, neighborhood_id: String, role: String,
-        membership_kind: String, sponsor: String, issuer: String,
-        expires_at: UInt64, signature: String,
-        neighborhood_name: String, neighborhood_dataset: String,
-        founding_box_url: String, target_box_url: String,
-        invited_household_founder_pubkey: String? = nil,
-        invited_household_name: String? = nil,
-        member_families: [NeighborhoodMemberFamily] = []
-    ) {
-        self.v = v; self.invite_id = invite_id; self.neighborhood_id = neighborhood_id
-        self.role = role; self.membership_kind = membership_kind
-        self.sponsor = sponsor; self.issuer = issuer
-        self.expires_at = expires_at; self.signature = signature
-        self.neighborhood_name = neighborhood_name
-        self.neighborhood_dataset = neighborhood_dataset
-        self.founding_box_url = founding_box_url
-        self.target_box_url = target_box_url
-        self.invited_household_founder_pubkey = invited_household_founder_pubkey
-        self.invited_household_name = invited_household_name
-        self.member_families = member_families
-    }
-}
-
 /// The full founding payload `parse_founding_payload` reads on the
-/// server, shared by invite issue, deliver, and words redeem.
+/// server: what the founder's phone sends to invite a family.
 public struct FoundingInvitePayload: Equatable {
     public var invite_id: String
     public var neighborhood_name: String
@@ -342,8 +279,6 @@ public struct FoundingInvitePayload: Equatable {
     public var invited_household_name: String?
     public var member_families: [NeighborhoodMemberFamily]
     public var expires_at: UInt64
-    public var verifier_hash: String
-    public var sealed_payload: String
     public var signature: String
 
     public init(
@@ -353,8 +288,7 @@ public struct FoundingInvitePayload: Equatable {
         invited_household_founder_pubkey: String? = nil,
         invited_household_name: String? = nil,
         member_families: [NeighborhoodMemberFamily] = [],
-        expires_at: UInt64, verifier_hash: String, sealed_payload: String,
-        signature: String
+        expires_at: UInt64, signature: String
     ) {
         self.invite_id = invite_id
         self.neighborhood_name = neighborhood_name
@@ -367,8 +301,6 @@ public struct FoundingInvitePayload: Equatable {
         self.invited_household_name = invited_household_name
         self.member_families = member_families
         self.expires_at = expires_at
-        self.verifier_hash = verifier_hash
-        self.sealed_payload = sealed_payload
         self.signature = signature
     }
 
@@ -390,8 +322,6 @@ public struct FoundingInvitePayload: Equatable {
                  "household_name": $0.household_name]
             },
             "expires_at": expires_at,
-            "verifier_hash": verifier_hash,
-            "sealed_payload": sealed_payload,
             "signature": signature,
         ]
         if let invited_household_founder_pubkey,
@@ -402,91 +332,6 @@ public struct FoundingInvitePayload: Equatable {
             body["invited_household_name"] = invited_household_name
         }
         return body
-    }
-
-    /// Redeem body: the full founding payload plus `word_key`.
-    public func redeemBody(wordKeyHex: String) -> [String: Any] {
-        var body = body()
-        body["word_key"] = wordKeyHex
-        return body
-    }
-
-    /// Rebuild the payload from a stored received invite (an inbox
-    /// row) plus the word key the three words derive. The verifier
-    /// is recomputed from the word key when the row does not carry
-    /// it, which the server's inbox JSON does not.
-    public static func fromStoredInvite(
-        _ invite: FrontDoorInvite, wordKeyHex: String
-    ) -> FoundingInvitePayload? {
-        guard !invite.neighborhood_name.isEmpty,
-              !invite.neighborhood_founder_pubkey.isEmpty,
-              let sealed = invite.sealed_payload, !sealed.isEmpty,
-              let expires = invite.expires_at,
-              let signature = invite.signature, !signature.isEmpty else {
-            return nil
-        }
-        let verifier: String
-        if let carried = invite.verifier_hash, !carried.isEmpty {
-            verifier = carried
-        } else if let keyData = try? TinyWebHex.decode(wordKeyHex), keyData.count == 32 {
-            verifier = RemoteInviteCrypto.verifierHash(wordKey: keyData).twHex
-        } else {
-            return nil
-        }
-        return FoundingInvitePayload(
-            invite_id: invite.invite_id,
-            neighborhood_name: invite.neighborhood_name,
-            neighborhood_dataset: invite.neighborhood_dataset
-                ?? NeighborhoodFoundingURLs.defaultDatasetName,
-            neighborhood_founder_pubkey: invite.neighborhood_founder_pubkey,
-            neighborhood_id: invite.neighborhood_id,
-            founding_box_url: invite.founding_box_url ?? "",
-            target_box_url: invite.target_box_url ?? "",
-            invited_household_founder_pubkey: invite.invited_household_founder_pubkey,
-            invited_household_name: invite.invited_household_name,
-            member_families: invite.member_families ?? [],
-            expires_at: expires,
-            verifier_hash: verifier,
-            sealed_payload: sealed,
-            signature: signature)
-    }
-
-    /// Rebuild the payload from a received founding link plus its
-    /// three words. This is the invited founder's copy of the
-    /// invite, never this phone's last issued invite.
-    public static func fromReceivedLink(
-        _ link: RemoteInviteLink, words: [String]
-    ) throws -> (payload: FoundingInvitePayload, wordKeyHex: String) {
-        let wordKey = try RemoteInviteCrypto.wordKey(
-            inviteIdHex: link.inviteId, words: words)
-        let sealed: FoundingSealedPayload
-        do {
-            sealed = try RemoteInviteCrypto.unsealFounding(
-                sealedPayload: link.sealedPayload, wordKey: wordKey)
-        } catch {
-            throw NeighborhoodFoundingError.foundingDetailsUnavailable
-        }
-        guard sealed.invite_id.lowercased() == link.inviteId.lowercased() else {
-            throw NeighborhoodFoundingError.foundingDetailsUnavailable
-        }
-        let foundingBox = sealed.founding_box_url.isEmpty
-            ? (link.nodeBase ?? "") : sealed.founding_box_url
-        let payload = FoundingInvitePayload(
-            invite_id: link.inviteId,
-            neighborhood_name: sealed.neighborhood_name,
-            neighborhood_dataset: sealed.neighborhood_dataset,
-            neighborhood_founder_pubkey: sealed.sponsor,
-            neighborhood_id: sealed.neighborhood_id,
-            founding_box_url: NeighborhoodFoundingURLs.normalizeBoxURL(foundingBox),
-            target_box_url: sealed.target_box_url,
-            invited_household_founder_pubkey: sealed.invited_household_founder_pubkey,
-            invited_household_name: sealed.invited_household_name,
-            member_families: sealed.member_families,
-            expires_at: sealed.expires_at,
-            verifier_hash: RemoteInviteCrypto.verifierHash(wordKey: wordKey).twHex,
-            sealed_payload: link.sealedPayload,
-            signature: sealed.signature)
-        return (payload, wordKey.twHex)
     }
 }
 
@@ -730,12 +575,11 @@ public enum NeighborhoodFoundingCrypto {
 }
 
 /// Build `POST /neighborhood/invite` JSON (founding invite record).
+/// The founding box delivers it to the other family's box; there is
+/// nothing to share by hand.
 public enum NeighborhoodInviteBuilder {
-    public struct BuiltInvite {
-        public var body: [String: Any]
-        public var words: [String]?
-        public var link: String?
-    }
+    /// How long an invitation stands: a day, as a family's own do.
+    public static let expirySeconds: UInt64 = RemoteInviteCrypto.expirySeconds
 
     public static func build(
         identity: TinyWebIdentity,
@@ -745,65 +589,31 @@ public enum NeighborhoodInviteBuilder {
         foundingBoxURL: String,
         targetBoxURL: String,
         memberFamilies: [NeighborhoodMemberFamily],
-        now: UInt64
-    ) throws -> BuiltInvite {
-        let inviteId = try RemoteInviteCrypto.makeInviteId()
-        let inviteHex = inviteId.twHex
-        let words = RemoteInviteWords.pickThree()
-        guard words.count == 3 else {
-            throw RemoteInviteError.sealFailed
+        now: UInt64,
+        inviteId: Data? = nil
+    ) throws -> [String: Any] {
+        let inviteId = try inviteId ?? RemoteInviteCrypto.makeInviteId()
+        guard let id = try? TinyWebHex.decode(neighborhoodIdHex) else {
+            throw NeighborhoodFoundingError.invalidPubkey
         }
-        let normalized = RemoteInviteWords.normalize(words: words)
-        let wordKey = RemoteInviteCrypto.wordKey(inviteId: inviteId, normalizedWords: normalized)
-        let verifier = RemoteInviteCrypto.verifierHash(wordKey: wordKey)
-        let expires = now + RemoteInviteCrypto.expirySeconds
-        let digest = try RemoteInviteCrypto.founderDigest(
+        let expires = now + expirySeconds
+        let digest = try Digests.neighborhoodInviteDigest(
+            neighborhoodFounderPubkey: identity.member.publicKey,
+            neighborhoodId: id,
             inviteId: inviteId,
-            role: .user,
-            sponsorPubkey: identity.member.publicKey,
-            kind: .resident,
-            householdId: neighborhoodIdHex,
-            expiresAt: expires,
-            verifierHash: verifier)
+            expiresAt: expires)
         let signature = try NeighborhoodFoundingCrypto.sign(digest: digest, identity: identity)
-        let founding = NeighborhoodFoundingURLs.normalizeBoxURL(foundingBoxURL)
-        let target = NeighborhoodFoundingURLs.normalizeBoxURL(targetBoxURL)
-        // Box URL only: the sealed payload names no invited
-        // founder or household. The target box identifies the
-        // family when it answers the invite.
-        let sealedPayload = FoundingSealedPayload(
-            invite_id: inviteHex,
-            neighborhood_id: neighborhoodIdHex,
-            role: "user",
-            membership_kind: "resident",
-            sponsor: identity.memberPubkeyHex,
-            issuer: identity.memberPubkeyHex,
-            expires_at: expires,
-            signature: signature,
-            neighborhood_name: neighborhoodName,
-            neighborhood_dataset: neighborhoodDataset,
-            founding_box_url: founding,
-            target_box_url: target,
-            member_families: memberFamilies)
-        let sealed = try RemoteInviteCrypto.sealFounding(payload: sealedPayload, wordKey: wordKey)
-        let payload = FoundingInvitePayload(
-            invite_id: inviteHex,
+        return FoundingInvitePayload(
+            invite_id: inviteId.twHex,
             neighborhood_name: neighborhoodName,
             neighborhood_dataset: neighborhoodDataset,
             neighborhood_founder_pubkey: identity.memberPubkeyHex,
             neighborhood_id: neighborhoodIdHex,
-            founding_box_url: founding,
-            target_box_url: target,
-            invited_household_founder_pubkey: sealedPayload.invited_household_founder_pubkey,
-            invited_household_name: sealedPayload.invited_household_name,
+            founding_box_url: NeighborhoodFoundingURLs.normalizeBoxURL(foundingBoxURL),
+            target_box_url: NeighborhoodFoundingURLs.normalizeBoxURL(targetBoxURL),
             member_families: memberFamilies,
             expires_at: expires,
-            verifier_hash: verifier.twHex,
-            sealed_payload: sealed,
-            signature: signature)
-        let link = RemoteInviteLinkCodec.buildLink(
-            nodeBase: founding, inviteId: inviteHex, sealedPayload: sealed)
-        return BuiltInvite(body: payload.body(), words: words, link: link)
+            signature: signature).body()
     }
 }
 

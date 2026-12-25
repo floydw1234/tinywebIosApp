@@ -29,9 +29,6 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
     @Published public private(set) var foundingError: String?
     @Published public private(set) var foundingNotice: String?
     @Published public private(set) var isFoundingBusy: Bool = false
-    @Published public private(set) var lastInviteTransportMessage: String?
-    @Published public private(set) var foundingInviteWords: [String]?
-    @Published public private(set) var foundingInviteLink: String?
     // Street guest visits (knock/admit/deny + host knocks)
     @Published public private(set) var streetVisit: NeighborhoodGuestVisit?
     @Published public private(set) var streetVisitBusy: Bool = false
@@ -245,8 +242,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             // A founder may have several neighborhoods, and all their
             // invites are in one list.
             guard invite.foundingDataset == here,
-                  invite.status == "delivered"
-                    || (invite.awaitsFounder && invite.transport == "direct"),
+                  invite.status == "delivered" || invite.awaitsFounder,
                   let founderHex = invite.invited_household_founder_pubkey?
                     .trimmingCharacters(in: .whitespacesAndNewlines),
                   !founderHex.isEmpty,
@@ -313,9 +309,6 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         defer { isFoundingBusy = false }
         foundingError = nil
         foundingNotice = nil
-        lastInviteTransportMessage = nil
-        foundingInviteWords = nil
-        foundingInviteLink = nil
         do {
             let clan = try await hoodClient.getNeighborhoodClan()
             guard let config = clan.clan_config else {
@@ -342,7 +335,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                         household_name: $0.familyName)
                 }
             let now = UInt64(Date().timeIntervalSince1970)
-            let built = try NeighborhoodInviteBuilder.build(
+            let body = try NeighborhoodInviteBuilder.build(
                 identity: identity,
                 neighborhoodName: config.neighborhood_name,
                 neighborhoodIdHex: config.neighborhood_id,
@@ -351,18 +344,15 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                 targetBoxURL: target,
                 memberFamilies: memberFamilies,
                 now: now)
-            let inviteReply = try await primaryClient.issueNeighborhoodInvite(body: built.body)
+            let inviteReply = try await primaryClient.issueNeighborhoodInvite(body: body)
             if let err = inviteReply.error {
                 foundingError = err
                 return
             }
-            // Founder admission, in the same action: when the
-            // invite reply names the invited household (the
-            // founding box learned it from the delivery response),
-            // this phone completes the approval the household's
-            // accept will check for. An invite naming no household
-            // (direct delivery failed; words transport) admits
-            // nobody and the words UX below stands unchanged.
+            // Founder admission, in the same action: the founding
+            // box learned the invited family from its box when it
+            // delivered, so this phone signs the approval their
+            // accept will be checked against.
             let invitedFounder = inviteReply.invited_household_founder_pubkey?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let invitedFamily = inviteReply.invited_family_id?
@@ -379,17 +369,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                     return
                 }
             }
-            foundingNotice = "Invite sent to \(target)."
-            if inviteReply.transport == "direct", inviteReply.delivered == true {
-                lastInviteTransportMessage =
-                    "Delivered to their Front Door inbox. They can accept or decline there."
-                foundingNotice = (foundingNotice ?? "") + " " + (lastInviteTransportMessage ?? "")
-            } else {
-                foundingInviteWords = built.words
-                foundingInviteLink = built.link
-                lastInviteTransportMessage =
-                    "Could not deliver directly. Share the link and three words below."
-            }
+            foundingNotice = "Invite sent to \(target). Delivered to their Front Door inbox. They can accept or decline there."
             // The sent list is on the family's door.
             await host?.familyDoor?.loadFrontDoorInbox()
             await loadNeighborhoodMembers()

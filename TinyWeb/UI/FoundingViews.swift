@@ -72,19 +72,6 @@ struct NeighborhoodInviteCard: View {
                 TextField("Their box URL", text: $targetURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                if let transport = hood.lastInviteTransportMessage {
-                    Text(transport).font(.footnote).foregroundStyle(.secondary)
-                }
-                if let words = hood.foundingInviteWords, let link = hood.foundingInviteLink {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Share these three words:").font(.subheadline).bold()
-                        Text(words.joined(separator: " "))
-                            .font(.body.monospaced())
-                        Text("And this link:").font(.subheadline).bold()
-                        Text(link).font(.caption).foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                }
                 if let err = hood.foundingError {
                     Text(err).font(.footnote).foregroundStyle(.red)
                 }
@@ -97,7 +84,7 @@ struct NeighborhoodInviteCard: View {
                             targetBoxURL: targetURL)
                     }
                 } label: {
-                    Label("Send invite by box address", systemImage: "paperplane")
+                    Label("Send invite", systemImage: "paperplane")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
@@ -148,18 +135,6 @@ struct FrontDoorInboxCard: View {
                         inboxRow(invite, incoming: false)
                     }
                 }
-                TextField("Received founding invite link", text: Binding(
-                    get: { model.frontDoor.redeemFoundingLink },
-                    set: { model.frontDoor.redeemFoundingLink = $0 }))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("Three words from the invite", text: Binding(
-                    get: { model.frontDoor.redeemFoundingWords },
-                    set: { model.frontDoor.redeemFoundingWords = $0 }))
-                Button("Add invite to inbox") {
-                    Task { await model.frontDoor.redeemFoundingInviteWords() }
-                }
-                .disabled(model.frontDoor.isFoundingBusy)
             }
         }
     }

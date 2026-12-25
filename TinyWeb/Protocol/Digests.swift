@@ -1103,6 +1103,27 @@ public enum Digests {
         ]))
     }
 
+    /// `SHA256("TWNBHINVITE\0" || nf (32) || neighborhood_id (32) ||
+    /// invite_id (16) || expires_at (u64 LE))`: the founder's own
+    /// invitation, delivered box to box.
+    public static func neighborhoodInviteDigest(
+        neighborhoodFounderPubkey: Data,
+        neighborhoodId: Data,
+        inviteId: Data,
+        expiresAt: UInt64
+    ) throws -> Data {
+        try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(neighborhoodId, .invalidNeighborhoodIdLength)
+        guard inviteId.count == 16 else { throw DigestError.invalidIdLength("invite_id") }
+        return sha256(concat([
+            Data("TWNBHINVITE\0".utf8),
+            neighborhoodFounderPubkey,
+            neighborhoodId,
+            inviteId,
+            u64le(expiresAt),
+        ]))
+    }
+
     /// `SHA256("TWNBHDECLIN\0" || nf (32) || hf (32) ||
     /// SHA256(invite_id) || declined_at (u64 LE))`
     public static func neighborhoodDeclineDigest(
