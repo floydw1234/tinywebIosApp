@@ -46,11 +46,6 @@ public struct TinyWebFeature {
         self.systemImage = systemImage
         self.makeRoot = makeRoot
     }
-
-    @ViewBuilder
-    public func rootView(services: FeatureHostServices) -> some View {
-        makeRoot(services)
-    }
 }
 
 /// Ordered baked-in features and their visibility rules.
@@ -65,10 +60,9 @@ public enum FeatureRegistry {
     public static let settingsId = "settings"
     /// Box app ids with no baked-in feature of their own. They gate
     /// sections inside House rooms instead (see the House helpers
-    /// below); `filesId` gates nothing today, as files have no room.
+    /// below).
     public static let locationId = "location"
     public static let photosId = "photos"
-    public static let filesId = "files"
 
     /// All baked-in tab features, in tab order. The join UI is
     /// not here: the host renders it as the pre-enrollment gate.

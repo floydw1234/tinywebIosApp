@@ -25,7 +25,6 @@ public enum TinyWebContentType {
     public static let messageReaction: UInt32 = 163
     public static let memberLocation: UInt32 = 164
     public static let blobAnnouncement: UInt32 = 165
-    public static let watchLibraryItem: UInt32 = 166
     public static let watchProgress: UInt32 = 167
     public static let callSignal: UInt32 = 168
     public static let tvState: UInt32 = 169
@@ -2186,12 +2185,6 @@ public extension TinyWebClient {
         ))
     }
 
-    /// GET /family/visibility (signed, list form). Admins only on
-    /// the box: a bare list from a non-admin is 403.
-    func getFamilyVisibility() async throws -> [FamilyVisibilitySetting] {
-        try await getFamilyVisibilityResponse().settings
-    }
-
     /// Full list reply, including the top-level
     /// `monitoring_enabled` the dormancy display reads.
     func getFamilyVisibilityResponse() async throws -> FamilyVisibilityResponse {
@@ -2210,11 +2203,6 @@ public extension TinyWebClient {
             method: "GET", nodePath: "/family/visibility",
             query: "member=\(member)", signed: true
         ))
-    }
-
-    /// Convenience: just my setting rows via the `?member=` form.
-    func getMyFamilyVisibilitySettings(member: String) async throws -> [FamilyVisibilitySetting] {
-        try await getMyFamilyVisibility(member: member).settings
     }
 
     /// Body for `PUT /family/visibility`. `level` is required on

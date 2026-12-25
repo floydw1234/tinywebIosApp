@@ -596,18 +596,6 @@ public struct GroupCallMesh: Equatable {
         pairStates[pairCallId] = state
     }
 
-    /// Ends one pair (peer left, pair failed for good, or I am
-    /// leaving). Other pairs keep their state.
-    public mutating func endPair(pairCallId: String) {
-        guard pairStates[pairCallId] != nil else { return }
-        pairStates[pairCallId] = .ended
-    }
-
-    /// Ends every pair: I am leaving the group call.
-    public mutating func endAllPairs() {
-        for key in pairStates.keys { pairStates[key] = .ended }
-    }
-
     public func state(forPeer peerHex: String) -> GroupPairState? {
         guard let pairId = GroupCallPairing.pairCallId(
             groupCallIdHex: groupCallId, memberA: myHex, memberB: peerHex)

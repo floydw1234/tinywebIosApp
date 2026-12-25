@@ -53,12 +53,6 @@ public final class PeopleModel: ObservableObject, FeatureModel {
         return FamilyPermissions.visibilityLevel(for: me, in: familyVisibility)
     }
 
-    /// This phone's own visibility row (kid read-only section).
-    public var myVisibilitySetting: FamilyVisibilitySetting? {
-        guard let me = myPubkeyHex else { return nil }
-        return FamilyPermissions.setting(for: me, in: familyVisibility)
-    }
-
     /// Dormancy truth: the visibility responses' own
     /// `monitoring_enabled`, falling back to the monitoring row.
     public var visibilityMonitoringEnabled: Bool {

@@ -77,9 +77,6 @@ public enum RemoteInviteWords {
         }.filter { !$0.isEmpty }
     }
 
-    /// Test seam: reset the cache (not needed in production).
-    static func resetCacheForTesting() { cachedList = nil }
-
     /// Normalize: trim, lowercase, join with one space.
     public static func normalize(_ raw: String) -> String {
         raw.split(whereSeparator: { $0.isWhitespace })

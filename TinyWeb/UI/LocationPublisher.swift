@@ -31,12 +31,6 @@ public final class LocationPublisher: NSObject, ObservableObject {
         authorizationStatus == .denied || authorizationStatus == .restricted
     }
 
-    /// Sharing is live only when the chosen mode is on and the
-    /// system has granted the matching permission.
-    public var isEffectivelySharing: Bool {
-        mode.isOn && !isDenied && isPublishing
-    }
-
     /// Points the publisher at the current choice and starts or
     /// stops significant-change updates to match.
     public func apply(

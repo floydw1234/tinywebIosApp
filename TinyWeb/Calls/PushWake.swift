@@ -28,11 +28,6 @@ public enum PushWake {
         #endif
     }
 
-    /// How old an invite may be and still count as a live ring
-    /// on wake. The one ring window, shared with the polled-
-    /// invite staleness check and the cold-start poll cursor.
-    public static let liveInviteWindow: UInt64 = Calls.ringWindow
-
     /// Seconds the wake fetch may take before the wake falls
     /// back to a placeholder report. iOS gives a VoIP wake a
     /// short window and mandates a CallKit report inside it, so
@@ -202,17 +197,6 @@ public enum PushWake {
             rejectedCallId: nil,
             rejectedFromMemberHex: nil
         )
-    }
-
-    /// The newest still-live, unresolved invite in a fetched
-    /// signal batch, or nil when the wake found no ringable call.
-    public static func liveInvite(
-        in signals: [NodeCallSignal], now: UInt64
-    ) -> NodeCallSignal? {
-        let evaluation = evaluate(
-            signals: signals, users: [], now: now, ringingCallId: nil)
-        guard let callId = evaluation.chosenCallId else { return nil }
-        return signals.last { $0.call_id == callId && $0.kind == "invite" }
     }
 
     /// What CallKit must do for one wake. Every wake that is not
