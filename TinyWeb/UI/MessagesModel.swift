@@ -118,10 +118,14 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         }
     }
 
-    public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) async {
+    /// Whether the box took the message. The composer empties on that
+    /// alone: an error shown for anything else, from anywhere in the app,
+    /// says nothing about this message.
+    @discardableResult
+    public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        await request { client in
+        guard !trimmed.isEmpty else { return false }
+        return await request { client in
             let identity = try activeIdentity()
             let message = try Messaging.makeDirectMessage(
                 recipientPubkey: TinyWebHex.decode(partnerHex),
@@ -258,12 +262,14 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         }
     }
 
-    /// On sessionRetired the draft is kept by the view and the
+    /// Whether the box took the message, as for a direct message. On
+    /// sessionRetired it did not: the draft is kept by the view and the
     /// user presses Send again — never silently resent.
-    public func sendGroupMessage(group: NodeGroup, text: String, replyTo: String? = nil) async {
+    @discardableResult
+    public func sendGroupMessage(group: NodeGroup, text: String, replyTo: String? = nil) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        await request { client in
+        guard !trimmed.isEmpty else { return false }
+        return await request { client in
             guard let host else { throw BoxRequestError.notConnected }
             let sent = try await host.groupSessions.sendGroupText(using: client, group: group, text: trimmed, replyTo: replyTo)
             let warnings = sent.shareWarnings + sent.metadataWarnings

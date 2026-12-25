@@ -28,10 +28,16 @@ final class MessagesModelTests: XCTestCase {
     func testAMessageGoesOutAndTheThreadIsReadBack() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
-        await model.messages.sendDirectMessage(to: friend, text: "   ")
+        let blank = await model.messages.sendDirectMessage(to: friend, text: "   ")
+        XCTAssertFalse(blank)
         XCTAssertTrue(box.sent.isEmpty)
 
-        await model.messages.sendDirectMessage(to: friend, text: " hello ", replyTo: "earlier")
+        // An error left on screen from something else (here, an earlier
+        // founding that failed) says nothing about this message: it went,
+        // so the composer may empty.
+        model.errorMessage = "Not Found"
+        let sent = await model.messages.sendDirectMessage(to: friend, text: " hello ", replyTo: "earlier")
+        XCTAssertTrue(sent)
         let message = try XCTUnwrap(submitted(box).first)
         // Its sender is on it too, to read it back.
         XCTAssertEqual(
@@ -127,7 +133,8 @@ final class MessagesModelTests: XCTestCase {
     func testAGroupMessageIsSealedSentAndReadBack() async throws {
         let box = PretendBox()
         let (model, me, group) = try await inAGroup(box)
-        await model.messages.sendGroupMessage(group: group, text: " dinner? ")
+        let sent = await model.messages.sendGroupMessage(group: group, text: " dinner? ")
+        XCTAssertTrue(sent)
         XCTAssertNil(model.errorMessage)
         let message = try XCTUnwrap(submitted(box).first)
         XCTAssertEqual(message.header.groupId?.twHex, groupId)
@@ -148,7 +155,8 @@ final class MessagesModelTests: XCTestCase {
         box.reply(to: "POST /messages/submit", 403, #"""
         {"error":"Session retired by a membership change; rotate the session"}
         """#)
-        await model.messages.sendGroupMessage(group: group, text: "hi")
+        let sent = await model.messages.sendGroupMessage(group: group, text: "hi")
+        XCTAssertFalse(sent, "the draft stays for Send again")
         XCTAssertEqual(model.errorMessage, "group keys rotated — press Send again")
         XCTAssertEqual(try submitted(box).count, 1, "never sent again by itself")
     }

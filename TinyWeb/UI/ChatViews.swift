@@ -227,8 +227,9 @@ struct DirectThreadView: View {
                 let text = draft
                 let replyTo = replyState.replyToId
                 Task {
-                    await model.messages.sendDirectMessage(to: partnerHex, text: text, replyTo: replyTo)
-                    if model.errorMessage == nil { draft = ""; replyState.clearAfterSend() }
+                    let sent = await model.messages.sendDirectMessage(to: partnerHex, text: text, replyTo: replyTo)
+                    // Only what was sent goes: words typed meanwhile stay.
+                    if sent { if draft == text { draft = "" }; replyState.clearAfterSend() }
                 }
             }
         }
@@ -613,10 +614,10 @@ struct GroupThreadView: View {
                 let text = draft
                 let replyTo = replyState.replyToId
                 Task {
-                    // On "group keys rotated" errorMessage is set and
-                    // the draft is kept so the user presses Send again.
-                    await model.messages.sendGroupMessage(group: currentGroup, text: text, replyTo: replyTo)
-                    if model.errorMessage == nil { draft = ""; replyState.clearAfterSend() }
+                    // On "group keys rotated" the send fails and the
+                    // draft is kept so the user presses Send again.
+                    let sent = await model.messages.sendGroupMessage(group: currentGroup, text: text, replyTo: replyTo)
+                    if sent { if draft == text { draft = "" }; replyState.clearAfterSend() }
                 }
             }
         }
