@@ -73,6 +73,12 @@ final class SettingsTests: XCTestCase {
                 }
                 return (200, Data("{\"member_pubkey\":\"\(member)\",\"device_pubkey\":\"\(device)\"}".utf8))
             }
+            if path.hasSuffix("/enroll/begin") {
+                return (200, Data(#"{"status":"pending","code":"pair42","expires_at":4102444800}"#.utf8))
+            }
+            if path.hasSuffix("/enroll/status") {
+                return (200, Data(#"{"status":"pending","expires_at":4102444800}"#.utf8))
+            }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
     }
@@ -280,5 +286,40 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(
             phone.model.signedClient?.configuration.baseURL,
             URL(string: "https://other.example/api")!)
+    }
+
+    /// Will, Dec 25: scanning the Android's invite from an iPhone that
+    /// already had a family went "straight into an empty fake family",
+    /// with no Bluetooth pairing and no acceptance. A family the phone
+    /// is waiting to join shows the waiting screen, whatever else is
+    /// enrolled, and the phone can go back to the family it is in.
+    @MainActor
+    func testEnrolledPhoneJoiningAnotherFamilyWaitsInsteadOfShowingItsHouse() async throws {
+        let store = InMemoryEnrollmentStore()
+        let phone = PhoneModel(first: await enrolledModel(store: store))
+        let firstFamilyId = try XCTUnwrap(phone.model.activeFamilyId)
+        XCTAssertEqual(phone.model.shellRoute, .house)
+
+        let inviteId = String(repeating: "ab", count: 16)
+        phone.model.joining.handleSettingsScannedCode(
+            EntryCode.inviteString(nodeBase: "https://android.example", inviteId: inviteId))
+        phone.model.joining.displayNameDraft = "Joiner"
+        await phone.model.joining.submitScannedEntry()
+
+        XCTAssertNil(phone.model.errorMessage)
+        XCTAssertEqual(phone.model.families.count, 2)
+        XCTAssertNotEqual(phone.model.activeFamilyId, firstFamilyId)
+        XCTAssertTrue(phone.model.isPending)
+        XCTAssertTrue(phone.model.hasEnrolledFamily)
+        XCTAssertEqual(phone.model.shellRoute, .pendingGate)
+        XCTAssertEqual(phone.model.activeFamily?.membershipCaption, "Waiting to be let in")
+        XCTAssertEqual(phone.model.enrolledFamilyToReturnTo?.id, firstFamilyId)
+        phone.model.joining.cancelPolling()
+
+        await phone.model.switchFamily(id: firstFamilyId)
+        XCTAssertEqual(phone.model.activeFamilyId, firstFamilyId)
+        XCTAssertEqual(phone.model.shellRoute, .house)
+        // The family still waiting is not one to "go back to".
+        XCTAssertNil(phone.model.enrolledFamilyToReturnTo)
     }
 }

@@ -906,23 +906,32 @@ public final class AppModel: ObservableObject {
     public var hasEnrolledFamily: Bool {
         familyStore.hasEnrolledFamily || isEnrolled
     }
-    /// The shell route for the current enrollment state. The
-    /// pre-enrollment gate appears only when this phone has
-    /// zero families (or none enrolled and the active one is
-    /// not yet waiting): once any family is enrolled the House
-    /// stay up, even while a newly added family waits for
-    /// approval in Settings.
+    /// The shell route for the family on screen. A family this phone
+    /// is still waiting to join is never shown as a House, even when
+    /// another family on the phone is enrolled: its House would be an
+    /// empty family the phone is not in, and the waiting screen is what
+    /// advertises the Bluetooth presence the parent's phone lets it in
+    /// by (Will, Dec 25: "No family should show until the other phone
+    /// has accepted"). The start gate appears only when no family on
+    /// this phone is enrolled.
     public var shellRoute: AppShellRoute {
         if isEnrolled { return .house }
-        if hasEnrolledFamily { return .house }
         if isPending { return .pendingGate }
+        if hasEnrolledFamily { return .house }
         return .startGate
+    }
+
+    /// An enrolled family to go back to from the waiting screen, so
+    /// joining another family never strands the families already here.
+    public var enrolledFamilyToReturnTo: FamilyRecord? {
+        families.first { $0.isEnrolled && $0.id != activeFamilyId && !$0.isClan }
     }
     /// True while the full-screen gate (start or pending)
     /// replaces the House.
     public var showsEnrollmentGate: Bool { shellRoute != .house }
 
     public static func shellRouteForEnrollment(isEnrolled: Bool, isPending: Bool) -> AppShellRoute {
+        // The same order as `shellRoute`, for one family alone.
         if isEnrolled { return .house }
         if isPending { return .pendingGate }
         return .startGate

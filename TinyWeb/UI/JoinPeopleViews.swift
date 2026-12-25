@@ -30,6 +30,15 @@ struct EnrollmentGateView: View {
                         ErrorBanner(model: model)
                         if model.isPending {
                             PendingCard(model: model)
+                            if let home = model.enrolledFamilyToReturnTo {
+                                Button {
+                                    Task { await model.switchFamily(id: home.id) }
+                                } label: {
+                                    Text("Back to \(model.householdDisplayName(for: home))")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.glass)
+                            }
                         } else if model.joining.entryRoute != nil {
                             NameCard(model: model)
                         } else if model.joining.remoteJoinLink != nil {

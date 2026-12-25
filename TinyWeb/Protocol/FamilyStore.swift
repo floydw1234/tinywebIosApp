@@ -168,7 +168,8 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
 
     /// Plain caption for a helper membership, else nil.
     public var membershipCaption: String? {
-        isHelperMembership ? "you help run this house" : nil
+        if isPending { return "Waiting to be let in" }
+        return isHelperMembership ? "you help run this house" : nil
     }
 
     public var isEnrolled: Bool { meta.phase == .enrolled }
