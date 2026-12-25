@@ -134,6 +134,33 @@ final class NeighborhoodModelTests: XCTestCase {
         XCTAssertNil(family.frontDoor.foundingError)
     }
 
+    /// A family made before families had ids gets one from its
+    /// founder's phone when it next connects; a phone that does not
+    /// speak for the family leaves it alone.
+    @MainActor
+    func testTheFoundersPhoneGivesAFamilyWithNoIdItsId() async throws {
+        let box = PretendBox()
+        let (family, me) = try await box.phone()
+        box.answer("/family/id", #"{"family_id":null}"#)
+        box.answer("/household/config", #"{"household_name":"Mine"}"#)
+        await family.refreshAll()
+        XCTAssertFalse(box.sent.contains { $0.what == "POST /family/id" })
+
+        box.answer("/household/config", #"{"household_name":"Mine","capabilities":{"can_represent_family":true}}"#)
+        box.reply(to: "POST /family/id", 200, #"{"family_id":"\#(String(repeating: "55", count: 32))"}"#)
+        await family.refreshAll()
+        let sent = try body(box, "POST /family/id")
+        let id = try TinyWebHex.decode(try XCTUnwrap(sent["family_id"] as? String))
+        XCTAssertEqual(id.count, 32)
+        let createdAt = try XCTUnwrap(sent["created_at"] as? NSNumber).uint64Value
+        let signature = try TinyWebHex.decode(try XCTUnwrap(sent["signature"] as? String))
+        let pubkey = try TinyWebHex.decode(me)
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: signature,
+            message: try Digests.familyIdDigest(householdFounderPubkey: pubkey, familyId: id, createdAt: createdAt),
+            publicKey: pubkey))
+    }
+
     // MARK: One neighborhood
 
     @MainActor

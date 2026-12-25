@@ -37,6 +37,9 @@ final class PretendBox: @unchecked Sendable {
         return locked { _holds.removeValue(forKey: path) }
     }
 
+    /// The family's id this box keeps unless answered otherwise.
+    static let familyId = String(repeating: "55", count: 32)
+
     private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
     /// Paths that answer 500.
     var broken: Set<String> { get { locked { _broken } } set { locked { _broken = newValue } } }
@@ -68,6 +71,8 @@ final class PretendBox: @unchecked Sendable {
                 return _replies["\(method) \(path)"] ?? (200, Data(#"{"ok":true}"#.utf8))
             }
             if let answer = _answers[path] { return (200, answer) }
+            // Every family has its id unless a test says otherwise.
+            if path == "/family/id" { return (200, Data(#"{"family_id":"\#(PretendBox.familyId)"}"#.utf8)) }
             return (404, Data(#"{"error":"unexpected"}"#.utf8))
         }
     }

@@ -44,6 +44,10 @@ final class HoodTileTests: XCTestCase {
                     return (Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8),
                             HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
                 }
+                if path.hasSuffix("/family/id") {
+                    return (Data(#"{"family_id":"\#(testFamilyIdHex)"}"#.utf8),
+                            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)
+                }
                 if path.hasSuffix("/neighborhoods/create") {
                     return (Data(#"{"neighborhood_dataset":"hood","clan_config":{"neighborhood_name":"Oak","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","founded_at":1,"signature":"sig"}}"#.utf8),
                             HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!)

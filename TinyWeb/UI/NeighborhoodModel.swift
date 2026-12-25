@@ -250,6 +250,9 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                   let founderHex = invite.invited_household_founder_pubkey?
                     .trimmingCharacters(in: .whitespacesAndNewlines),
                   !founderHex.isEmpty,
+                  let familyId = invite.invited_family_id?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !familyId.isEmpty,
                   let name = invite.invited_household_name?
                     .trimmingCharacters(in: .whitespacesAndNewlines),
                   !name.isEmpty,
@@ -263,7 +266,8 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                 try await admitHousehold(
                     hoodClient: hoodClient, identity: identity,
                     neighborhoodIdHex: invite.neighborhood_id,
-                    householdFounderHex: founderHex)
+                    householdFounderHex: founderHex,
+                    familyIdHex: familyId)
                 admittedAny = true
             } catch {
                 foundingError = "An invite you sent names \(name), but its admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
@@ -361,12 +365,15 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             // nobody and the words UX below stands unchanged.
             let invitedFounder = inviteReply.invited_household_founder_pubkey?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !invitedFounder.isEmpty {
+            let invitedFamily = inviteReply.invited_family_id?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !invitedFounder.isEmpty, !invitedFamily.isEmpty {
                 do {
                     try await admitHousehold(
                         hoodClient: hoodClient, identity: identity,
                         neighborhoodIdHex: config.neighborhood_id,
-                        householdFounderHex: invitedFounder)
+                        householdFounderHex: invitedFounder,
+                        familyIdHex: invitedFamily)
                 } catch {
                     foundingError = "The invite was sent to \(target), but the admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
                     return

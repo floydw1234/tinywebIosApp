@@ -118,6 +118,8 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
     public var founding_box_url: String?
     public var target_box_url: String?
     public var invited_household_founder_pubkey: String?
+    /// The invited family's id, as its own box said: what the founder admits.
+    public var invited_family_id: String?
     public var invited_household_name: String?
     public var member_families: [NeighborhoodMemberFamily]?
     public var expires_at: UInt64?
@@ -140,6 +142,7 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
         founding_box_url: String? = nil,
         target_box_url: String? = nil,
         invited_household_founder_pubkey: String? = nil,
+        invited_family_id: String? = nil,
         invited_household_name: String? = nil,
         member_families: [NeighborhoodMemberFamily]? = nil,
         expires_at: UInt64? = nil,
@@ -159,6 +162,7 @@ public struct FrontDoorInvite: Codable, Equatable, Identifiable {
         self.founding_box_url = founding_box_url
         self.target_box_url = target_box_url
         self.invited_household_founder_pubkey = invited_household_founder_pubkey
+        self.invited_family_id = invited_family_id
         self.invited_household_name = invited_household_name
         self.member_families = member_families
         self.expires_at = expires_at
@@ -267,6 +271,14 @@ public struct NeighborhoodInviteIssueResponse: Codable, Equatable {
     public var invite_id: String?
     public var invited_household_founder_pubkey: String?
     public var invited_household_name: String?
+    public var invited_family_id: String?
+    public var error: String?
+}
+
+/// `GET`/`POST /family/id`: the family's own id, null until its founder
+/// gives it one.
+public struct FamilyIdRecord: Codable, Equatable {
+    public var family_id: String?
     public var error: String?
 }
 
@@ -555,31 +567,46 @@ public enum NeighborhoodFoundingCrypto {
         try SodiumKit.randomBytes(count: 32)
     }
 
+    /// A family's id record for `POST /family/id`: 32 random bytes,
+    /// signed once by the family's founder.
+    public static func familyIdRecord(
+        identity: TinyWebIdentity, createdAt: UInt64
+    ) throws -> (familyIdHex: String, signature: String) {
+        let id = try SodiumKit.randomBytes(count: 32)
+        let digest = try Digests.familyIdDigest(
+            householdFounderPubkey: identity.member.publicKey,
+            familyId: id,
+            createdAt: createdAt)
+        return (id.twHex, try sign(digest: digest, identity: identity))
+    }
+
     public static func clanFoundSignatures(
         identity: TinyWebIdentity,
         neighborhoodId: Data,
-        neighborhoodName: String,
+        familyIdHex: String,
         boxNodeHex: String,
         foundedAt: UInt64
     ) throws -> (found: String, admit: String, accept: String) {
-        guard let boxNode = try? TinyWebHex.decode(boxNodeHex), boxNode.count == 32 else {
+        guard let boxNode = try? TinyWebHex.decode(boxNodeHex), boxNode.count == 32,
+              let family = try? TinyWebHex.decode(familyIdHex), family.count == 32 else {
             throw NeighborhoodFoundingError.invalidPubkey
         }
         let founder = identity.member.publicKey
         let foundDigest = try Digests.clanFoundingDigest(
             neighborhoodFounderPubkey: founder,
             neighborhoodId: neighborhoodId,
-            neighborhoodName: neighborhoodName,
             foundedAt: foundedAt)
         let admitDigest = try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: founder,
             neighborhoodId: neighborhoodId,
             householdFounderPubkey: founder,
+            familyId: family,
             admittedAt: foundedAt)
         let acceptDigest = try Digests.neighborhoodAcceptDigest(
             neighborhoodFounderPubkey: founder,
             neighborhoodId: neighborhoodId,
             householdFounderPubkey: founder,
+            familyId: family,
             boxNodePubkey: boxNode,
             acceptedAt: foundedAt)
         return (
@@ -597,18 +624,21 @@ public enum NeighborhoodFoundingCrypto {
         neighborhoodFounderHex: String,
         neighborhoodIdHex: String,
         householdFounderHex: String,
+        familyIdHex: String,
         admittedAt: UInt64,
         signer: TinyWebIdentity
     ) throws -> String {
         guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
               let id = try? TinyWebHex.decode(neighborhoodIdHex),
-              let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32 else {
+              let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32,
+              let family = try? TinyWebHex.decode(familyIdHex), family.count == 32 else {
             throw NeighborhoodFoundingError.invalidPubkey
         }
         let digest = try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: nf,
             neighborhoodId: id,
             householdFounderPubkey: hf,
+            familyId: family,
             admittedAt: admittedAt)
         return try sign(digest: digest, identity: signer)
     }
@@ -617,12 +647,14 @@ public enum NeighborhoodFoundingCrypto {
         neighborhoodFounderHex: String,
         neighborhoodIdHex: String,
         householdFounderHex: String,
+        familyIdHex: String,
         boxNodeHex: String,
         acceptedAt: UInt64,
         signer: TinyWebIdentity
     ) throws -> String {
         guard let nf = try? TinyWebHex.decode(neighborhoodFounderHex), nf.count == 32,
               let hf = try? TinyWebHex.decode(householdFounderHex), hf.count == 32,
+              let family = try? TinyWebHex.decode(familyIdHex), family.count == 32,
               let id = try? TinyWebHex.decode(neighborhoodIdHex),
               let boxNode = try? TinyWebHex.decode(boxNodeHex), boxNode.count == 32 else {
             throw NeighborhoodFoundingError.invalidPubkey
@@ -631,6 +663,7 @@ public enum NeighborhoodFoundingCrypto {
             neighborhoodFounderPubkey: nf,
             neighborhoodId: id,
             householdFounderPubkey: hf,
+            familyId: family,
             boxNodePubkey: boxNode,
             acceptedAt: acceptedAt)
         return try sign(digest: digest, identity: signer)

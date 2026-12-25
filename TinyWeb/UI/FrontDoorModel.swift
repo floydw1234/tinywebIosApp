@@ -171,12 +171,13 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 foundingError = Self.boxDidNotSayWhoItIs
                 return
             }
+            let familyId = try await FamilyIds.ensure(client: client, founder: identity)
             let foundedAt = UInt64(Date().timeIntervalSince1970)
             let id = try NeighborhoodFoundingCrypto.makeNeighborhoodId()
             let sigs = try NeighborhoodFoundingCrypto.clanFoundSignatures(
                 identity: identity,
                 neighborhoodId: id,
-                neighborhoodName: name,
+                familyIdHex: familyId,
                 boxNodeHex: boxNode,
                 foundedAt: foundedAt)
             let reply = try await client.foundNeighborhood(
@@ -228,11 +229,13 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 foundingError = Self.boxDidNotSayWhoItIs
                 return
             }
+            let familyId = try await FamilyIds.ensure(client: client, founder: identity)
             let acceptedAt = UInt64(Date().timeIntervalSince1970)
             let acceptSig = try NeighborhoodFoundingCrypto.acceptSignature(
                 neighborhoodFounderHex: invite.neighborhood_founder_pubkey,
                 neighborhoodIdHex: invite.neighborhood_id,
                 householdFounderHex: me,
+                familyIdHex: familyId,
                 boxNodeHex: boxNode,
                 acceptedAt: acceptedAt,
                 signer: identity)
@@ -279,9 +282,11 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
     public func approveFamily(_ invite: FrontDoorInvite) async {
         let family = invite.invited_household_founder_pubkey?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let familyId = invite.invited_family_id?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = invite.invited_household_name?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !family.isEmpty, !name.isEmpty else {
+        guard !family.isEmpty, !familyId.isEmpty, !name.isEmpty else {
             foundingError = "The box does not say which family accepted, so it cannot be approved."
             return
         }
@@ -299,7 +304,8 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             try await admitHousehold(
                 hoodClient: signedClient(baseURLString: hoodBase), identity: identity,
                 neighborhoodIdHex: invite.neighborhood_id,
-                householdFounderHex: family)
+                householdFounderHex: family,
+                familyIdHex: familyId)
             foundingNotice = "You approved \(name) for “\(invite.neighborhood_name)”."
             await loadFrontDoorInbox()
             await loadNeighborhood(hoodBaseURLString: hoodBase)

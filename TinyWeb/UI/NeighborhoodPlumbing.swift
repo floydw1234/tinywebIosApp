@@ -47,7 +47,8 @@ extension NeighborhoodSigning {
         hoodClient: TinyWebClient,
         identity: TinyWebIdentity,
         neighborhoodIdHex: String,
-        householdFounderHex: String
+        householdFounderHex: String,
+        familyIdHex: String
     ) async throws {
         let admittedAt = UInt64(Date().timeIntervalSince1970)
         let founderHex = identity.memberPubkeyHex
@@ -55,11 +56,13 @@ extension NeighborhoodSigning {
             neighborhoodFounderHex: founderHex,
             neighborhoodIdHex: neighborhoodIdHex,
             householdFounderHex: householdFounderHex,
+            familyIdHex: familyIdHex,
             admittedAt: admittedAt,
             signer: identity)
         let reply = try await hoodClient.admitNeighborhoodMember(
             neighborhoodFounderPubkey: founderHex,
             householdFounderPubkey: householdFounderHex,
+            familyId: familyIdHex,
             admittedAt: admittedAt,
             admitSignature: sig)
         if let err = reply.error { throw TinyWebClientError.node(status: 200, message: err) }
@@ -92,5 +95,22 @@ extension FriendlyError {
             return RemoteInvitesModel.remoteBoxMessage(for: clientError)
         }
         return message(for: error)
+    }
+}
+
+@MainActor
+enum FamilyIds {
+    /// This family's id, from its own box. A family with none yet gets
+    /// one now, made and signed by its founder's phone: only the founder
+    /// may give it, once, and the box keeps the first it is given.
+    static func ensure(client: TinyWebClient, founder: TinyWebIdentity) async throws -> String {
+        if let id = try await client.familyId() { return id }
+        let createdAt = UInt64(Date().timeIntervalSince1970)
+        let record = try NeighborhoodFoundingCrypto.familyIdRecord(identity: founder, createdAt: createdAt)
+        guard let kept = try await client.setFamilyId(
+            familyId: record.familyIdHex, createdAt: createdAt, signature: record.signature) else {
+            throw TinyWebClientError.node(status: 200, message: "Your box did not keep your family's id. Try again.")
+        }
+        return kept
     }
 }

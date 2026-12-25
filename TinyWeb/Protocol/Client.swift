@@ -2395,6 +2395,28 @@ public extension TinyWebClient {
 
     // Neighborhood founding (hood dataset + Front Door primary)
 
+    /// GET `/family/id`: this family's id, nil until its founder gives it one.
+    func familyId() async throws -> String? {
+        let record: FamilyIdRecord = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/family/id", signed: true
+        ))
+        return record.family_id?.isEmpty == false ? record.family_id : nil
+    }
+
+    /// POST `/family/id` (the family's founder, once). Returns the id the box keeps.
+    func setFamilyId(familyId: String, createdAt: UInt64, signature: String) async throws -> String? {
+        let record: FamilyIdRecord = try await performJSON(makeRequest(
+            method: "POST", nodePath: "/family/id",
+            body: jsonBody([
+                "family_id": familyId,
+                "created_at": createdAt,
+                "signature": signature,
+            ]),
+            contentType: "application/json", signed: true
+        ))
+        return record.family_id?.isEmpty == false ? record.family_id : nil
+    }
+
     /// POST `/neighborhoods/create` on the founding family's own box.
     func foundNeighborhood(
         neighborhoodName: String,
@@ -2485,6 +2507,7 @@ public extension TinyWebClient {
     func admitNeighborhoodMember(
         neighborhoodFounderPubkey: String,
         householdFounderPubkey: String,
+        familyId: String,
         admittedAt: UInt64,
         admitSignature: String
     ) async throws -> NeighborhoodMemberMutationResponse {
@@ -2493,6 +2516,7 @@ public extension TinyWebClient {
             body: jsonBody([
                 "neighborhood_founder_pubkey": neighborhoodFounderPubkey,
                 "household_founder_pubkey": householdFounderPubkey,
+                "family_id": familyId,
                 "admitted_at": admittedAt,
                 "admit_signature": admitSignature,
             ]),

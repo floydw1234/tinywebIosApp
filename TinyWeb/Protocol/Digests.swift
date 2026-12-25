@@ -970,16 +970,36 @@ public enum Digests {
     // MARK: - Neighborhood founding (identity.rs)
     //
     // `id` is the neighborhood's own: 32 random bytes picked by the phone
-    // that founds it. Approvals name the family by key and the
-    // neighborhood by id, never by name: names may change.
+    // that founds it; `family_id` the family's, picked once by its
+    // founder's phone. Approvals name both by id, never by name: names
+    // may change. The household founder key says who speaks for the
+    // family.
+
+    /// `SHA256("TWFAMILYID\0" || household_founder (32) ||
+    /// family_id (32) || created_at (u64 LE))`: the family's founder
+    /// vouches for the family's own id, 32 random bytes its phone picks
+    /// once.
+    public static func familyIdDigest(
+        householdFounderPubkey: Data,
+        familyId: Data,
+        createdAt: UInt64
+    ) throws -> Data {
+        try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(familyId, .invalidNeighborhoodIdLength)
+        return sha256(concat([
+            Data("TWFAMILYID\0".utf8),
+            householdFounderPubkey,
+            familyId,
+            u64le(createdAt),
+        ]))
+    }
 
     /// `SHA256("TWCLANFOUND\0" || neighborhood_founder (32) ||
-    /// id (32) || SHA256(neighborhood_name) ||
-    /// founded_at (u64 LE))`
+    /// id (32) || founded_at (u64 LE))`. The name is not signed: it may
+    /// change, and the id says which neighborhood this is.
     public static func clanFoundingDigest(
         neighborhoodFounderPubkey: Data,
         neighborhoodId: Data,
-        neighborhoodName: String,
         foundedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
@@ -988,51 +1008,56 @@ public enum Digests {
             Data("TWCLANFOUND\0".utf8),
             neighborhoodFounderPubkey,
             neighborhoodId,
-            sha256(Data(neighborhoodName.utf8)),
             u64le(foundedAt),
         ]))
     }
 
     /// `SHA256("TWNBHADMIT\0" || nf (32) || id (32) || hf (32) ||
-    /// admitted_at (u64 LE))`
+    /// family_id (32) || admitted_at (u64 LE))`
     public static func neighborhoodAdmitDigest(
         neighborhoodFounderPubkey: Data,
         neighborhoodId: Data,
         householdFounderPubkey: Data,
+        familyId: Data,
         admittedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
         try require32(neighborhoodId, .invalidNeighborhoodIdLength)
         try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(familyId, .invalidNeighborhoodIdLength)
         return sha256(concat([
             Data("TWNBHADMIT\0".utf8),
             neighborhoodFounderPubkey,
             neighborhoodId,
             householdFounderPubkey,
+            familyId,
             u64le(admittedAt),
         ]))
     }
 
     /// `SHA256("TWNBHACCEPT\0" || nf (32) || id (32) || hf (32) ||
-    /// box_node (32) || accepted_at (u64 LE))`. It names the box the
-    /// family lives on, so every other box of the neighborhood can check
-    /// which one speaks for this family.
+    /// family_id (32) || box_node (32) || accepted_at (u64 LE))`. It
+    /// names the box the family lives on, so every other box of the
+    /// neighborhood can check which one speaks for this family.
     public static func neighborhoodAcceptDigest(
         neighborhoodFounderPubkey: Data,
         neighborhoodId: Data,
         householdFounderPubkey: Data,
+        familyId: Data,
         boxNodePubkey: Data,
         acceptedAt: UInt64
     ) throws -> Data {
         try require32(neighborhoodFounderPubkey, .invalidMemberPubkeyLength)
         try require32(neighborhoodId, .invalidNeighborhoodIdLength)
         try require32(householdFounderPubkey, .invalidMemberPubkeyLength)
+        try require32(familyId, .invalidNeighborhoodIdLength)
         try require32(boxNodePubkey, .invalidMemberPubkeyLength)
         return sha256(concat([
             Data("TWNBHACCEPT\0".utf8),
             neighborhoodFounderPubkey,
             neighborhoodId,
             householdFounderPubkey,
+            familyId,
             boxNodePubkey,
             u64le(acceptedAt),
         ]))

@@ -49,6 +49,7 @@ final class CapabilitiesTests: XCTestCase {
             case "/family/roles":
                 return (200, #"{"members":[{"member_pubkey":"\#(me)","role":"\#(myRole)"}]}"#)
             case "/family/visibility": return (200, #"{"visibility":[],"monitoring_enabled":false}"#)
+            case "/family/id": return (200, #"{"family_id":"\#(String(repeating: "55", count: 32))"}"#)
             case "/family/monitoring":
                 return (200, #"{"enabled":false,"capabilities":{"can_use":\#(yes),"can_change":\#(yes)}}"#)
             case "/family/remote-add":

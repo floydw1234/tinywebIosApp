@@ -1596,6 +1596,7 @@ public final class AppModel: ObservableObject {
         parallelSteps.append(RefreshStepWork(name: "Photo wall", idempotent: true) { await self.photoWall.refreshPhotoPosts() })
         if !inNeighborhoodView {
             parallelSteps.append(RefreshStepWork(name: "Neighborhoods", idempotent: true) { await self.loadNeighborhoods() })
+            parallelSteps.append(RefreshStepWork(name: "Family id", idempotent: true) { await self.giveFamilyItsId() })
             // Household operations stay home (Dec 3): no chores,
             // games or locations refresh against the clan dataset.
             parallelSteps.append(RefreshStepWork(name: "Locations", idempotent: true) { await self.location.loadLocations() })
@@ -1671,6 +1672,21 @@ public final class AppModel: ObservableObject {
             try await frontDoor.loadNeighborhoods()
         } catch {
             warningMessage = "Could not check which neighborhoods your family is in. \(FriendlyError.message(for: error))"
+            RefreshStepContext.record(error: error, message: warningMessage)
+        }
+    }
+
+    /// A family made before families had ids gets one the next time its
+    /// founder's phone connects: every family needs one to join a
+    /// neighborhood. Only the phone that speaks for the family tries.
+    private func giveFamilyItsId() async {
+        guard houseCan.may(.representFamily), let client = signedClient,
+              let identity = try? currentEnrollmentManager().identity() else { return }
+        do {
+            _ = try await FamilyIds.ensure(client: client, founder: identity)
+        } catch {
+            guard client === signedClient else { return }
+            warningMessage = "Could not give your family its id, which joining a neighborhood needs. \(FriendlyError.message(for: error))"
             RefreshStepContext.record(error: error, message: warningMessage)
         }
     }

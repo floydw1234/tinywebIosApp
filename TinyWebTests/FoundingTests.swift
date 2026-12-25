@@ -1,6 +1,9 @@
 import XCTest
 @testable import TinyWeb
 
+/// The id the fake family boxes below keep for their family.
+let testFamilyIdHex = String(repeating: "55", count: 32)
+
 final class FoundingDigestTests: XCTestCase {
     override func setUp() { super.setUp(); SodiumKit.initialize() }
 
@@ -11,22 +14,26 @@ final class FoundingDigestTests: XCTestCase {
         let hf = Data(repeating: 0x22, count: 32)
         let node = Data(repeating: 0x33, count: 32)
         let id = Data(repeating: 0x44, count: 32)
+        let family = Data(repeating: 0x55, count: 32)
         let at: UInt64 = 1_800_000_000
         XCTAssertEqual(
+            try Digests.familyIdDigest(
+                householdFounderPubkey: hf, familyId: family, createdAt: at).twHex,
+            "e00d8936e5788a97d7d549fcf27cb52c4ac50bec4abadc8fcad05f79e308c6fc")
+        XCTAssertEqual(
             try Digests.clanFoundingDigest(
-                neighborhoodFounderPubkey: nf, neighborhoodId: id,
-                neighborhoodName: "Maple Clan", foundedAt: at).twHex,
-            "f86e7ae566c3dd3060d1397a5950925709ad29aef92ffeb802d2df421dbbc40d")
+                neighborhoodFounderPubkey: nf, neighborhoodId: id, foundedAt: at).twHex,
+            "ee7803254ae72280126dc33d67f311623f263b61376c639e7db2df997a562af5")
         XCTAssertEqual(
             try Digests.neighborhoodAdmitDigest(
                 neighborhoodFounderPubkey: nf, neighborhoodId: id,
-                householdFounderPubkey: hf, admittedAt: at).twHex,
-            "1f2b06545a51bc7c9604f57185c87a5121deb7ccbff9a2462506485ef8491dfb")
+                householdFounderPubkey: hf, familyId: family, admittedAt: at).twHex,
+            "952add2b44d739762d753c2151fe0022f4d1e87ce9ee2a760fdd3ca1a236c4a2")
         XCTAssertEqual(
             try Digests.neighborhoodAcceptDigest(
                 neighborhoodFounderPubkey: nf, neighborhoodId: id,
-                householdFounderPubkey: hf, boxNodePubkey: node, acceptedAt: at).twHex,
-            "a9c105ecd92243f5589945cc56be709059d8f942bd48c1e35ab7a18fd48aed9e")
+                householdFounderPubkey: hf, familyId: family, boxNodePubkey: node, acceptedAt: at).twHex,
+            "ba60a4cf508d5f24b0e5a9cd1a40bc9f2aa564137d7115b6a5926b101d10ea3a")
         XCTAssertEqual(
             try Digests.neighborhoodRemoveDigest(
                 neighborhoodFounderPubkey: nf, neighborhoodId: id,
@@ -39,7 +46,10 @@ final class FoundingDigestTests: XCTestCase {
             "e6bedaff6d5bb4897bc6f7069e0a14f9f5c2674d40469f5ab5fb0be2f99d1854")
         XCTAssertThrowsError(try Digests.neighborhoodAdmitDigest(
             neighborhoodFounderPubkey: nf, neighborhoodId: Data(),
-            householdFounderPubkey: hf, admittedAt: at))
+            householdFounderPubkey: hf, familyId: family, admittedAt: at))
+        XCTAssertThrowsError(try Digests.neighborhoodAdmitDigest(
+            neighborhoodFounderPubkey: nf, neighborhoodId: id,
+            householdFounderPubkey: hf, familyId: Data(), admittedAt: at))
     }
 
     // Vectors below were computed independently with python3 /
@@ -239,6 +249,8 @@ final class FoundingRecordTests: XCTestCase {
                 let reply: (status: Int, body: Data)
                 if path.hasSuffix("/node/info") {
                     reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
+                } else if path.hasSuffix("/family/id") {
+                    reply = (200, Data(#"{"family_id":"\#(testFamilyIdHex)"}"#.utf8))
                 } else if path.hasSuffix("/family/neighborhoods") {
                     reply = (200, Data((sawFound
                         ? #"{"neighborhoods":[{"dataset":"hood-1","name":"Maple","status":"active"}]}"#
@@ -323,6 +335,8 @@ final class FoundingRecordTests: XCTestCase {
                 let reply: (status: Int, body: Data)
                 if path.hasSuffix("/node/info") {
                     reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
+                } else if path.hasSuffix("/family/id") {
+                    reply = (200, Data(#"{"family_id":"\#(testFamilyIdHex)"}"#.utf8))
                 } else if path.hasSuffix("/family/neighborhoods") {
                     reply = (200, Data("{\"neighborhoods\":[\(listed)]}".utf8))
                 } else if path.hasSuffix("/frontdoor/inbox/accept") {
@@ -585,7 +599,7 @@ final class FoundingRecordTests: XCTestCase {
                 } else if path.hasSuffix("/d/hood/neighborhood/members") {
                     reply = (200, Data(#"{"capabilities":{"can_approve_families":true},"members":[{"household_founder_pubkey":"\#(myHex)","household_name":"Smiths","neighborhood_founder_pubkey":"\#(myHex)","status":"active","admitted_at":1,"admit_signature":"a"}]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
-                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa","invited_household_founder_pubkey":"\#(invitedHex)","invited_household_name":"Joneses"}"#.utf8))
+                    reply = (200, Data(#"{"transport":"direct","delivered":true,"invite_id":"aa","invited_household_founder_pubkey":"\#(invitedHex)","invited_family_id":"\#(testFamilyIdHex)","invited_household_name":"Joneses"}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
                     reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
                 } else if path.hasSuffix("/neighborhood/visits") {
@@ -649,6 +663,7 @@ final class FoundingRecordTests: XCTestCase {
         XCTAssertEqual(admitBodies.count, 1)
         XCTAssertEqual(admit["neighborhood_founder_pubkey"] as? String, myHex)
         XCTAssertEqual(admit["household_founder_pubkey"] as? String, invitedHex)
+        XCTAssertEqual(admit["family_id"] as? String, testFamilyIdHex)
         XCTAssertNil(admit["household_name"])
         XCTAssertNotNil(admit["admitted_at"])
         XCTAssertEqual((admit["admit_signature"] as? String)?.count, 128)
@@ -668,7 +683,7 @@ final class FoundingRecordTests: XCTestCase {
         let byLinkHex = String(repeating: "d", count: 64)
         let elsewhereHex = String(repeating: "e", count: 64)
         func sent(_ id: String, _ dataset: String, _ family: String, _ status: String, _ transport: String) -> String {
-            #"{"invite_id":"\#(id)","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"\#(dataset)","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","invited_household_founder_pubkey":"\#(family)","invited_household_name":"Joneses","status":"\#(status)","transport":"\#(transport)"}"#
+            #"{"invite_id":"\#(id)","direction":"outgoing","neighborhood_name":"Maple","neighborhood_dataset":"\#(dataset)","neighborhood_founder_pubkey":"\#(myHex)","neighborhood_id":"4444444444444444444444444444444444444444444444444444444444444444","invited_household_founder_pubkey":"\#(family)","invited_family_id":"\#(testFamilyIdHex)","invited_household_name":"Joneses","status":"\#(status)","transport":"\#(transport)"}"#
         }
         let outgoing = [
             sent("aa", "hood", invitedHex, "delivered", "direct"),
@@ -753,6 +768,7 @@ final class FoundingRecordTests: XCTestCase {
         let admit = try XCTUnwrap(admitBodies.first)
         XCTAssertEqual(admit["neighborhood_founder_pubkey"] as? String, myHex)
         XCTAssertEqual(admit["household_founder_pubkey"] as? String, invitedHex)
+        XCTAssertEqual(admit["family_id"] as? String, testFamilyIdHex)
         XCTAssertNil(admit["household_name"])
         XCTAssertNotNil(admit["admitted_at"])
         XCTAssertEqual((admit["admit_signature"] as? String)?.count, 128)
@@ -1041,6 +1057,8 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                     }
                 } else if path.hasSuffix("/node/info") {
                     reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
+                } else if path.hasSuffix("/family/id") {
+                    reply = (200, Data(#"{"family_id":"\#(testFamilyIdHex)"}"#.utf8))
                 } else if path.hasSuffix("/neighborhoods/create") {
                     recorder?.recordFoundBody(jsonBody())
                     founded.set()
