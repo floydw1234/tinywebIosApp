@@ -139,8 +139,8 @@ final class SetupTests: XCTestCase {
             displayName: "Founder Parent", deviceLabel: "Parent iPhone"
         )
 
-        // The request goes to the contract endpoint with exactly
-        // the five required contract fields. `recovery_pubkey`
+        // The request goes to the contract endpoint with the five
+        // required contract fields and the family's id. `recovery_pubkey`
         // is optional and is omitted entirely (not null, not an
         // empty string): the exact key set proves its absence.
         let request = try XCTUnwrap(captured)
@@ -149,7 +149,8 @@ final class SetupTests: XCTestCase {
         let fields = try jsonBody(of: request)
         XCTAssertEqual(
             Set(fields.keys),
-            ["display_name", "device_label", "member_pubkey", "device_pubkey", "device_cert"]
+            ["display_name", "device_label", "member_pubkey", "device_pubkey", "device_cert",
+             "family_id", "family_id_created_at", "family_id_signature"]
         )
         XCTAssertNil(fields["recovery_pubkey"])
         XCTAssertEqual(fields["display_name"] as? String, "Founder Parent")
@@ -176,6 +177,18 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(try SodiumKit.verifyDetached(
             signature: cert.signature, message: digest,
             publicKey: TinyWebHex.decode(memberHex)
+        ))
+
+        // The family is founded with its id, signed by the new founder.
+        let familyId = try TinyWebHex.decode(XCTUnwrap(fields["family_id"] as? String))
+        XCTAssertEqual(familyId.count, 32)
+        let familyIdAt = try XCTUnwrap((fields["family_id_created_at"] as? NSNumber)?.uint64Value)
+        XCTAssertEqual(familyIdAt, 1_700_000_000)
+        let familyIdDigest = try Digests.familyIdDigest(
+            householdFounderPubkey: TinyWebHex.decode(memberHex), familyId: familyId, createdAt: familyIdAt)
+        XCTAssertTrue(try SodiumKit.verifyDetached(
+            signature: TinyWebHex.decode(XCTUnwrap(fields["family_id_signature"] as? String)),
+            message: familyIdDigest, publicKey: TinyWebHex.decode(memberHex)
         ))
 
         // No recovery_pubkey was sent (checked above), and the

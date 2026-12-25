@@ -1213,14 +1213,17 @@ public extension TinyWebClient {
     /// `recovery_pubkey` field is omitted from the body entirely
     /// (not sent as null or an empty string, which the box rejects
     /// as malformed); when a caller passes a value it is sent
-    /// exactly as before.
+    /// exactly as before. `familyId` is the family's id, made and
+    /// signed by the new founder's member key, so the family is
+    /// founded with it; nil leaves the three fields out.
     func setupFounder(
         displayName: String,
         deviceLabel: String,
         memberPubkeyHex: String,
         devicePubkeyHex: String,
         deviceCertHex: String,
-        recoveryPubkeyHex: String? = nil
+        recoveryPubkeyHex: String? = nil,
+        familyId: (idHex: String, createdAt: UInt64, signature: String)? = nil
     ) async throws -> FounderSetupResult {
         var fields: [String: Any] = [
             "display_name": displayName,
@@ -1231,6 +1234,11 @@ public extension TinyWebClient {
         ]
         if let recoveryPubkeyHex {
             fields["recovery_pubkey"] = recoveryPubkeyHex
+        }
+        if let familyId {
+            fields["family_id"] = familyId.idHex
+            fields["family_id_created_at"] = familyId.createdAt
+            fields["family_id_signature"] = familyId.signature
         }
         let body = try jsonBody(fields)
         return try await performJSON(makeRequest(

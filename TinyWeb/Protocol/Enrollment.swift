@@ -555,6 +555,10 @@ public final class EnrollmentManager {
     /// member + device seeds and a meta in phase `enrolled` — so
     /// `identity()`, `signedClient(configuration:)` and the
     /// feature-visibility rules work with no special-casing.
+    ///
+    /// The family is founded with its id, made and signed here with
+    /// the new member key, so it can found or join a neighborhood
+    /// at once.
     public func setupFounder(displayName: String, deviceLabel: String) async throws -> FounderSetupOutcome {
         await ensureBoxTlsFingerprint()
         let member = try SodiumKit.generateSignKeyPair()
@@ -563,12 +567,15 @@ public final class EnrollmentManager {
         let cert = try makeDeviceCertificate(
             identity: identity, label: deviceLabel, issuedAt: nowProvider()
         )
+        let familyIdAt = nowProvider()
+        let familyId = try NeighborhoodFoundingCrypto.familyIdRecord(identity: identity, createdAt: familyIdAt)
         let founderResult = try await client.setupFounder(
             displayName: displayName,
             deviceLabel: deviceLabel,
             memberPubkeyHex: member.publicKey.twHex,
             devicePubkeyHex: device.publicKey.twHex,
-            deviceCertHex: cert.encoded().twHex
+            deviceCertHex: cert.encoded().twHex,
+            familyId: (idHex: familyId.familyIdHex, createdAt: familyIdAt, signature: familyId.signature)
         )
         try store.saveMemberSeed(member.seed)
         try store.saveDeviceSeed(device.seed)
