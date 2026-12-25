@@ -229,8 +229,8 @@ final class WakesModel: CallFeature {
     func fetchNotices(after: Int64?) async -> NoticesResponse? {
         guard storeFatalMessage == nil else { return nil }
         if signedClient == nil { host?.buildSignedClient() }
-        guard let client = signedClient else { return nil }
         do {
+            guard let client = signedClient else { throw BoxRequestError.notConnected }
             return try await withWakeTimeout { try await client.takeNotices(after: after) }
         } catch {
             VoIPPushManager.log.error("Asking the family box what is new failed: \(error.localizedDescription, privacy: .public)")

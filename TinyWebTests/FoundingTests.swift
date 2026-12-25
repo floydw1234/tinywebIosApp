@@ -995,6 +995,14 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         }
     }
 
+    /// Whether the stub box has founded its neighborhood yet.
+    private final class FoundedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set() { lock.lock(); value = true; lock.unlock() }
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
     /// One stub box. `recorder` records "METHOD path" in order;
     /// the household name the box holds starts as
     /// `initialHouseholdName`.
@@ -1008,6 +1016,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
         let myHex = member.publicKey.twHex
+        let founded = FoundedFlag()
         let client = TinyWebClient(
             configuration: TinyWebClientConfiguration(
                 baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
@@ -1034,6 +1043,7 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                     reply = (200, Data("{\"node_pubkey\":\"\(String(repeating: "33", count: 32))\"}".utf8))
                 } else if path.hasSuffix("/neighborhoods/create") {
                     recorder?.recordFoundBody(jsonBody())
+                    founded.set()
                     reply = (200, Data("{\"neighborhood_dataset\":\"hood\",\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"neighborhood_id\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"founded_at\":1,\"signature\":\"sig\"},\"member\":{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}}".utf8))
                 } else if path.hasSuffix("/neighborhood/invite") {
                     recorder?.recordInviteBody(jsonBody())
@@ -1048,6 +1058,11 @@ final class FoundingNextBuildFlowTests: XCTestCase {
                     reply = (200, Data("{\"clan_config\":{\"neighborhood_name\":\"Maple\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"neighborhood_id\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"founded_at\":1,\"signature\":\"sig\"},\"members\":[{\"household_founder_pubkey\":\"\(myHex)\",\"household_name\":\"The Smiths\",\"neighborhood_founder_pubkey\":\"\(myHex)\",\"status\":\"active\",\"admitted_at\":1,\"admit_signature\":\"a\"}]}".utf8))
                 } else if path.hasSuffix("/neighborhood/members") {
                     reply = (200, Data(#"{"members":[]}"#.utf8))
+                } else if path.hasSuffix("/family/neighborhoods") {
+                    // The family's box lists what it founded.
+                    reply = founded.isSet
+                        ? (200, Data(#"{"neighborhoods":[{"dataset":"hood","name":"Maple","status":"active"}]}"#.utf8))
+                        : (200, Data(#"{"neighborhoods":[]}"#.utf8))
                 } else if path.hasSuffix("/frontdoor/inbox") {
                     reply = (200, Data(#"{"incoming":[],"outgoing":[]}"#.utf8))
                 } else if path.hasSuffix("/family/roles") {

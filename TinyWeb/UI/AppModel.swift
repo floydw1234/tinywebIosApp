@@ -1664,11 +1664,14 @@ public final class AppModel: ObservableObject {
     /// Which neighborhoods the family is in, from its own box, so
     /// everyone in the family sees them whoever founded or joined
     /// them. Until the box answers, the saved ones stay.
+    /// The neighborhoods list the phone already holds stays on a
+    /// failure; the banner says it could not be checked.
     private func loadNeighborhoods() async {
         do {
             try await frontDoor.loadNeighborhoods()
         } catch {
-            RefreshStepContext.record(error: error, message: nil)
+            warningMessage = "Could not check which neighborhoods your family is in. \(FriendlyError.message(for: error))"
+            RefreshStepContext.record(error: error, message: warningMessage)
         }
     }
 
