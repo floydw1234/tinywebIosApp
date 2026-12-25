@@ -1680,14 +1680,15 @@ public final class AppModel: ObservableObject {
     /// founder's phone connects: every family needs one to join a
     /// neighborhood. Only the phone that speaks for the family tries.
     private func giveFamilyItsId() async {
-        guard houseCan.may(.representFamily), let client = signedClient,
+        guard houseCan.may(.representFamily),
               let identity = try? currentEnrollmentManager().identity() else { return }
-        do {
-            _ = try await FamilyIds.ensure(client: client, founder: identity)
-        } catch {
-            guard client === signedClient else { return }
+        let asked = signedClient
+        await request(failing: { error in
+            guard asked === signedClient else { return }
             warningMessage = "Could not give your family its id, which joining a neighborhood needs. \(FriendlyError.message(for: error))"
             RefreshStepContext.record(error: error, message: warningMessage)
+        }) { client in
+            _ = try await FamilyIds.ensure(client: client, founder: identity)
         }
     }
 

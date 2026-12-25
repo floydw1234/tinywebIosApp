@@ -715,8 +715,9 @@ final class FoundingRecordTests: XCTestCase {
         admitBodies = []
         await model.frontDoor.approveFamily(asked)
         XCTAssertNil(model.frontDoor.foundingError)
-        XCTAssertEqual(
-            admitBodies.filter { $0["household_founder_pubkey"] as? String == thirdHex }.count, 1)
+        // The by-hand approval is the first admission sent. (The roster
+        // reread after it here never lists them, so the load admits again.)
+        XCTAssertEqual(admitBodies.first?["household_founder_pubkey"] as? String, thirdHex)
     }
 }
 
