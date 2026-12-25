@@ -47,7 +47,7 @@ struct StreetView: View {
     private func hostPendingCard(_ visit: NeighborhoodGuestVisit) -> some View {
         let guestName = hood.streetHouses.first {
             $0.householdFounderPubkey == visit.visitor_household_founder_pubkey
-        }?.householdName ?? "A family"
+        }?.householdName ?? FamilyLabel.unknown
         return VStack(alignment: .leading, spacing: 8) {
             Text(guestName).font(.headline)
             Text("Waiting for you to let them in.")

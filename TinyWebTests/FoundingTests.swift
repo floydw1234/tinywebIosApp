@@ -872,10 +872,54 @@ final class HouseholdNameRulesTests: XCTestCase {
             FoundingNamePlan.plan(currentHouseholdName: nil,
                                   inlineFamilyName: " The Smiths "),
             .saveThenFound("The Smiths"))
+        // Will, Dec 25: "name should not be a requirement".
         XCTAssertEqual(
             FoundingNamePlan.plan(currentHouseholdName: "",
                                   inlineFamilyName: "  "),
-            .refuseEmptyFamilyName)
+            .foundUnnamed)
+        XCTAssertEqual(
+            FoundingNamePlan.plan(currentHouseholdName: nil,
+                                  inlineFamilyName: nil),
+            .foundUnnamed)
+    }
+
+    func testFamilyLabelIsTheOnlyFallback() {
+        XCTAssertEqual(FamilyLabel.of(nil), FamilyLabel.unknown)
+        XCTAssertEqual(FamilyLabel.of("  "), FamilyLabel.unknown)
+        XCTAssertEqual(FamilyLabel.of(" Ours "), "Ours")
+    }
+
+    private func pendingInvite(
+        founder: String?, familyId: String?, name: String?,
+        status: String? = "awaiting_founder", dataset: String? = "hood"
+    ) -> FrontDoorInvite {
+        FrontDoorInvite(
+            invite_id: "i-\(founder ?? "none")", neighborhood_name: "Dev",
+            neighborhood_founder_pubkey: "nf", neighborhood_id: "nid",
+            neighborhood_dataset: dataset,
+            invited_household_founder_pubkey: founder, invited_family_id: familyId,
+            invited_household_name: name, status: status)
+    }
+
+    func testUnnamedFamilyThatAcceptedIsApprovedUnderTheFallbackLabel() {
+        let pending = PendingAdmission.of(
+            outgoing: [pendingInvite(founder: "aa", familyId: "f1", name: nil),
+                       pendingInvite(founder: "bb", familyId: "f2", name: "  "),
+                       pendingInvite(founder: "cc", familyId: "f3", name: " Floyds ")],
+            here: "hood", members: [])
+        XCTAssertEqual(pending.map(\.founderHex), ["aa", "bb", "cc"])
+        XCTAssertEqual(pending.map(\.label), [FamilyLabel.unknown, FamilyLabel.unknown, "Floyds"])
+    }
+
+    func testPendingAdmissionStillSkipsUnidentifiedAndOtherFamilies() {
+        let pending = PendingAdmission.of(
+            outgoing: [pendingInvite(founder: nil, familyId: "f1", name: "No key"),
+                       pendingInvite(founder: "aa", familyId: nil, name: "No family id"),
+                       pendingInvite(founder: "bb", familyId: "f2", name: "Other", dataset: "elsewhere"),
+                       pendingInvite(founder: "cc", familyId: "f3", name: "Declined", status: "declined"),
+                       pendingInvite(founder: "ee", familyId: "f5", name: nil, status: "delivered")],
+            here: "hood", members: [])
+        XCTAssertEqual(pending.map(\.founderHex), ["ee"])
     }
 
     func testSetHouseholdNameRequestShape() async throws {

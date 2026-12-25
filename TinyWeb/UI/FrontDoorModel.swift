@@ -134,7 +134,7 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         switch FoundingNamePlan.plan(
             currentHouseholdName: host.familyConfig.householdName,
             inlineFamilyName: inlineFamilyName) {
-        case .foundWithSavedName:
+        case .foundWithSavedName, .foundUnnamed:
             break
         case .saveThenFound(let newName):
             guard let saver = try? primarySignedClient() else {
@@ -152,9 +152,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
                 foundingError = "Could not save your family name: \(FriendlyError.foundingBoxMessage(for: error))"
                 return
             }
-        case .refuseEmptyFamilyName:
-            foundingError = "Give your family a name below, then found the neighborhood."
-            return
         }
         isFoundingBusy = true
         defer { isFoundingBusy = false }
@@ -207,11 +204,6 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
     // MARK: Invites to this family
 
     public func acceptFrontDoorInvite(_ invite: FrontDoorInvite) async {
-        guard let invitedName = invite.invited_household_name,
-              !invitedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            foundingError = "This invitation does not name your household, so it cannot be accepted."
-            return
-        }
         guard let host, let me = myPubkeyHex, let client = try? primarySignedClient(),
               let identity = try? familyIdentity() else {
             foundingError = "Your founder identity or box connection is unavailable, so the invite cannot be accepted."
@@ -280,9 +272,8 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let familyId = invite.invited_family_id?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let name = invite.invited_household_name?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !family.isEmpty, !familyId.isEmpty, !name.isEmpty else {
+        let name = FamilyLabel.of(invite.invited_household_name)
+        guard !family.isEmpty, !familyId.isEmpty else {
             foundingError = "The box does not say which family accepted, so it cannot be approved."
             return
         }

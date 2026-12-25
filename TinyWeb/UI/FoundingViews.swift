@@ -18,9 +18,9 @@ struct FoundNeighborhoodCard: View {
                 Text("Your family becomes the founding family of the new neighborhood.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if familyNeedsName {
-                    Text("Your family needs a name first. Give it a name here — we save it to your box, then start the neighborhood.")
+                    Text("Your family has no name yet. You can give it one here, and we save it to your box. Without one, neighbors see your family as “\(FamilyLabel.unknown)”.")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    TextField("Your family name", text: $familyName)
+                    TextField("Your family name (optional)", text: $familyName)
                         .textInputAutocapitalization(.words)
                 }
                 TextField("Neighborhood name", text: $neighborhoodName)
@@ -43,9 +43,7 @@ struct FoundNeighborhoodCard: View {
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(model.frontDoor.isFoundingBusy
-                            || neighborhoodName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || (familyNeedsName
-                                && familyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                            || neighborhoodName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }

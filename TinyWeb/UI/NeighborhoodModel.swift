@@ -238,35 +238,17 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         }
         let here = membership.datasetName ?? NeighborhoodFoundingURLs.defaultDatasetName
         var admittedAny = false
-        for invite in inbox.outgoing {
-            // A founder may have several neighborhoods, and all their
-            // invites are in one list.
-            guard invite.foundingDataset == here,
-                  invite.status == "delivered" || invite.awaitsFounder,
-                  let founderHex = invite.invited_household_founder_pubkey?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !founderHex.isEmpty,
-                  let familyId = invite.invited_family_id?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !familyId.isEmpty,
-                  let name = invite.invited_household_name?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !name.isEmpty,
-                  !neighborhoodMembers.contains(where: {
-                      $0.household_founder_pubkey
-                        .caseInsensitiveCompare(founderHex) == .orderedSame
-                  }) else {
-                continue
-            }
+        for pending in PendingAdmission.of(
+            outgoing: inbox.outgoing, here: here, members: neighborhoodMembers) {
             do {
                 try await admitHousehold(
                     hoodClient: hoodClient, identity: identity,
-                    neighborhoodIdHex: invite.neighborhood_id,
-                    householdFounderHex: founderHex,
-                    familyIdHex: familyId)
+                    neighborhoodIdHex: pending.neighborhoodIdHex,
+                    householdFounderHex: pending.founderHex,
+                    familyIdHex: pending.familyIdHex)
                 admittedAny = true
             } catch {
-                foundingError = "An invite you sent names \(name), but its admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
+                foundingError = "An invite you sent names \(pending.label), but its admission did not complete, so that family is not in yet. \(FriendlyError.foundingBoxMessage(for: error))"
                 return
             }
         }

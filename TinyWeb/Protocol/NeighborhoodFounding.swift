@@ -55,9 +55,57 @@ public struct NeighborhoodMemberRow: Codable, Equatable, Identifiable, CarriesCa
 
     /// What the family calls itself now. Blank from the box means the
     /// family's own box has not said its name to this one yet.
-    public var familyName: String {
-        let name = household_name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "A family" : name
+    public var familyName: String { FamilyLabel.of(household_name) }
+}
+
+/// What to call a family: its own name, or `unknown` for one that has not
+/// given one. A name is never required to join, found or be approved;
+/// this is the one place an unnamed family gets a label (Android
+/// `Neighborhood.familyLabel`).
+public enum FamilyLabel {
+    public static let unknown = "A family"
+
+    public static func of(_ name: String?) -> String {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? unknown : trimmed
+    }
+}
+
+/// A family that accepted one of this founder's invites to the
+/// neighborhood at `here` and is not in it yet, so the founder's app can
+/// approve it. Which family it is comes from its founder key and family
+/// id; its name is only a label, and an unnamed family is approved like a
+/// named one (Android `PendingAdmission`).
+public struct PendingAdmission: Equatable {
+    public let neighborhoodIdHex: String
+    public let founderHex: String
+    public let familyIdHex: String
+    public let label: String
+
+    public static func of(
+        outgoing: [FrontDoorInvite], here: String, members: [NeighborhoodMemberRow]
+    ) -> [PendingAdmission] {
+        outgoing.compactMap { invite in
+            // A founder may have several neighborhoods, and all their
+            // invites are in one list.
+            guard invite.foundingDataset == here,
+                  invite.status == "delivered" || invite.awaitsFounder,
+                  let founderHex = invite.invited_household_founder_pubkey?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !founderHex.isEmpty,
+                  let familyId = invite.invited_family_id?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !familyId.isEmpty,
+                  !members.contains(where: {
+                      $0.household_founder_pubkey
+                        .caseInsensitiveCompare(founderHex) == .orderedSame
+                  }) else {
+                return nil
+            }
+            return PendingAdmission(
+                neighborhoodIdHex: invite.neighborhood_id, founderHex: founderHex,
+                familyIdHex: familyId, label: FamilyLabel.of(invite.invited_household_name))
+        }
     }
 }
 
@@ -627,7 +675,7 @@ public enum HouseholdNameRules {
         return name.isEmpty ? nil : name
     }
 
-    /// True when the family still needs a name before founding.
+    /// True when the family has no name yet (founding offers to give it one).
     public static func needsName(currentName: String?) -> Bool {
         guard let currentName else { return true }
         return currentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -637,11 +685,13 @@ public enum HouseholdNameRules {
 /// What founding must do about the family name, decided before any
 /// request is sent. `saveThenFound` is the inline-naming path: the
 /// name the founder typed on the founding screen is saved to the box
-/// first, and founding only proceeds with the saved name.
+/// first, and founding proceeds with the saved name. A name is optional:
+/// a family with none founds as `foundUnnamed`, and neighbors see it as
+/// `FamilyLabel.unknown` until it names itself.
 public enum FoundingNamePlan: Equatable {
     case foundWithSavedName(String)
     case saveThenFound(String)
-    case refuseEmptyFamilyName
+    case foundUnnamed
 
     public static func plan(
         currentHouseholdName: String?, inlineFamilyName: String?
@@ -652,7 +702,7 @@ public enum FoundingNamePlan: Equatable {
                     .trimmingCharacters(in: .whitespacesAndNewlines))
         }
         guard let name = HouseholdNameRules.typed(inlineFamilyName ?? "") else {
-            return .refuseEmptyFamilyName
+            return .foundUnnamed
         }
         return .saveThenFound(name)
     }
