@@ -478,18 +478,54 @@ public enum PinnedNWTransport {
         let port = NWEndpoint.Port(rawValue: UInt16(url.port ?? 443)) ?? .https
         let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
         let wire = serialize(request, url: url, host: host)
-        let raw: Data = try await withThrowingTaskGroup(of: Data.self) { group in
+        return try parse(try await reply(to: wire, over: connection), url: url)
+    }
+
+    /// One request, one connection: however the request ends, its
+    /// connection is closed. Left open they pile up until iOS opens no
+    /// more, and then nothing this phone sends leaves it (Dec 25, 2026).
+    static func reply(
+        to wire: Data, over connection: NWConnection, timeout: Duration = .seconds(30)
+    ) async throws -> Data {
+        defer { connection.cancel() }
+        return try await withThrowingTaskGroup(of: Data.self) { group in
+            // Leaving the group cancels the other task, and waits for it.
+            defer { group.cancelAll() }
             group.addTask { try await exchange(connection: connection, wire: wire) }
             group.addTask {
-                try await Task.sleep(nanoseconds: 30_000_000_000)
-                connection.cancel()
+                try await Task.sleep(for: timeout)
                 throw URLError(.timedOut)
             }
-            let first = try await group.next()!
-            group.cancelAll()
-            return first
+            return try await group.next()!
         }
-        return try parse(raw, url: url)
+    }
+
+    /// The one answer of an exchange, whichever thread has it first and
+    /// whether or not anyone is waiting for it yet.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<Data, Error>?
+        private var waiting: CheckedContinuation<Data, Error>?
+
+        func give(_ new: Result<Data, Error>) {
+            lock.lock()
+            guard result == nil else { lock.unlock(); return }
+            result = new
+            let continuation = waiting
+            waiting = nil
+            lock.unlock()
+            continuation?.resume(with: new)
+        }
+
+        func wait() async throws -> Data {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                let known = result
+                if known == nil { waiting = continuation }
+                lock.unlock()
+                if let known { continuation.resume(with: known) }
+            }
+        }
     }
 
     private static func serialize(_ request: URLRequest, url: URL, host: String) -> Data {
@@ -512,39 +548,38 @@ public enum PinnedNWTransport {
     }
 
     private static func exchange(connection: NWConnection, wire: Data) async throws -> Data {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
-            var resumed = false
-            let resume = { (result: Result<Data, Error>) in
-                guard !resumed else { return }
-                resumed = true
-                cont.resume(with: result)
+        let answer = Answer()
+        @Sendable func pump(_ acc: Data) {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+                if error != nil { answer.give(.failure(URLError(.networkConnectionLost))); return }
+                let next = acc + (data ?? Data())
+                if isComplete { answer.give(.success(next)) } else { pump(next) }
             }
+        }
+        return try await withTaskCancellationHandler {
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
                     connection.send(content: wire, completion: .contentProcessed { error in
-                        if let error { resume(.failure(URLError(.networkConnectionLost))); return }
-                        func pump(_ acc: Data) {
-                            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
-                                if let error { resume(.failure(URLError(.networkConnectionLost))); return }
-                                let next = acc + (data ?? Data())
-                                if isComplete { resume(.success(next)) } else { pump(next) }
-                            }
-                        }
+                        if error != nil { answer.give(.failure(URLError(.networkConnectionLost))); return }
                         pump(Data())
                     })
                 case .failed(let error):
                     if error == NWError.tls(-9802) || "\(error)".contains("tls") {
-                        resume(.failure(URLError(.secureConnectionFailed)))
+                        answer.give(.failure(URLError(.secureConnectionFailed)))
                     } else {
-                        resume(.failure(URLError(.cannotConnectToHost)))
+                        answer.give(.failure(URLError(.cannotConnectToHost)))
                     }
                 case .cancelled:
-                    resume(.failure(URLError(.cancelled)))
+                    answer.give(.failure(URLError(.cancelled)))
                 default: break
                 }
             }
             connection.start(queue: .global(qos: .userInitiated))
+            return try await answer.wait()
+        } onCancel: {
+            answer.give(.failure(URLError(.cancelled)))
+            connection.cancel()
         }
     }
 
@@ -622,4 +657,8 @@ public final class PinnedURLSessionBox {
             configuration: TinyWebClient.makeBoxSessionConfiguration(),
             delegate: delegate, delegateQueue: nil)
     }
+
+    /// A session holds its delegate and itself until told it is done;
+    /// every copy of a client makes one.
+    deinit { session.finishTasksAndInvalidate() }
 }
