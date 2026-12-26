@@ -44,10 +44,10 @@ final class GroupTileTests: XCTestCase {
 
   func testTileTitlesCoverBothScopes() throws {
     let living = try livingRoomSlice(appSource("TinyWeb/UI/HouseViews.swift"))
-    XCTAssertTrue(living.contains("\"Bulletin Board\" : \"Family Chat\""))
+    XCTAssertTrue(living.contains("NeighborhoodPolicy.groupChatTitle : \"Family Chat\""))
     XCTAssertTrue(living.contains("model.isClanFamily"))
     // The no-bulletin empty states stay, one per scope.
-    XCTAssertTrue(living.contains("\"No Bulletin Yet\" : \"No Family Chat Yet\""))
+    XCTAssertTrue(living.contains("\"No Group Chat Yet\" : \"No Family Chat Yet\""))
   }
 
   func testBothHomeSurfacesReachTheTileRoom() throws {

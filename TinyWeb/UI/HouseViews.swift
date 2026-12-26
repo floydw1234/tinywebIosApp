@@ -481,10 +481,10 @@ struct LivingRoomView: View {
                 groupChatTile(bulletin: bulletin)
             } else {
                 ContentUnavailableView(
-                    model.isClanFamily ? "No Bulletin Yet" : "No Family Chat Yet",
+                    model.isClanFamily ? "No Group Chat Yet" : "No Family Chat Yet",
                     systemImage: "bubble.left.and.bubble.right.slash",
                     description: Text(model.isClanFamily
-                        ? "The neighborhood's box sets up the bulletin board. It will appear here once the box has it ready."
+                        ? "The neighborhood's box sets up the group chat. It will appear here once the box has it ready."
                         : "Your family box sets up the family chat. It will appear here once the box has it ready.")
                 )
                 .padding(.top, 24)
@@ -499,7 +499,7 @@ struct LivingRoomView: View {
     /// carrying the living-room badge until the chat is opened.
     /// One tile serves both scopes because this room does: at
     /// home it is the family chat, in a neighborhood the
-    /// Bulletin Board.
+    /// Group Chat.
     private func groupChatTile(bulletin: NodeGroup) -> some View {
         NavigationLink(value: model.destination(.group(bulletin.group_id))) {
             HStack(spacing: 8) {
@@ -520,7 +520,7 @@ struct LivingRoomView: View {
     }
 
     private var groupChatTileTitle: String {
-        model.isClanFamily ? "Bulletin Board" : "Family Chat"
+        model.isClanFamily ? NeighborhoodPolicy.groupChatTitle : "Family Chat"
     }
 
     private var tvCard: some View {

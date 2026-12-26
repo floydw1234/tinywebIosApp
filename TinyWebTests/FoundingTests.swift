@@ -1331,6 +1331,16 @@ final class FrontDoorAndBulletinTests: XCTestCase {
     func testNeighborhoodBulletinReadsAsBulletinBoard() {
         XCTAssertEqual(NeighborhoodPolicy.bulletinTitle(isClan: true), "Bulletin Board")
         XCTAssertEqual(NeighborhoodPolicy.bulletinTitle(isClan: false), "Living Room")
+        // The chat inside the board has its own name, whatever the
+        // box calls it. A family's chat and other groups keep theirs.
+        func title(_ name: String, bulletin: Bool, isClan: Bool) -> String {
+            NeighborhoodPolicy.title(of: NodeGroup(
+                group_id: "02", name: name, creator: "aa", created_at: 1,
+                members: ["aa"], bulletin: bulletin), isClan: isClan)
+        }
+        XCTAssertEqual(title("Bulletin Board", bulletin: true, isClan: true), "Group Chat")
+        XCTAssertEqual(title("Living Room", bulletin: true, isClan: false), "Living Room")
+        XCTAssertEqual(title("Garden club", bulletin: false, isClan: true), "Garden club")
     }
 
     /// Home state never carries management, even when the box

@@ -34,7 +34,7 @@ struct ChatView: View {
                             ForEach(model.messages.groups, id: \.group_id) { group in
                                 NavigationLink(value: ChatDestination.group(group.group_id)) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(group.name)
+                                        Text(NeighborhoodPolicy.title(of: group, isClan: model.isClanFamily))
                                         Text("\(group.members.count) members")
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
@@ -613,7 +613,7 @@ struct GroupThreadView: View {
             }
         }
         .background(AppBackground())
-        .navigationTitle(currentGroup.name)
+        .navigationTitle(NeighborhoodPolicy.title(of: currentGroup, isClan: model.isClanFamily))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showGroupMembers = true } label: {

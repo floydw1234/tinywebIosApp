@@ -294,6 +294,14 @@ public enum NeighborhoodPolicy {
         isClan ? "Bulletin Board" : "Living Room"
     }
 
+    /// The neighborhood's one shared chat, inside the Bulletin Board.
+    /// The box may still call it by the board's name.
+    public static let groupChatTitle = "Group Chat"
+
+    public static func title(of group: NodeGroup, isClan: Bool) -> String {
+        isClan && group.isBulletin ? groupChatTitle : group.name
+    }
+
     /// Membership management (invite, remove, withdraw,
     /// dissolve/forget) lives at the Front Door — join + founder
     /// inbox + membership — never on the home screen. The home

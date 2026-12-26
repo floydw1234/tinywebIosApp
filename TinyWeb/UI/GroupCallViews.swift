@@ -104,7 +104,7 @@ struct GroupCallOverlayView: View {
     private var title: String {
         if let groupId = model.groupCalls.groupCallGroupId,
            let group = model.messages.groups.first(where: { $0.group_id == groupId }) {
-            return group.name
+            return NeighborhoodPolicy.title(of: group, isClan: model.isClanFamily)
         }
         return "Group call"
     }

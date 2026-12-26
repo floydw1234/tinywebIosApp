@@ -30,9 +30,9 @@ ck("living: tile links via scope-aware group route",
 ck("living: tile carries living-room badge",
    "RoomBadge(count: model.badge(for: .livingRoom))" in living)
 ck("living: tile titles both scopes",
-   '"Bulletin Board" : "Family Chat"' in living and "model.isClanFamily" in living)
+   'NeighborhoodPolicy.groupChatTitle : "Family Chat"' in living and "model.isClanFamily" in living)
 ck("living: empty states kept",
-   '"No Bulletin Yet" : "No Family Chat Yet"' in living)
+   '"No Group Chat Yet" : "No Family Chat Yet"' in living)
 ck("living: hub no longer clears badge",
    "enterHouseRoom(.livingRoom)" not in living)
 ck("route: .group opens one GroupThreadView + clears badge",
