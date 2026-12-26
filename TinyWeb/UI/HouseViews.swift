@@ -977,6 +977,7 @@ struct FrontDoorView: View {
     private var familyDoorCards: some View {
         familiesCard
         joinOrSetUpCard
+        JoinWithLinkCard(model: model)
         if model.remoteInvites.remoteAddCan.may(.invite) {
             RemoteInviteFounderCard(model: model)
         }

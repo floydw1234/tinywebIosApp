@@ -102,7 +102,7 @@ struct RemoteInviteFounderCard: View {
             }
             Text("Tell them by voice, never in the link. The words cannot be shown again after you leave this screen — if lost, cancel and reissue.")
                 .font(.subheadline).foregroundStyle(.orange)
-            Text("Send them this link by text:")
+            Text("Send them this link. Tapping it opens Tinyweb, ready for the words:")
                 .font(.subheadline).bold()
             Text(link).font(.caption).lineLimit(3).textSelection(.enabled)
             HStack {
@@ -210,107 +210,133 @@ private struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// Joiner card on the pre-enrollment gate: paste a link, type
-/// the 3 words, see the invite preview, then join.
-struct RemoteJoinCard: View {
+/// The way in for someone who was sent a link: at the start gate, and
+/// at the Front Door of a phone already in a family.
+struct JoinWithLinkCard: View {
     @ObservedObject var model: AppModel
-    @State private var pastedLink: String = ""
-    @State private var word1: String = ""
-    @State private var word2: String = ""
-    @State private var word3: String = ""
-
-    private var words: [String] { [word1, word2, word3] }
-    private var wordsComplete: Bool {
-        words.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-    }
 
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Join with a link").font(.title3).bold()
-                Text("Paste the invite link you were sent, then type the 3 words you were told by voice.")
+                Text("If someone sent you an invite link, tap it, or paste it here.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                if model.joining.remoteJoinLink == nil {
-                    TextField("Paste the invite link", text: $pastedLink)
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button {
-                        model.joining.handleRemoteInviteText(pastedLink)
-                    } label: {
-                        Text("Use this link").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(pastedLink.trimmingCharacters(in: .whitespaces).isEmpty)
-                } else {
-                    Text("Type the 3 words").font(.subheadline).bold()
-                    HStack(spacing: 8) {
-                        wordField($word1)
-                        wordField($word2)
-                        wordField($word3)
-                    }
-                    if let preview = model.joining.remoteJoinPreview {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("This invite is for:")
-                                .font(.subheadline).bold()
-                            Text("Role: \(FamilyRole(wireValue: preview.role)?.displayName ?? preview.role)")
-                                .font(.subheadline)
-                            Text("Kind: \(RemoteInviteKind(rawValue: preview.membership_kind)?.displayName ?? preview.membership_kind)")
-                                .font(.subheadline)
-                            Text("Household: \(preview.household_id)")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        .padding(10)
-                        .background(Color.secondary.opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 10))
-                    } else if model.joining.remoteJoinPreviewFailed {
-                        Text("We could not read this invite with those words. You can still try joining — the family box will check the words.")
-                            .font(.subheadline).foregroundStyle(.orange)
-                    }
-                    Button {
-                        model.joining.previewRemoteJoin(words: words)
-                    } label: {
-                        Text("Check invite").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(!wordsComplete)
-                    TextField("Your name", text: Binding(
-                        get: { model.joining.displayNameDraft },
-                        set: { model.joining.displayNameDraft = $0 }))
-                        .textFieldStyle(.roundedBorder)
-                    if let error = model.joining.remoteJoinError {
-                        Text(error).font(.subheadline).foregroundStyle(.red)
-                    }
-                    Button {
-                        Task {
-                            await model.joining.submitRemoteRedeem(
-                                words: words, displayName: model.joining.displayNameDraft)
-                        }
-                    } label: {
-                        Text("Join").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(model.isLoading || !wordsComplete
-                              || model.joining.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-                    Button {
-                        model.joining.clearRemoteJoin()
-                        pastedLink = ""; word1 = ""; word2 = ""; word3 = ""
-                    } label: {
-                        Text("Start over").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
+                Button {
+                    model.joining.showsRemoteJoin = true
+                } label: {
+                    Label("Join with a link", systemImage: "link").frame(maxWidth: .infinity)
                 }
-                if model.joining.remoteJoinLink == nil, let error = model.joining.remoteJoinError {
-                    Text(error).font(.subheadline).foregroundStyle(.red)
-                }
+                .buttonStyle(.glass)
             }
         }
     }
+}
 
-    private func wordField(_ binding: Binding<String>) -> some View {
-        TextField("word", text: binding)
-            .textFieldStyle(.roundedBorder)
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
+/// Joining with a link and three words, over whatever the phone was
+/// showing. A tapped link arrives filled in.
+struct RemoteJoinSheet: View {
+    @ObservedObject var model: AppModel
+    @State private var pastedLink = ""
+    @State private var words = ""
+    @FocusState private var focus: Field?
+
+    private enum Field { case link, words, name }
+
+    private var wordCount: Int { RemoteInviteWords.split(words).count }
+    private var hasName: Bool {
+        !model.joining.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let link = model.joining.remoteJoinLink {
+                    joinSections(link)
+                } else {
+                    linkSection
+                }
+                if let error = model.joining.remoteJoinError {
+                    Text(error).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Join with a link")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        model.joining.clearRemoteJoin()
+                        model.joining.showsRemoteJoin = false
+                    }
+                    .disabled(model.isLoading)
+                }
+                if model.joining.remoteJoinLink != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Join", action: join)
+                            .disabled(model.isLoading || wordCount != 3 || !hasName)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(model.isLoading)
+        // Again when another link is tapped with this already up.
+        .task(id: model.joining.remoteJoinLink) {
+            words = ""
+            // The keyboard comes up only once the sheet has settled.
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            focus = model.joining.remoteJoinLink == nil ? .link : .words
+        }
+    }
+
+    private var linkSection: some View {
+        Section("Invite link") {
+            TextField("Paste the invite link", text: $pastedLink)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                .focused($focus, equals: .link)
+            Button("Use this link") { model.joining.handleRemoteInviteText(pastedLink) }
+                .disabled(pastedLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    @ViewBuilder
+    private func joinSections(_ link: RemoteInviteLink) -> some View {
+        Section {
+            LabeledContent("Family box", value: link.boxName ?? "Unknown")
+        } footer: {
+            if model.joining.isAlreadyOnInvitingBox {
+                Text("This phone is already in a family on this box. Joining again adds a second person.")
+                    .foregroundStyle(.orange)
+            }
+        }
+        Section {
+            TextField("Like: apple river stone", text: $words)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .keyboardType(.asciiCapable)
+                .submitLabel(.next)
+                .focused($focus, equals: .words)
+                .onSubmit { focus = .name }
+        } header: {
+            Text("The 3 words")
+        } footer: {
+            Text("The person who invited you has these. Ask them if you don't.")
+        }
+        Section("Your name") {
+            TextField("Your name", text: Binding(
+                get: { model.joining.displayNameDraft },
+                set: { model.joining.displayNameDraft = $0 }))
+                .textContentType(.givenName)
+                .focused($focus, equals: .name)
+        }
+    }
+
+    private func join() {
+        focus = nil
+        Task {
+            await model.joining.submitRemoteRedeem(
+                words: [words], displayName: model.joining.displayNameDraft)
+        }
     }
 }

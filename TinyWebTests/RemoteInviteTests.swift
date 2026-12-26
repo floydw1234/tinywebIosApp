@@ -46,15 +46,19 @@ final class RemoteInviteTests: XCTestCase {
                        "apple banana cherry")
         XCTAssertEqual(RemoteInviteWords.normalize(words: [" One", "TWO ", " three "]),
                        "one two three")
+        XCTAssertEqual(RemoteInviteWords.normalize("Apple, banana,cherry."), "apple banana cherry")
         XCTAssertEqual(RemoteInviteWords.normalize(""), "")
     }
 
     func testWordListResource() {
         let list = RemoteInviteWords.wordList
-        XCTAssertEqual(list.count, 2048, "embedded list must have exactly 2048 words")
-        XCTAssertEqual(Set(list).count, 2048)
+        // The same file as Android's, to the byte.
+        XCTAssertEqual(
+            Digests.sha256(Data((list.joined(separator: "\n") + "\n").utf8)).twHex,
+            "b7a35def5f54d75d1dd6fbfd0175b3731ef3755d378727d0b6c0dd2aeacf42c8")
+        XCTAssertEqual(Set(list).count, 816)
         for word in list {
-            XCTAssertTrue(word.range(of: #"^[a-z]{3,8}$"#, options: .regularExpression) != nil,
+            XCTAssertTrue(word.range(of: #"^[a-z]{2,9}$"#, options: .regularExpression) != nil,
                           "bad word: \(word)")
         }
         let picked = RemoteInviteWords.pick(from: list, indices: [0, 1, 2])
@@ -86,22 +90,32 @@ final class RemoteInviteTests: XCTestCase {
     }
 
     func testLinkBuildParse() throws {
-        let link = RemoteInviteLinkCodec.buildLink(
-            nodeBase: "https://box.example/api/",
-            inviteId: "000102030405060708090a0b0c0d0e0f",
-            sealedPayload: "abc_DEF-123")
-        XCTAssertEqual(link,
-            "https://box.example/api#/remote/000102030405060708090a0b0c0d0e0f/abc_DEF-123")
-        let parsed = try RemoteInviteLinkCodec.parse(link)
-        XCTAssertEqual(parsed.nodeBase, "https://box.example/api")
-        XCTAssertEqual(parsed.inviteId, "000102030405060708090a0b0c0d0e0f")
-        XCTAssertEqual(parsed.sealedPayload, "abc_DEF-123")
-        // Pasted link with surrounding whitespace parses the same.
-        XCTAssertEqual(try RemoteInviteLinkCodec.parse("  \(link)  "), parsed)
-        XCTAssertThrowsError(try RemoteInviteLinkCodec.parse("https://example.com/hello"))
-        XCTAssertThrowsError(try RemoteInviteLinkCodec.parse(""))
-        XCTAssertThrowsError(try RemoteInviteLinkCodec.parse(
-            "https://box.example/api#/remote/nothex/abc"))
+        let id = "000102030405060708090a0b0c0d0e0f"
+        let link = RemoteInviteLinkCodec.buildLink(nodeBase: "https://box.example/", inviteId: id)
+        XCTAssertEqual(link, "https://box.example/join#\(id)")
+        let box = RemoteInviteLink(nodeBase: "https://box.example", inviteId: id)
+        XCTAssertEqual(box.boxName, "box.example")
+        for same in [
+            link, "  \(link)\n", link.uppercased().replacingOccurrences(of: "HTTPS://BOX.EXAMPLE/JOIN", with: "https://box.example/join"),
+            "https://box.example/join/#\(id)", "https://box.example/join?utm=x#\(id)",
+            "tinyweb://join?box=https%3A%2F%2Fbox.example&invite=\(id)",
+            "tinyweb://join?box=https://box.example/&invite=\(id)",
+            // From an app before this one.
+            "https://box.example#/remote/\(id)/abc_DEF-123",
+        ] { XCTAssertEqual(try RemoteInviteLinkCodec.parse(same), box, same) }
+        // A family hosted under a name on someone's box.
+        XCTAssertEqual(
+            try RemoteInviteLinkCodec.parse("https://box.example/d/smiths/join#\(id)").nodeBase,
+            "https://box.example/d/smiths")
+        for bad in [
+            "", "https://example.com/hello", "https://box.example/join", "https://box.example/join#nothex",
+            "https://box.example/other#\(id)", "http://box.example/join#\(id)",
+            "https://home.tinyweb.win@evil.example/join#\(id)",
+            "tinyweb://join?box=http%3A%2F%2Fbox.example&invite=\(id)",
+            "tinyweb://join?box=https%3A%2F%2Fgood.example%40evil.example&invite=\(id)",
+            "tinyweb://join?invite=\(id)", "tinyweb://other?box=https%3A%2F%2Fbox.example&invite=\(id)",
+            "https://box.example#/remote/nothex/abc",
+        ] { XCTAssertThrowsError(try RemoteInviteLinkCodec.parse(bad), bad) }
     }
 
     // MARK: Client wire (mock transport, same style as other tests)

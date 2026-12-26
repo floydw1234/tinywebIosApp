@@ -114,17 +114,8 @@ final class JoiningModelTests: XCTestCase {
 
     // MARK: Joining with a link and three words
 
-    private func link() throws -> String {
-        let key = try RemoteInviteCrypto.wordKey(inviteIdHex: inviteId, words: words)
-        let hex = String(repeating: "ab", count: 32)
-        let sealed = try RemoteInviteCrypto.seal(
-            payload: RemoteSealedPayload(
-                invite_id: inviteId, household_id: hex, role: "user",
-                membership_kind: "helper", sponsor: hex, issuer: hex,
-                expires_at: 4_102_444_800, signature: hex + hex),
-            wordKey: key)
-        return RemoteInviteLinkCodec.buildLink(
-            nodeBase: "https://other.test/api", inviteId: inviteId, sealedPayload: sealed)
+    private func link() -> String {
+        RemoteInviteLinkCodec.buildLink(nodeBase: "https://other.test/api", inviteId: inviteId)
     }
 
     @MainActor
@@ -141,12 +132,8 @@ final class JoiningModelTests: XCTestCase {
         XCTAssertNil(model.joining.remoteJoinError)
         XCTAssertEqual(model.joining.remoteJoinLink?.inviteId, inviteId)
 
-        model.joining.previewRemoteJoin(words: ["not", "those", "words"])
-        XCTAssertTrue(model.joining.remoteJoinPreviewFailed)
-        XCTAssertNil(model.joining.remoteJoinPreview)
-        model.joining.previewRemoteJoin(words: words)
-        XCTAssertFalse(model.joining.remoteJoinPreviewFailed)
-        XCTAssertEqual(model.joining.remoteJoinPreview?.membership_kind, "helper")
+        XCTAssertTrue(model.joining.showsRemoteJoin, "a tapped link opens the screen")
+        XCTAssertFalse(model.joining.isAlreadyOnInvitingBox)
 
         await model.joining.submitRemoteRedeem(words: words, displayName: "  ")
         XCTAssertEqual(model.joining.remoteJoinError, "Enter your name.")
@@ -156,7 +143,6 @@ final class JoiningModelTests: XCTestCase {
 
         model.joining.clearRemoteJoin()
         XCTAssertNil(model.joining.remoteJoinLink)
-        XCTAssertNil(model.joining.remoteJoinPreview)
         XCTAssertNil(model.joining.remoteJoinError)
     }
 
@@ -164,10 +150,12 @@ final class JoiningModelTests: XCTestCase {
     func testARefusedLinkAddsNoFamilyAndSaysWhatTheBoxSaid() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
-        box.reply(to: "POST /enroll/remote-redeem", 403, #"{"error":"This invite has expired"}"#)
-        model.joining.handleRemoteInviteText(try link())
+        box.reply(to: "POST /enroll/remote-redeem", 403, #"{"error":"Remote invite expired"}"#)
+        model.joining.handleRemoteInviteText(link())
         await model.joining.submitRemoteRedeem(words: words, displayName: "Pat")
-        XCTAssertEqual(model.joining.remoteJoinError, "This invite has expired")
+        XCTAssertEqual(
+            model.joining.remoteJoinError,
+            "This invite has expired. Ask the person who invited you for a new one.")
         XCTAssertNotNil(model.joining.remoteJoinLink, "the link stays for another try")
         XCTAssertEqual(model.families.count, 1)
     }
@@ -181,9 +169,10 @@ final class JoiningModelTests: XCTestCase {
         box.reply(
             to: "POST /enroll/remote-redeem", 200,
             #"{"status":"approved","role":"user","membership_kind":"helper"}"#)
-        model.joining.handleRemoteInviteText(try link())
+        model.joining.handleRemoteInviteURL(try XCTUnwrap(URL(string: link())))
         model.joining.displayNameDraft = "Pat"
-        await model.joining.submitRemoteRedeem(words: words, displayName: " Pat ")
+        await model.joining.submitRemoteRedeem(
+            words: [" " + words.joined(separator: ",  ").uppercased() + ". "], displayName: " Pat ")
         XCTAssertNil(model.joining.remoteJoinError)
         let body = try XCTUnwrap(sent(box, "POST /enroll/remote-redeem").first)
         XCTAssertEqual(body["invite_id"] as? String, inviteId)
@@ -200,6 +189,27 @@ final class JoiningModelTests: XCTestCase {
         XCTAssertEqual(
             phone.model.activeFamily?.meta.memberPubkey, body["member_pubkey"] as? String)
         XCTAssertNil(model.joining.remoteJoinLink)
+        XCTAssertFalse(model.joining.showsRemoteJoin)
         XCTAssertEqual(model.joining.displayNameDraft, "")
+    }
+
+    /// What the box says when it refuses, and what the person reads.
+    @MainActor
+    func testARefusalSaysWhatToDo() {
+        func said(_ status: Int, _ text: String) -> String {
+            RemoteInvitesModel.joinRefusal(for: TinyWebClientError.node(status: status, message: text))
+        }
+        let ask = " Ask the person who invited you for a new one."
+        XCTAssertEqual(said(400, "Remote invite already used"), "This invite has already been used." + ask)
+        XCTAssertEqual(said(400, "Remote invite cancelled"), "This invite was cancelled." + ask)
+        XCTAssertEqual(said(400, "Remote invite expired"), "This invite has expired." + ask)
+        XCTAssertEqual(said(404, "Unknown remote invite"), "The family box doesn't know this invite." + ask)
+        let burned = "The words were wrong too many times, so this invite no longer works." + ask
+        XCTAssertEqual(said(400, "Remote invite burned after too many failed attempts; ask the founder to reissue"), burned)
+        XCTAssertEqual(said(401, "Wrong invite words. This invite has been burned after 5 failed attempts; ask the founder to reissue."), burned)
+        let wrong = "Those aren't the right words. Check them with the person who invited you."
+        XCTAssertEqual(said(401, "Wrong invite words (failed attempt 1 of 5)."), wrong + " You can try 4 more times.")
+        XCTAssertEqual(said(401, "Wrong invite words (failed attempt 4 of 5)."), wrong + " You can try 1 more time.")
+        XCTAssertEqual(said(429, "Daily remote enrollment cap reached"), "Daily remote enrollment cap reached")
     }
 }

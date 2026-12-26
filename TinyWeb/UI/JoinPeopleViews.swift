@@ -41,11 +41,9 @@ struct EnrollmentGateView: View {
                             }
                         } else if model.joining.entryRoute != nil {
                             NameCard(model: model)
-                        } else if model.joining.remoteJoinLink != nil {
-                            RemoteJoinCard(model: model)
                         } else {
                             EntryCard(model: model, onScan: { showEntryScanner = true })
-                            RemoteJoinCard(model: model)
+                            JoinWithLinkCard(model: model)
                             BackupRecoveryCard(model: model)
                         }
                     }

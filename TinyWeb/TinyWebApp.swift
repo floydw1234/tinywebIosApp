@@ -69,7 +69,23 @@ struct FamilyShell: View {
             set: { model.missedCalls.voiceNoteOffer = $0 })) { offer in
             VoiceNoteOfferSheet(model: model, offer: offer)
         }
-        .onOpenURL { url in model.joining.handleRemoteInviteURL(url) }
+        .sheet(isPresented: Binding(
+            get: { model.joining.showsRemoteJoin && model.storeFatalMessage == nil },
+            set: { model.joining.showsRemoteJoin = $0 })) {
+            RemoteJoinSheet(model: model)
+        }
+        // Both a tinyweb:// link and an https one Apple hands over.
+        .onOpenURL { openInvite($0) }
+    }
+
+    /// iOS shows one sheet at a time, so a scanner or a composer left
+    /// open would hide the join screen.
+    func openInvite(_ url: URL) {
+        let covered = model.joining.showsRemoteJoin ? nil : UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+            .first { $0.presentedViewController != nil }
+        guard let covered else { return model.joining.handleRemoteInviteURL(url) }
+        covered.dismiss(animated: false) { model.joining.handleRemoteInviteURL(url) }
     }
 }
 

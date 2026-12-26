@@ -21,6 +21,17 @@
 		<string>voip</string>
 		<string>remote-notification</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>win.tinyweb.tinyweb</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>tinyweb</string>
+			</array>
+		</dict>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>TWApiKey</key>

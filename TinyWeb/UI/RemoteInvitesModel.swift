@@ -45,6 +45,40 @@ public final class RemoteInvitesModel: ObservableObject, FeatureModel {
         return FriendlyError.message(for: error)
     }
 
+    /// Why a link and its words were refused, in plain words, for the
+    /// person joining.
+    static func joinRefusal(for error: Error) -> String {
+        let said = remoteBoxMessage(for: error)
+        let text = said.lowercased()
+        let askForNew = "Ask the person who invited you for a new one."
+        // The box burns an invite on the fifth wrong try, and that
+        // refusal also begins "Wrong invite words".
+        if text.contains("burned") {
+            return "The words were wrong too many times, so this invite no longer works. \(askForNew)"
+        }
+        if text.contains("wrong invite words") {
+            return "Those aren't the right words. Check them with the person who invited you."
+                + (triesLeft(in: text).map { " You can try \($0) more \($0 == 1 ? "time" : "times")." } ?? "")
+        }
+        if text.contains("already used") { return "This invite has already been used. \(askForNew)" }
+        if text.contains("cancelled") { return "This invite was cancelled. \(askForNew)" }
+        if text.contains("expired") { return "This invite has expired. \(askForNew)" }
+        if text.contains("unknown remote invite") {
+            return "The family box doesn't know this invite. \(askForNew)"
+        }
+        if text.contains("remote add is disabled") {
+            return "This family has turned off joining by link. Ask the person who invited you to turn it on."
+        }
+        return said
+    }
+
+    /// From "(failed attempt 2 of 5)".
+    private static func triesLeft(in text: String) -> Int? {
+        guard let match = text.firstMatch(of: /failed attempt (\d+) of (\d+)/),
+              let used = Int(match.1), let most = Int(match.2), most > used else { return nil }
+        return most - used
+    }
+
     public func loadRemoteInviteState() async {
         guard let client = signedClient else { return }
         isRemoteInviteBusy = true; defer { isRemoteInviteBusy = false }
@@ -62,12 +96,10 @@ public final class RemoteInvitesModel: ObservableObject, FeatureModel {
         do {
             let status = try await client.getRemoteInviteStatus()
             remoteInviteStatus = status.hasInvite ? status : nil
-            if let status = remoteInviteStatus, let sealed = status.sealed_payload,
-               let inviteId = status.invite_id,
+            if let inviteId = remoteInviteStatus?.invite_id,
                let nodeBase = host?.configuration.baseURL?.absoluteString {
                 remoteInviteLink = RemoteInviteLinkCodec.buildLink(
-                    nodeBase: nodeBase,
-                    inviteId: inviteId, sealedPayload: sealed)
+                    nodeBase: nodeBase, inviteId: inviteId)
             }
         } catch let error as TinyWebClientError where error.status == 404 {
             remoteInviteStatus = nil
@@ -152,8 +184,7 @@ public final class RemoteInvitesModel: ObservableObject, FeatureModel {
             remoteInviteWords = words
             if let nodeBase = host?.configuration.baseURL?.absoluteString {
                 remoteInviteLink = RemoteInviteLinkCodec.buildLink(
-                    nodeBase: nodeBase,
-                    inviteId: inviteIdHex, sealedPayload: sealed)
+                    nodeBase: nodeBase, inviteId: inviteIdHex)
             }
             remoteInviteStatus = RemoteInviteStatus(
                 invite_id: inviteIdHex, role: role.rawValue,

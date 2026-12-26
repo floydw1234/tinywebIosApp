@@ -134,8 +134,8 @@ final class PeopleAndInvitesModelTests: XCTestCase {
             signature: try TinyWebHex.decode(payload.signature), message: digest,
             publicKey: try TinyWebHex.decode(me)))
         XCTAssertEqual(words.count, 3)
-        XCTAssertNotNil(model.remoteInvites.remoteInviteLink)
         let id = try XCTUnwrap(model.remoteInvites.remoteInviteStatus?.invite_id)
+        XCTAssertEqual(model.remoteInvites.remoteInviteLink, "https://home.test/api/join#\(id)")
         XCTAssertEqual(body["invite_id"] as? String, id)
         XCTAssertFalse(box.sent.contains { sent in
             words.contains { String(decoding: sent.body, as: UTF8.self).contains("\"\($0)\"") }

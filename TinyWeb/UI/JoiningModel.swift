@@ -59,8 +59,8 @@ public final class JoiningModel: ObservableObject, FeatureModel {
     /// Joiner side: the parsed link waiting for words.
     @Published public var remoteJoinLink: RemoteInviteLink?
     @Published public var remoteJoinError: String?
-    @Published public private(set) var remoteJoinPreview: RemoteSealedPayload?
-    @Published public private(set) var remoteJoinPreviewFailed: Bool = false
+    /// The "Join with a link" screen is up, over whatever else is.
+    @Published public var showsRemoteJoin = false
 
     init() {
         presenceAdvertiser.$bluetoothState
@@ -472,14 +472,15 @@ public final class JoiningModel: ObservableObject, FeatureModel {
 
     // MARK: Joining with a link and three words
 
+    /// A tapped link opens the join screen, filled in. Nothing goes
+    /// to any box until the person taps Join.
     public func handleRemoteInviteURL(_ url: URL) {
         handleRemoteInviteText(url.absoluteString)
+        showsRemoteJoin = true
     }
 
     public func handleRemoteInviteText(_ raw: String) {
         remoteJoinError = nil
-        remoteJoinPreview = nil
-        remoteJoinPreviewFailed = false
         do {
             remoteJoinLink = try RemoteInviteLinkCodec.parse(raw)
         } catch {
@@ -491,31 +492,21 @@ public final class JoiningModel: ObservableObject, FeatureModel {
     public func clearRemoteJoin() {
         remoteJoinLink = nil
         remoteJoinError = nil
-        remoteJoinPreview = nil
-        remoteJoinPreviewFailed = false
     }
 
-    /// Local unseal preview. Failure sets `remoteJoinPreviewFailed`
-    /// but never blocks the redeem (the box counts the attempt).
-    public func previewRemoteJoin(words: [String]) {
-        guard let link = remoteJoinLink else { return }
-        remoteJoinPreview = nil
-        remoteJoinPreviewFailed = false
-        do {
-            let key = try RemoteInviteCrypto.wordKey(inviteIdHex: link.inviteId, words: words)
-            remoteJoinPreview = try RemoteInviteCrypto.unseal(
-                sealedPayload: link.sealedPayload, wordKey: key)
-        } catch {
-            remoteJoinPreviewFailed = true
-        }
+    /// The link names a box this phone is already in a family on, so
+    /// joining makes a second person there.
+    public var isAlreadyOnInvitingBox: Bool {
+        guard let base = remoteJoinLink?.nodeBase, let host else { return false }
+        return host.familyStore.families.contains { $0.isEnrolled && $0.nodeURLString == base }
     }
 
     public func submitRemoteRedeem(words: [String], displayName: String) async {
         guard let host, let link = remoteJoinLink else { return }
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { remoteJoinError = "Enter your name."; return }
-        let trimmedWords = words.map { $0.trimmingCharacters(in: .whitespaces) }
-        guard trimmedWords.count == 3, trimmedWords.allSatisfy({ !$0.isEmpty }) else {
+        let typed = RemoteInviteWords.split(words.joined(separator: " "))
+        guard typed.count == 3 else {
             remoteJoinError = "Enter all three words."
             return
         }
@@ -530,7 +521,7 @@ public final class JoiningModel: ObservableObject, FeatureModel {
         let tempStore = InMemoryEnrollmentStore()
         let tempManager = host.currentEnrollmentManager().managerForFamily(store: tempStore, nodeURL: nodeURL)
         do {
-            let wordKey = try RemoteInviteCrypto.wordKey(inviteIdHex: link.inviteId, words: trimmedWords)
+            let wordKey = try RemoteInviteCrypto.wordKey(inviteIdHex: link.inviteId, words: typed)
             _ = try tempManager.createIdentity(displayName: name, deviceLabel: label)
             let cert = try tempManager.buildDeviceCertificate()
             guard let meta = try tempStore.loadMeta() else { throw EnrollmentError.noIdentity }
@@ -542,15 +533,15 @@ public final class JoiningModel: ObservableObject, FeatureModel {
             var record = try host.newFamilyRecord(nodeURL: nodeURL, tempStore: tempStore, kind: nil)
             record.myMembershipKind = result.membership_kind
             try host.familyStore.addFamily(record, makeActive: false)
+            // The invite is used up, whatever happens next.
+            clearRemoteJoin()
+            showsRemoteJoin = false
             await host.switchFamily(id: record.id)
             if host.familyStore.activeFamilyId == record.id {
-                clearRemoteJoin()
                 displayNameDraft = ""
             }
         } catch {
-            // Box refusal text is shown verbatim (expired, used,
-            // cancelled, burned, wrong words).
-            remoteJoinError = RemoteInvitesModel.remoteBoxMessage(for: error)
+            remoteJoinError = RemoteInvitesModel.joinRefusal(for: error)
         }
     }
 }

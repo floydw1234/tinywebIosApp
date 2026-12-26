@@ -1,9 +1,9 @@
 import CryptoKit
 import Foundation
 
-/// Remote invites (founder create + joiner redeem). The link
-/// carries only sealed ciphertext; the 3 words travel by voice
-/// and derive the sealing key. See REPORT-rinvite.md.
+/// Remote invites (founder create + joiner redeem). The link names
+/// the box and the invite, nothing more; the 3 words travel by voice
+/// and only the box can check them. See REPORT-rinvite.md.
 
 public enum RemoteInviteKind: String, Codable, Equatable, CaseIterable {
     case resident
@@ -48,18 +48,24 @@ public struct RemoteSealedPayload: Codable, Equatable {
     }
 }
 
-/// One parsed remote link: `<node>#/remote/<invite_id>/<sealed>`.
+/// One parsed invite link: which box, and which invite on it.
 public struct RemoteInviteLink: Equatable {
     public var nodeBase: String?
     public var inviteId: String
-    public var sealedPayload: String
-    public init(nodeBase: String?, inviteId: String, sealedPayload: String) {
-        self.nodeBase = nodeBase; self.inviteId = inviteId; self.sealedPayload = sealedPayload
+    public init(nodeBase: String?, inviteId: String) {
+        self.nodeBase = nodeBase; self.inviteId = inviteId
+    }
+
+    /// The box as a person reads it: "home.tinyweb.win".
+    public var boxName: String? {
+        guard let nodeBase else { return nil }
+        return nodeBase.replacingOccurrences(of: "https://", with: "")
     }
 }
 
 public enum RemoteInviteWords {
-    /// Embedded 2048-word list (app resource `remote-words.txt`).
+    /// Embedded list of everyday words (app resource
+    /// `remote-words.txt`), the same file on Android.
     public static var wordList: [String] {
         if let cached = cachedList { return cached }
         let loaded = loadWordList()
@@ -77,11 +83,15 @@ public enum RemoteInviteWords {
         }.filter { !$0.isEmpty }
     }
 
-    /// Normalize: trim, lowercase, join with one space.
+    /// The words in what someone typed: capitals, commas and extra
+    /// spaces don't count.
+    public static func split(_ raw: String) -> [String] {
+        raw.split(whereSeparator: { !$0.isLetter }).map { $0.lowercased() }
+    }
+
+    /// Lowercase, joined with one space.
     public static func normalize(_ raw: String) -> String {
-        raw.split(whereSeparator: { $0.isWhitespace })
-            .map { $0.lowercased() }
-            .joined(separator: " ")
+        split(raw).joined(separator: " ")
     }
 
     public static func normalize(words: [String]) -> String {
@@ -237,44 +247,65 @@ public enum RemoteInviteCrypto {
 }
 
 public enum RemoteInviteLinkCodec {
-    public static func buildLink(nodeBase: String, inviteId: String, sealedPayload: String) -> String {
-        var base = nodeBase.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        return "\(base)#/remote/\(inviteId)/\(sealedPayload)"
+    /// `https://<box>/join#<invite_id>`. Never the sealed payload:
+    /// whoever holds that can try every set of words without the box.
+    public static func buildLink(nodeBase: String, inviteId: String) -> String {
+        "\(trimmed(nodeBase))/join#\(inviteId)"
     }
 
-    /// Parses a full link, a URL with the fragment, or a pasted
-    /// fragment. Throws `badLink` for anything else.
+    /// Reads a link in any of its forms, pasted or tapped. Throws
+    /// `badLink` for anything else.
+    /// - `https://<box>/join#<invite_id>`
+    /// - `tinyweb://join?box=<https address>&invite=<invite_id>`, from
+    ///   the "Open in Tinyweb" button on the box's own page
+    /// - `<box>#/remote/<invite_id>/<sealed>`, from older apps; the
+    ///   sealed part is not used
     public static func parse(_ raw: String) throws -> RemoteInviteLink {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw RemoteInviteError.badLink }
-        // Split node base from fragment when present.
-        var nodeBase: String?
-        var route = trimmed
-        if let hashIdx = trimmed.firstIndex(of: "#") {
-            let before = String(trimmed[..<hashIdx])
-            nodeBase = before.isEmpty ? nil : before
-            route = String(trimmed[trimmed.index(after: hashIdx)...])
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("tinyweb:") { return try parseAppLink(text) }
+        guard let hash = text.firstIndex(of: "#") else { throw RemoteInviteError.badLink }
+        // A link that passed through another app may have gained a query.
+        let base = trimmed(String(text[..<hash].prefix { $0 != "?" }))
+        let route = String(text[text.index(after: hash)...])
+        if route.hasPrefix("/remote/") {
+            let parts = route.dropFirst("/remote/".count).split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count >= 2, !parts[1].isEmpty else { throw RemoteInviteError.badLink }
+            return RemoteInviteLink(
+                nodeBase: base.isEmpty ? nil : base, inviteId: try inviteId(String(parts[0])))
         }
-        // Route should contain /remote/<id>/<sealed>
-        guard let marker = route.range(of: "/remote/") else {
-            throw RemoteInviteError.badLink
-        }
-        let rest = String(route[marker.upperBound...])
-        let parts = rest.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count >= 2 else { throw RemoteInviteError.badLink }
-        let inviteId = String(parts[0]).trimmingCharacters(in: .whitespaces).lowercased()
-        // Sealed payload may not contain '/', so join remainder is safe.
-        let sealed = parts.dropFirst().joined(separator: "/")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard RemoteInviteCrypto.isWellFormedInviteId(inviteId), !sealed.isEmpty else {
-            throw RemoteInviteError.badLink
-        }
-        // Strip any query suffix accidentally attached to node base.
-        if var nb = nodeBase, let q = nb.firstIndex(of: "?") {
-            nb = String(nb[..<q]); nodeBase = nb
-        }
-        return RemoteInviteLink(nodeBase: nodeBase, inviteId: inviteId, sealedPayload: sealed)
+        guard base.hasSuffix("/join") else { throw RemoteInviteError.badLink }
+        return RemoteInviteLink(
+            nodeBase: try box(String(base.dropLast("/join".count))), inviteId: try inviteId(route))
+    }
+
+    private static func parseAppLink(_ text: String) throws -> RemoteInviteLink {
+        guard let parts = URLComponents(string: text), parts.host?.lowercased() == "join",
+              let address = parts.queryItems?.first(where: { $0.name == "box" })?.value,
+              let invite = parts.queryItems?.first(where: { $0.name == "invite" })?.value
+        else { throw RemoteInviteError.badLink }
+        return RemoteInviteLink(nodeBase: try box(address), inviteId: try inviteId(invite))
+    }
+
+    /// A box's address and nothing else: https, and no name before an
+    /// "@" that would read as a different box.
+    private static func box(_ raw: String) throws -> String {
+        let address = trimmed(raw)
+        guard let parts = URLComponents(string: address), parts.scheme?.lowercased() == "https",
+              parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil else { throw RemoteInviteError.badLink }
+        return address
+    }
+
+    private static func inviteId(_ raw: String) throws -> String {
+        let id = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard RemoteInviteCrypto.isWellFormedInviteId(id) else { throw RemoteInviteError.badLink }
+        return id
+    }
+
+    private static func trimmed(_ raw: String) -> String {
+        var base = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        return base
     }
 }
 
