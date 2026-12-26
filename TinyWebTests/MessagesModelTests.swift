@@ -60,6 +60,25 @@ final class MessagesModelTests: XCTestCase {
         XCTAssertEqual(model.messages.directThread.count, 1)
     }
 
+    /// The box answers a chat with everything the two of you were both
+    /// on, group posts too. Those are locked with the group's key, so a
+    /// chat that showed them said they could not be decrypted.
+    @MainActor
+    func testGroupPostsStayOutOfAChatWithOnePerson() async throws {
+        let box = PretendBox()
+        let model = try await box.phone().model
+        _ = await model.messages.sendDirectMessage(to: friend, text: "hello")
+        let direct = try XCTUnwrap(submitted(box).first)
+        var post = direct
+        post.header.groupId = Data(repeating: 7, count: 16)
+        post.header.timestamp += 1
+        post.sessionId = Data(repeating: 8, count: 16)
+        box.answer("/messages/conversation", MessageList(messages: [post, direct]).encoded())
+        box.answer("/reactions", #"{"context":"c","reactions":[]}"#)
+        await model.messages.loadDirectThread(partnerHex: friend)
+        XCTAssertEqual(model.messages.directThread.map(\.text), ["hello"])
+    }
+
     @MainActor
     func testAConversationWithYourselfIsNotListed() async throws {
         let box = PretendBox()

@@ -115,7 +115,11 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             let messages = try await client.getConversation(
                 userPubkeyHex: me, withPubkeyHex: partnerHex
             )
-            let decoded = Messaging.decodeDirect(messages: messages, ourKeyPair: identity.member)
+            // The box sends every message the two of you were both on.
+            // A group's posts belong in the group, and only its key
+            // opens them.
+            let direct = messages.filter { $0.sessionId.isEmpty && ($0.header.groupId ?? Data()).isEmpty }
+            let decoded = Messaging.decodeDirect(messages: direct, ourKeyPair: identity.member)
             guard client === signedClient else { return }
             // Set the "current" pointer only on success, so a
             // failed load never shows the previous person's
