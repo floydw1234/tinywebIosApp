@@ -13,9 +13,10 @@ final class WebSigninTests: XCTestCase {
     private static let requestHex = String(repeating: "02", count: 16)
     private static let browserHex = String(repeating: "01", count: 32)
 
-    private static func code(box: String, label: String = "Chrome+on+Mac") -> String {
+    private static func code(box: String, label: String = "Chrome+on+Mac", scope: String? = nil) -> String {
         let encoded = box.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? box
         return "tinyweb://web-signin?box=\(encoded)&request=\(requestHex)&browser=\(browserHex)&label=\(label)"
+            + (scope.map { "&scope=\($0)" } ?? "")
     }
 
     // MARK: Protocol
@@ -28,6 +29,11 @@ final class WebSigninTests: XCTestCase {
             scope: "living-room-uploads", label: "Firefox on Linux",
             issuedAt: 1_800_000_000, expiresAt: 1_802_592_000)
         XCTAssertEqual(digest.twHex, "68ff548c0681cb8d2194c90d120bf47a849abd21a87a8c8193a8cc2f57716d7d")
+        let household = try WebSignin.passDigest(
+            memberPubkey: Data(repeating: 3, count: 32), browserPubkey: Data(repeating: 1, count: 32),
+            scope: WebSigninScope.household.rawValue, label: "Firefox on Linux",
+            issuedAt: 1_800_000_000, expiresAt: 1_802_592_000)
+        XCTAssertEqual(household.twHex, "8680ad89f89ffa16f8f5c96997f2268575551847c27e6cb686f15e85a265ca31")
     }
 
     func testASignInCodeNamesItsBoxRequestKeyAndLabel() throws {
@@ -39,6 +45,32 @@ final class WebSigninTests: XCTestCase {
         XCTAssertEqual(request.browserPubkeyHex, Self.browserHex)
         XCTAssertEqual(request.label, "Chrome on Mac")
         XCTAssertEqual(WebSignin.boxHost(request), "android.tinyweb.win")
+    }
+
+    func testACodeNamesWhatTheComputerMayDo() throws {
+        func scope(_ scope: String?) throws -> WebSigninScope? {
+            try XCTUnwrap(WebSignin.parse(Self.code(box: "https://node.test", scope: scope))).scope
+        }
+        XCTAssertEqual(try scope(nil), .livingRoomUploads)
+        XCTAssertEqual(try scope("living-room-uploads"), .livingRoomUploads)
+        XCTAssertEqual(try scope("household"), .household)
+        for unknown in ["", "everything", "Household", "household+", "household%00"] {
+            XCTAssertNil(try scope(unknown), unknown)
+        }
+        let bare = try XCTUnwrap(WebSignin.parse(Self.code(box: "https://node.test") + "&scope"))
+        XCTAssertNil(bare.scope)
+    }
+
+    func testSignedInComputersSayWhatTheyMayDo() throws {
+        func row(_ scope: String) throws -> String {
+            let pass = try JSONDecoder().decode(WebPassRow.self, from: Data(
+                "{\"browser_pubkey\":\"01\",\"label\":\"Mac\",\"issued_at\":1,\"expires_at\":2\(scope)}".utf8))
+            return WebSigninWords.row(pass, until: "May 1")
+        }
+        XCTAssertEqual(try row(#","scope":"household""#), "Kitchen, Game Room, Living Room and Photos · signed in until May 1")
+        XCTAssertEqual(try row(#","scope":"living-room-uploads""#), "Living Room uploads · signed in until May 1")
+        XCTAssertEqual(try row(#","scope":"new""#), "Signed in until May 1")
+        XCTAssertEqual(try row(""), "Signed in until May 1")
     }
 
     func testBrokenCodesAreNotRequests() {
@@ -153,6 +185,44 @@ final class WebSigninTests: XCTestCase {
         await model.webSignin.signOut(model.webSignin.passes[0])
         XCTAssertEqual(box.revokeBodies.first?["browser_pubkey"] as? String, Self.browserHex)
         XCTAssertTrue(model.webSignin.passes.isEmpty)
+    }
+
+    /// The whole house, with the question closed before the yes runs.
+    @MainActor
+    func testAHouseholdCodeSignsAHouseholdPass() async throws {
+        let box = StubBox()
+        let model = await enrolledModel(box: box)
+        model.handleSettingsScan(Self.code(box: "https://node.test", scope: "household"))
+        let asked = try XCTUnwrap(model.webSignin.pending)
+        XCTAssertTrue(box.approveBodies.isEmpty, "nothing reaches the box before the yes")
+        model.webSignin.cancel()
+        await model.webSignin.approve(asked)
+        XCTAssertEqual(box.approveBodies.count, 1)
+        let body = try XCTUnwrap(box.approveBodies.first)
+        XCTAssertEqual(body["scope"] as? String, "household")
+        let identity = try model.activeIdentity()
+        let digest = try WebSignin.passDigest(
+            memberPubkey: identity.member.publicKey, browserPubkey: try TinyWebHex.decode(Self.browserHex),
+            scope: "household", label: "Chrome on Mac",
+            issuedAt: 1_800_000_000, expiresAt: 1_800_000_000 + WebSignin.passSeconds)
+        let signature = try TinyWebHex.decode(try XCTUnwrap(body["signature"] as? String))
+        XCTAssertTrue(SodiumKit.verifyDetached(signature: signature, message: digest, publicKey: identity.member.publicKey))
+        XCTAssertEqual(model.webSignin.message, "Chrome on Mac is signed in. It can use the Kitchen, the Game Room, the Living Room and the photo wall for 30 days.")
+    }
+
+    @MainActor
+    func testACodeForMoreThanThisAppKnowsIsRefused() async throws {
+        let box = StubBox()
+        let model = await enrolledModel(box: box)
+        for scope in ["", "everything"] {
+            let raw = Self.code(box: "https://node.test", scope: scope)
+            model.handleSettingsScan(raw)
+            XCTAssertNil(model.webSignin.pending)
+            XCTAssertEqual(model.webSignin.message, WebSigninWords.unknownScope)
+            // Even a yes to it signs nothing.
+            await model.webSignin.approve(try XCTUnwrap(WebSignin.parse(raw)))
+        }
+        XCTAssertTrue(box.approveBodies.isEmpty)
     }
 
     @MainActor

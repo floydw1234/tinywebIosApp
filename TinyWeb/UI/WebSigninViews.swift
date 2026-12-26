@@ -21,7 +21,7 @@ struct WebSigninCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Sign in on a computer").font(.title3).bold()
-                Text("Open the Living Room upload page on a computer, then scan the code it shows. The computer can add movies and shows for 30 days. It can't read messages.")
+                Text("Open your family's TinyWeb page on a computer, then scan the code it shows. You'll see what the computer is asking to do before you say yes. A computer can never read messages or let anyone into the family.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Button {
                     showScanner = true
@@ -35,8 +35,8 @@ struct WebSigninCard: View {
                 ForEach(signin.passes) { pass in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(pass.label.isEmpty ? "A computer" : pass.label)
-                            Text("Signed in until \(Self.day(pass.expires_at))")
+                            Text(WebSigninWords.name(pass.label))
+                            Text(WebSigninWords.row(pass, until: Self.day(pass.expires_at)))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -53,18 +53,56 @@ struct WebSigninCard: View {
                 onUnavailable: { model.showError($0) }
             )
         }
-        .alert(
-            "Sign in on a computer?",
-            isPresented: Binding(
-                get: { signin.pending != nil },
-                set: { if !$0 { signin.cancel() } }
-            ),
-            presenting: signin.pending
-        ) { request in
-            Button("Sign in") { Task { await signin.approve(request) } }
-            Button("Cancel", role: .cancel) { signin.cancel() }
-        } message: { request in
-            Text("\(request.label.isEmpty ? "A computer" : request.label) wants to sign in as you until \(Self.day(signin.now() + WebSignin.passSeconds)). It can add movies and shows to the Living Room. It can't read your messages. Only say yes if you just opened the sign-in page on a computer in front of you.")
+        .sheet(item: Binding(
+            get: { signin.pending },
+            set: { if $0 == nil { signin.cancel() } }
+        )) { request in
+            WebSigninQuestion(
+                request: request, family: familyName,
+                until: Self.day(signin.now() + WebSignin.passSeconds),
+                onYes: { Task { await signin.approve(request) } },
+                onCancel: { signin.cancel() })
+        }
+    }
+
+    private var familyName: String {
+        model.activeFamily.map { model.householdDisplayName(for: $0) } ?? "your family"
+    }
+}
+
+/// What a computer is asking for, before anything is signed.
+struct WebSigninQuestion: View {
+    let request: WebSigninRequest
+    let family: String
+    let until: String
+    let onYes: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Sign in on a computer?").font(.title2).bold()
+                    .accessibilityAddTraits(.isHeader)
+                Text(WebSigninWords.asks(request, family: family, until: until))
+                // A code with an unknown scope is refused before this.
+                if let scope = request.scope {
+                    Text(WebSigninWords.can(scope))
+                    Text(WebSigninWords.cannot(scope))
+                }
+                Text(WebSigninWords.onlyIfYou).bold()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) {
+                Button(action: onYes) { Text("Sign in").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+                Button(role: .cancel, action: onCancel) { Text("Cancel").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.large)
+            .padding(24)
         }
     }
 }

@@ -1,11 +1,24 @@
 import Foundation
 
+/// What a web pass lets a computer do. The box holds it to that.
+public enum WebSigninScope: String, Equatable {
+    /// Adding movies and shows to the Living Room, nothing else.
+    case livingRoomUploads = "living-room-uploads"
+    /// What this member does in the Kitchen, the Game Room, the Living
+    /// Room and on the photo wall.
+    case household
+}
+
 /// A browser asking to be let in, as its QR code names it.
-public struct WebSigninRequest: Equatable {
+public struct WebSigninRequest: Equatable, Identifiable {
     public let box: String
     public let requestIdHex: String
     public let browserPubkeyHex: String
     public let label: String
+    /// Nil when the code asks for something this app does not know,
+    /// which is never signed.
+    public let scope: WebSigninScope?
+    public var id: String { requestIdHex }
 }
 
 /// A browser this member let in and has not taken back
@@ -15,8 +28,13 @@ public struct WebPassRow: Equatable, Decodable, Identifiable {
     public let label: String
     public let issued_at: UInt64
     public let expires_at: UInt64
+    /// As the box wrote it: a computer whose scope this app does not
+    /// know can still be signed out.
+    public let scope: String?
     public var id: String { browser_pubkey }
 }
+
+public enum WebSigninError: Error, Equatable { case unknownScope }
 
 struct WebPassList: Decodable {
     let passes: [WebPassRow]
@@ -26,13 +44,12 @@ struct WebPassList: Decodable {
 /// module; the page's utils/webSignin.ts; Android's WebSignin).
 /// The computer shows a QR code naming its box, a request and its
 /// own key. This phone, which alone holds the member key, signs a
-/// web pass for exactly that key: thirty days of adding to the
-/// Living Room, nothing else. The phone never connects to an
+/// web pass for exactly that key and the scope the code names, for
+/// thirty days. The phone never connects to an
 /// address the QR names; the box only tells which family the
 /// computer is signing into.
 public enum WebSignin {
     public static let qrPrefix = "tinyweb://web-signin?"
-    public static let scope = "living-room-uploads"
     public static let passSeconds: UInt64 = 30 * 24 * 60 * 60
     static let maxLabelBytes = 80
 
@@ -47,6 +64,8 @@ public enum WebSignin {
         guard text.hasPrefix(qrPrefix) else { return nil }
         var fields: [String: String] = [:]
         for pair in text.dropFirst(qrPrefix.count).split(separator: "&") {
+            // A scope without a value is an unknown one, not a missing one.
+            if pair == "scope" { fields["scope"] = "" }
             guard let at = pair.firstIndex(of: "="), at != pair.startIndex else { continue }
             func decode(_ s: Substring) -> String? {
                 String(s).replacingOccurrences(of: "+", with: " ").removingPercentEncoding
@@ -64,7 +83,10 @@ public enum WebSignin {
               !label.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               origin(box) != nil
         else { return nil }
-        return WebSigninRequest(box: box, requestIdHex: request, browserPubkeyHex: browser, label: label)
+        // A computer that names no scope is the upload page.
+        let scope = fields["scope"].map(WebSigninScope.init(rawValue:)) ?? .livingRoomUploads
+        return WebSigninRequest(
+            box: box, requestIdHex: request, browserPubkeyHex: browser, label: label, scope: scope)
     }
 
     private static func isHex(_ text: String, bytes: Int) -> Bool {
@@ -115,6 +137,7 @@ public enum WebSignin {
     public static func approveBody(
         identity: TinyWebIdentity, request: WebSigninRequest, issuedAt: UInt64
     ) throws -> [String: Any] {
+        guard let scope = request.scope?.rawValue else { throw WebSigninError.unknownScope }
         let expiresAt = issuedAt + passSeconds
         let digest = try passDigest(
             memberPubkey: identity.member.publicKey,
