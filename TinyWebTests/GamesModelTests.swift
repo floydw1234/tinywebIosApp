@@ -245,18 +245,24 @@ final class GamesModelTests: XCTestCase {
     }
 
     @MainActor
-    func testTheCrazyEightsSaltStaysOnThisPhoneAndIsShownOnceBothAreIn() async throws {
+    func testTheCrazyEightsSaltIsLockedInOnItsOwnStaysOnThisPhoneAndIsShownOnceBothAreIn() async throws {
         let box = Box()
         let (model, me) = try await makeModel(box)
         let setout = row(0, "setout", by: me, game: "crazyeights", players: [me, other])
         box.records = [setout]
         await model.gameRoom.refreshGames()
+        // Nothing posts until the game is open.
         XCTAssertNil(model.gameRoom.crazySalt(gameIdHex: table))
-        await model.gameRoom.commitCrazyEights(game: try XCTUnwrap(model.gameRoom.games.first))
+        XCTAssertTrue(try box.posted().isEmpty)
+        // Nobody presses anything: opening the game locks the salt in.
+        model.gameRoom.openGame(table)
+        try await eventually("committed") { try !box.posted().isEmpty }
+        model.gameRoom.stopGamePolling()
         let salt = try XCTUnwrap(model.gameRoom.crazySalt(gameIdHex: table))
         let gameId = try TinyWebHex.decode(table)
         let mine = CrazyEights.saltCommitment(gameId: gameId, member: try TinyWebHex.decode(me), salt: salt)
-        XCTAssertEqual(try box.posted().map(\.payload), [CrazyEights.encodeCommit(mine)])
+        // Asking again before the box shows the commit reuses the same salt.
+        XCTAssertTrue(try box.posted().allSatisfy { $0.payload == CrazyEights.encodeCommit(mine) })
 
         let theirs = CrazyEights.saltCommitment(
             gameId: gameId, member: try TinyWebHex.decode(other), salt: Data(repeating: 7, count: 32))
@@ -266,9 +272,10 @@ final class GamesModelTests: XCTestCase {
             row(2, "move", by: other, payload: CrazyEights.encodeCommit(theirs)),
         ]
         model.gameRoom.openGame(table)
-        try await eventually("revealed") { try box.posted().count > 1 }
+        try await eventually("revealed") {
+            try box.posted().contains { $0.payload == CrazyEights.encodeReveal(salt) }
+        }
         model.gameRoom.stopGamePolling()
-        XCTAssertEqual(try box.posted()[1].payload, CrazyEights.encodeReveal(salt))
     }
 
     /// A screen that shows the model must hear when a game changes.

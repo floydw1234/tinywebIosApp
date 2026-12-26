@@ -88,6 +88,21 @@ public enum CrazyEights {
         return Digests.sha256(buf)
     }
 
+    /// A new stock from the discard pile under its top card,
+    /// when the stock runs out. The order is the shuffle of
+    /// SHA256("TWRESHUFFLE\0" ‖ deck seed ‖ the cards, in pile
+    /// order): nobody chooses it, both phones compute the same
+    /// one, and each reshuffle differs because the pile it
+    /// comes from does. Byte-for-byte the Android reshuffle.
+    public static func reshuffled(deckSeed: Data, cards: [Int]) -> [Int] {
+        var buf = Data("TWRESHUFFLE\u{0}".utf8)
+        buf.append(deckSeed)
+        buf.append(contentsOf: cards.map { UInt8($0) })
+        let order = shuffledDeck(seed: Digests.sha256(buf))
+        let keep = Set(cards)
+        return order.filter { keep.contains($0) }
+    }
+
     /// Can this card be played on the current suit / top rank?
     public static func canPlay(card: Int, currentSuit: Int, topRank: Int) -> Bool {
         isEight(card) || suit(of: card) == currentSuit || rank(of: card) == topRank
@@ -115,6 +130,10 @@ public struct CrazyEightsState: Equatable {
     public var bothRevealed: Bool { salts[0] != nil && salts[1] != nil }
     public var topCard: Int? { discard.last }
     public var topRank: Int { discard.last.map { CrazyEights.rank(of: $0) } ?? -1 }
+
+    /// Drawing is possible while the stock has cards, or the
+    /// pile under the top card can be shuffled into a new one.
+    public var canDraw: Bool { !stock.isEmpty || discard.count > 1 }
 
     /// Cards the seat may legally play right now.
     public func playableCards(seat: Int) -> [Int] {
@@ -178,12 +197,21 @@ public struct CrazyEightsState: Equatable {
             turnSeat = 1 - seat
             return true
         case 4:
-            guard bothRevealed, topCard != nil, !stock.isEmpty,
+            guard bothRevealed, topCard != nil, canDraw,
                   playableCards(seat: seat).isEmpty
             else { return false }
+            if stock.isEmpty {
+                // The top card stays; the rest of the pile becomes the stock.
+                let seed = CrazyEights.deckSeed(gameId: gameId, salt0: salts[0]!, salt1: salts[1]!)
+                stock = CrazyEights.reshuffled(deckSeed: seed, cards: Array(discard.dropLast()))
+                discard = [discard.last!]
+            }
             hands[seat].append(stock.removeFirst())
             consecutivePasses = 0
             return true
+        // Passing stays legal on an empty stock, as it always
+        // was, so recorded games fold as they did; the boards
+        // offer it only when there is nothing left to shuffle.
         case 5:
             guard bothRevealed, topCard != nil, stock.isEmpty,
                   playableCards(seat: seat).isEmpty

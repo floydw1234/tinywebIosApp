@@ -116,6 +116,38 @@ final class CrazyEightsTests: XCTestCase {
                                seat: 0, gameId: gameIdData, players: players))
     }
 
+    func testAnEmptyStockIsRefilledFromThePileUnderTheTopCard() {
+        var s = dealtState()
+        // ♣4 in hand, nothing in the stock, ♥8 on top of three older cards.
+        s.hands[0] = [42]
+        s.stock = []
+        s.discard = [3, 16, 29, 20]
+        s.turnSeat = 0
+        XCTAssertTrue(s.canDraw)
+        XCTAssertTrue(s.apply(payload: CrazyEights.encodeDraw(),
+                              seat: 0, gameId: gameIdData, players: players))
+        XCTAssertEqual(s.discard, [20])
+        XCTAssertEqual(s.currentSuit, 1)
+        XCTAssertEqual(s.turnSeat, 0)
+        XCTAssertEqual(s.stock.count, 2)
+        let seed = CrazyEights.deckSeed(gameId: gameIdData, salt0: salt0, salt1: salt1)
+        XCTAssertEqual(CrazyEights.reshuffled(deckSeed: seed, cards: [3, 16, 29]), [s.hands[0][1]] + s.stock)
+    }
+
+    func testWithNothingLeftToShuffleTheDrawIsRefusedAndThePlayerPasses() {
+        var s = dealtState()
+        s.hands[0] = [42]
+        s.stock = []
+        s.discard = [20]
+        s.turnSeat = 0
+        XCTAssertFalse(s.canDraw)
+        XCTAssertFalse(s.apply(payload: CrazyEights.encodeDraw(),
+                               seat: 0, gameId: gameIdData, players: players))
+        XCTAssertTrue(s.apply(payload: CrazyEights.encodePass(),
+                              seat: 0, gameId: gameIdData, players: players))
+        XCTAssertEqual(s.turnSeat, 1)
+    }
+
     // MARK: - Fold
 
     private func row(

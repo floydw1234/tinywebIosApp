@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Security
 import os
 
 /// What the game room needs from the family it belongs to.
@@ -362,26 +363,6 @@ public final class GamesModel: ObservableObject, FeatureModel {
         return salt
     }
 
-    /// Lock in a fresh salt: store it locally, then post its
-    /// commitment hash. The salt itself stays secret until
-    /// both sides are locked in.
-    public func commitCrazyEights(game: FoldedGame) async {
-        guard let meHex = myPubkeyHex,
-              let member = try? TinyWebHex.decode(meHex),
-              let gid = try? TinyWebHex.decode(game.gameIdHex) else { return }
-        guard let familyId = activeFamilyId else {
-            // Committing without a stored salt would strand the
-            // game (the reveal could never be posted): abort here.
-            Self.log.error("Crazy Eights salt not stored: no active family")
-            return
-        }
-        let salt = Data((0..<32).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
-        UserDefaults.standard.set(salt.twHex, forKey: FamilyStateManifest.crazySaltKey(
-            familyId: familyId, gameIdHex: game.gameIdHex))
-        let hash = CrazyEights.saltCommitment(gameId: gid, member: member, salt: salt)
-        await postCrazyAction(game: game, payload: CrazyEights.encodeCommit(hash))
-    }
-
     public func playCrazyCard(game: FoldedGame, card: Int, declaredSuit: Int?) async {
         await postCrazyAction(
             game: game,
@@ -397,19 +378,47 @@ public final class GamesModel: ObservableObject, FeatureModel {
         await postCrazyAction(game: game, payload: CrazyEights.encodePass())
     }
 
-    /// Once both salts are locked in, revealing mine is
-    /// safe — neither side can change theirs anymore — so
-    /// the phone posts the reveal on its own during the
-    /// game refresh. Returns true when it posted, so the
-    /// caller leaves the finish record for the next poll.
+    /// The shuffle runs itself while the game is open: this
+    /// phone locks in a fresh salt (kept only here, under the
+    /// family's key, the same key `crazySalt` reads) and posts
+    /// its commitment; once both are locked in, revealing it is
+    /// safe (neither side can change theirs anymore), so it
+    /// posts the reveal. A salt stored before a commit that never
+    /// landed is reused, never replaced, so the commitment always
+    /// matches what this phone will reveal. Returns true when it
+    /// posted, so the caller leaves the finish record for the
+    /// next poll.
     public func maybeCrazyEightsDuties(game: FoldedGame) async -> Bool {
-        guard let ce = game.crazyEights,
+        guard let ce = game.crazyEights, ce.cheatSeat == nil,
               let meHex = myPubkeyHex,
               let mySeat = game.players.firstIndex(where: {
                   $0.caseInsensitiveCompare(meHex) == .orderedSame
-              }),
-              ce.commits[0] != nil, ce.commits[1] != nil,
-              ce.salts[mySeat] == nil,
+              }) else { return false }
+        if ce.commits[mySeat] == nil {
+            guard let familyId = activeFamilyId,
+                  let member = try? TinyWebHex.decode(meHex),
+                  let gid = try? TinyWebHex.decode(game.gameIdHex) else { return false }
+            let salt: Data
+            if let kept = crazySalt(gameIdHex: game.gameIdHex) {
+                salt = kept
+            } else {
+                var fresh = Data(count: 32)
+                let status = fresh.withUnsafeMutableBytes {
+                    SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!)
+                }
+                guard status == errSecSuccess else {
+                    Self.log.error("Crazy Eights salt not made: no secure random bytes")
+                    return false
+                }
+                UserDefaults.standard.set(fresh.twHex, forKey: FamilyStateManifest.crazySaltKey(
+                    familyId: familyId, gameIdHex: game.gameIdHex))
+                salt = fresh
+            }
+            let hash = CrazyEights.saltCommitment(gameId: gid, member: member, salt: salt)
+            await postCrazyAction(game: game, payload: CrazyEights.encodeCommit(hash))
+            return true
+        }
+        guard !ce.commits.contains(nil), ce.salts[mySeat] == nil,
               let salt = crazySalt(gameIdHex: game.gameIdHex) else { return false }
         await postCrazyAction(game: game, payload: CrazyEights.encodeReveal(salt))
         return true
