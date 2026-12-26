@@ -237,12 +237,12 @@ struct JoinWithLinkCard: View {
 struct RemoteJoinSheet: View {
     @ObservedObject var model: AppModel
     @State private var pastedLink = ""
-    @State private var words = ""
+    @State private var words = InviteWordBoxes()
+    @State private var wordsFocusRequest = 0
     @FocusState private var focus: Field?
 
-    private enum Field { case link, words, name }
+    private enum Field { case link, name }
 
-    private var wordCount: Int { RemoteInviteWords.split(words).count }
     private var hasName: Bool {
         !model.joining.displayNameDraft.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -272,7 +272,7 @@ struct RemoteJoinSheet: View {
                 if model.joining.remoteJoinLink != nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Join", action: join)
-                            .disabled(model.isLoading || wordCount != 3 || !hasName)
+                            .disabled(model.isLoading || !words.isComplete || !hasName)
                     }
                 }
             }
@@ -280,11 +280,15 @@ struct RemoteJoinSheet: View {
         .interactiveDismissDisabled(model.isLoading)
         // Again when another link is tapped with this already up.
         .task(id: model.joining.remoteJoinLink) {
-            words = ""
+            words = InviteWordBoxes()
             // The keyboard comes up only once the sheet has settled.
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            focus = model.joining.remoteJoinLink == nil ? .link : .words
+            if model.joining.remoteJoinLink == nil {
+                focus = .link
+            } else {
+                wordsFocusRequest += 1
+            }
         }
     }
 
@@ -311,13 +315,7 @@ struct RemoteJoinSheet: View {
             }
         }
         Section {
-            TextField("Like: apple river stone", text: $words)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .keyboardType(.asciiCapable)
-                .submitLabel(.next)
-                .focused($focus, equals: .words)
-                .onSubmit { focus = .name }
+            InviteWordsField(boxes: $words, focusRequest: wordsFocusRequest)
         } header: {
             Text("The 3 words")
         } footer: {
@@ -334,9 +332,12 @@ struct RemoteJoinSheet: View {
 
     private func join() {
         focus = nil
+        // The word boxes are UIKit's, so `focus` doesn't cover them.
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         Task {
             await model.joining.submitRemoteRedeem(
-                words: [words], displayName: model.joining.displayNameDraft)
+                words: words.words, displayName: model.joining.displayNameDraft)
         }
     }
 }
