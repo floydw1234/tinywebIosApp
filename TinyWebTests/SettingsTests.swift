@@ -74,7 +74,17 @@ final class SettingsTests: XCTestCase {
                 return (200, Data("{\"member_pubkey\":\"\(member)\",\"device_pubkey\":\"\(device)\"}".utf8))
             }
             if path.hasSuffix("/enroll/begin") {
-                return (200, Data(#"{"status":"pending","code":"pair42","expires_at":4102444800}"#.utf8))
+                // Like the box: the answer names the keys it holds.
+                guard let body = request.httpBody,
+                      let fields = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                      let member = fields["member_pubkey"] as? String,
+                      let device = fields["device_pubkey"] as? String else {
+                    return (400, Data(#"{"error":"bad begin body"}"#.utf8))
+                }
+                return (200, Data("""
+                    {"status":"pending","code":"pair42","expires_at":4102444800,\
+                    "member_pubkey":"\(member)","device_pubkey":"\(device)"}
+                    """.utf8))
             }
             if path.hasSuffix("/enroll/status") {
                 return (200, Data(#"{"status":"pending","expires_at":4102444800}"#.utf8))
