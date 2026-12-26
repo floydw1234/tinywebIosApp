@@ -199,7 +199,7 @@ final class HouseFeaturesModelTests: XCTestCase {
         XCTAssertFalse(model.needsAction(in: .kitchen), "not for someone who cannot confirm")
         model.choreChart.take(Listed(rows: [chore("awaiting_confirmation")], can: Capabilities([.manage])))
         XCTAssertTrue(model.needsAction(in: .kitchen))
-        model.enterHouseRoom(.kitchen)
+        model.sawKitchen()
         XCTAssertTrue(model.needsAction(in: .kitchen), "looking is not doing")
         model.choreChart.take(Listed(rows: [chore("done")], can: Capabilities([.manage])))
         XCTAssertFalse(model.needsAction(in: .kitchen))

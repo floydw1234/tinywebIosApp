@@ -40,6 +40,8 @@ public final class PhoneModel: ObservableObject {
     var isInBackground: () -> Bool = { UIApplication.shared.applicationState == .background }
     /// Family models by family id, made on first use.
     private var models: [String: AppModel] = [:]
+    /// Looks for news while the app is open.
+    private(set) lazy var newsWatch = NewsWatch(phone: self)
 
     public convenience init() { self.init(first: AppModel()) }
 
@@ -163,6 +165,7 @@ public final class PhoneModel: ObservableObject {
         } else {
             model = AppModel(gateAfter: model)
         }
+        if let familyId = model.familyId { setNews(false, familyId: familyId) }
         model.enterScreen()
         noticesSeenOnScreen()
     }
@@ -251,23 +254,90 @@ public final class PhoneModel: ObservableObject {
             // What this person may do could have changed meanwhile.
             model.refreshPermissions()
             let shown = model
-            Task { await shown.refreshNeededActions() }
+            Task { await shown.refreshNews() }
         }
         model.wakes.setAppActive(active)
         for other in models.values where other !== model { other.wakes.setAppActive(active) }
         if active {
             if !enrolledFamilies.isEmpty { noticeCenter?.askPermission() }
             noticesSeenOnScreen()
+            // What happened elsewhere while no push got through.
+            let others = enrolledFamilies.filter { $0.id != model.familyId }
+            Task { for other in others { _ = await takeNotices(of: familyModel(for: other), familyId: other.id) } }
+            newsWatch.start()
+        } else {
+            newsWatch.stop()
         }
     }
 
     // MARK: Notices
 
+    /// Whether something happened in a family since it was last on
+    /// screen, for its dot in the list of families.
+    func hasNews(familyId: String) -> Bool {
+        noticeDefaults.bool(forKey: FamilyStateManifest.newsWaitingKey(familyId: familyId))
+    }
+
+    private func setNews(_ waiting: Bool, familyId: String) {
+        guard hasNews(familyId: familyId) != waiting else { return }
+        let key = FamilyStateManifest.newsWaitingKey(familyId: familyId)
+        if waiting { noticeDefaults.set(true, forKey: key) } else { noticeDefaults.removeObject(forKey: key) }
+        // The list of families is drawn from the one on screen.
+        model.objectWillChange.send()
+    }
+
+    /// The enrolled family on screen, while the app is open.
+    private var familyOnScreen: (id: String, model: AppModel)? {
+        guard voIPPushManager.isAppActive, model.storeFatalMessage == nil,
+              let id = model.familyId, enrolledFamilies.contains(where: { $0.id == id })
+        else { return nil }
+        return (id, model)
+    }
+
+    /// One small request: has anything happened here? Only then is
+    /// what the dots show read again. New photos have no notices, so
+    /// their list is read each time.
+    func checkFamilyOnScreen(readAll: Bool) async {
+        guard let shown = familyOnScreen else { return }
+        let news = await takeNotices(of: shown.model, familyId: shown.id) ?? []
+        guard shown.model === model else { return }
+        if readAll || !news.isEmpty {
+            await shown.model.refreshNews()
+        } else {
+            await shown.model.photoWall.refreshPhotoPosts()
+        }
+    }
+
+    func refreshFamilyOnScreen() async { await familyOnScreen?.model.refreshNews() }
+
+    /// One small request to each other family, told as a push would
+    /// have been. The first answer a family ever gives only says where
+    /// its list is.
+    func checkOtherFamilies() async {
+        for other in enrolledFamilies where other.id != model.familyId {
+            guard voIPPushManager.isAppActive else { return }
+            let isFirst = !hasAsked(familyId: other.id)
+            let notices = await takeNotices(of: familyModel(for: other), familyId: other.id) ?? []
+            guard !isFirst, other.id != model.familyId else { continue }
+            notices.forEach { noticeCenter?.show($0, familyId: other.id) }
+        }
+    }
+
+    private func hasAsked(familyId: String) -> Bool {
+        noticeDefaults.object(forKey: FamilyStateManifest.noticesSeenKey(familyId: familyId)) != nil
+    }
+
     /// A push said that something happened, not what or in which
     /// family. Every family's box is asked, all at once so that one
     /// that cannot be reached delays nobody. The family on screen
-    /// shows its news itself.
+    /// shows its news itself, whether or not its box could say more.
     func handleNotice() async {
+        async let shown: Void = refreshFamilyOnScreen()
+        await tellNews()
+        await shown
+    }
+
+    private func tellNews() async {
         guard let noticeCenter, model.storeFatalMessage == nil else { return }
         let families = enrolledFamilies.map { (id: $0.id, model: familyModel(for: $0)) }
         let isAppActive = voIPPushManager.isAppActive
@@ -328,6 +398,10 @@ public final class PhoneModel: ObservableObject {
         let after = (noticeDefaults.object(forKey: key) as? NSNumber)?.int64Value
         guard let answer = await family.wakes.fetchNotices(after: after) else { return nil }
         noticeDefaults.set(NSNumber(value: answer.latest), forKey: key)
+        // Forgotten, or opened, while its box was answering.
+        if after != nil, !answer.notices.isEmpty, familyId != model.familyId, familyStore.record(id: familyId) != nil {
+            setNews(true, familyId: familyId)
+        }
         return answer.notices
     }
 

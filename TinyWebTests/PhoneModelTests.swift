@@ -320,6 +320,37 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(shade.cleared, [nil, nil])
     }
 
+    /// The list of families marks one where something happened, until
+    /// it is opened, whether a push or the open app found out.
+    @MainActor
+    func testAnotherFamilysNewsMarksItUntilItIsOpened() async throws {
+        let boxes = Boxes()
+        let (phone, a, b) = try twoFamilyPhone(boxes)
+        await phone.model.bootstrap()
+        let shade = Shade()
+        phone.noticeCenter = shade
+        phone.noticeDefaults = try XCTUnwrap(UserDefaults(suiteName: "tw-notices-\(UUID().uuidString)"))
+        phone.voIPPushManager.isAppActive = true
+        boxes.setNotices([1], host: "node-a.test")
+        boxes.setNotices([6], host: "node-b.test")
+        await phone.newsWatch.look()
+        XCTAssertFalse(phone.hasNews(familyId: a.id), "it is on screen")
+        XCTAssertFalse(phone.hasNews(familyId: b.id), "the first answer only says where the list is")
+        XCTAssertEqual(shade.shown, [])
+        boxes.setNotices([6, 7], host: "node-b.test")
+        await phone.newsWatch.look()
+        XCTAssertTrue(phone.model.hasNews(familyId: b.id))
+        XCTAssertEqual(shade.shown, ["node-b.test 7"], "told as a push would have")
+
+        await phone.switchFamily(id: b.id)
+        XCTAssertFalse(phone.hasNews(familyId: b.id))
+        await phone.handleNotice()
+        XCTAssertFalse(phone.hasNews(familyId: b.id), "seen stays seen")
+        boxes.setNotices([1, 2], host: "node-a.test")
+        await phone.handleNotice()
+        XCTAssertTrue(phone.hasNews(familyId: a.id))
+    }
+
     /// Both tokens go to every family's box.
     @MainActor
     func testTheNoticeTokenReachesEveryFamily() async throws {

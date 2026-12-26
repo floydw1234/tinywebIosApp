@@ -93,6 +93,7 @@ struct SettingsView: View {
                                     }
                                 }
                                 Spacer()
+                                FamilyNewsDot(shown: model.hasNews(familyId: family.id))
                                 if family.id == model.activeFamilyId {
                                     Label("Active", systemImage: "checkmark.circle.fill")
                                         .font(.subheadline)

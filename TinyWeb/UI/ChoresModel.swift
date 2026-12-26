@@ -27,7 +27,7 @@ public final class ChoresModel: ObservableObject, FeatureModel {
     /// Fetches `GET /chores`. A failure keeps the last-good chart
     /// and records `choresError` — the chart must show itself
     /// unavailable in plain words, never as "no chores".
-    public func loadChores() async {
+    public func loadChores(quietly: Bool = false) async {
         guard !isClanFamily else { return } // house-only route
         guard let client = signedClient else { return }
         do {
@@ -38,6 +38,7 @@ public final class ChoresModel: ObservableObject, FeatureModel {
             choresError = nil
         } catch {
             guard client === signedClient else { return }
+            guard !quietly else { return }
             choresError = FriendlyError.message(for: error)
             RefreshStepContext.record(error: error, message: nil)
         }

@@ -77,7 +77,11 @@ struct HouseView: View {
                 if model.users.isEmpty { await model.refreshAll() }
                 model.refreshHouseBadges()
             }
-            .onAppear { model.refreshHouseBadges(); model.gameRoom.stopGamePolling() }
+            // Also on the way back from a room.
+            .onAppear {
+                model.refreshHouseBadges(); model.gameRoom.stopGamePolling()
+                if !model.users.isEmpty { Task { await model.refreshNews() } }
+            }
             .navigationDestination(for: HouseDestination.self) { destination in
                 routedView(destination)
             }
@@ -287,6 +291,21 @@ struct NeighborhoodActionDot: View {
     }
 }
 
+/// Something happened in another family; gone once it is opened.
+struct FamilyNewsDot: View {
+    let shown: Bool
+
+    var body: some View {
+        if shown {
+            Circle()
+                .fill(Color.red)
+                .frame(width: 11, height: 11)
+                .accessibilityElement()
+                .accessibilityLabel("Something new")
+        }
+    }
+}
+
 /// Something here waits for you; gone once it is done.
 struct ActionDot: View {
     let shown: Bool
@@ -338,12 +357,6 @@ struct HouseRoomView: View {
         case .group(let groupId):
             if let group = model.messages.groups.first(where: { $0.group_id == groupId }) {
                 GroupThreadView(model: model, group: group)
-                    // Opening a group from the House is entering
-                    // the living room for badge purposes: the
-                    // living-room badge counts group messages, so
-                    // it clears here, where the chat is read, not
-                    // on the living-room hub that only links to it.
-                    .onAppear { model.enterHouseRoom(.livingRoom) }
             } else {
                 ContentUnavailableView(
                     "Group Unavailable", systemImage: "person.3.slash",
@@ -461,6 +474,8 @@ struct LivingRoomView: View {
         }
         .navigationTitle(NeighborhoodPolicy.bulletinTitle(isClan: model.isClanFamily))
         .task { await model.photoWall.refreshPhotoPosts() }
+        // Also on the way back from a chat.
+        .onAppear { Task { await model.refreshNews() } }
     }
 
     private var rooms: some View {
@@ -496,7 +511,7 @@ struct LivingRoomView: View {
     /// The group chat as a tile, mirroring `photoWallTile`: a
     /// link into the one chat surface (`GroupThreadView`, via
     /// the House `.group` route the other groups already use),
-    /// carrying the living-room badge until the chat is opened.
+    /// carrying its own badge until the chat is read.
     /// One tile serves both scopes because this room does: at
     /// home it is the family chat, in a neighborhood the
     /// Group Chat.
@@ -506,7 +521,7 @@ struct LivingRoomView: View {
                 Image(systemName: "bubble.left.and.bubble.right")
                 Text(groupChatTileTitle).bold()
                 Spacer()
-                RoomBadge(count: model.badge(for: .livingRoom))
+                RoomBadge(count: model.badge(for: .group(bulletin.group_id)))
                 Image(systemName: "chevron.right")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -557,11 +572,14 @@ struct LivingRoomView: View {
                 HStack(spacing: 8) {
                     ForEach(model.houseLayout.otherGroups, id: \.group_id) { group in
                         NavigationLink(value: model.destination(.group(group.group_id))) {
-                            Label(group.name, systemImage: "person.3")
-                                .font(.subheadline)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .glassEffect(.regular, in: Capsule())
+                            HStack(spacing: 4) {
+                                Label(group.name, systemImage: "person.3")
+                                    .font(.subheadline)
+                                RoomBadge(count: model.badge(for: .group(group.group_id)))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .glassEffect(.regular, in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -597,8 +615,7 @@ struct BedroomView: View {
         }
         .background(AppBackground())
         .navigationTitle(door?.name ?? model.userName(forPubkeyHex: partnerHex))
-        .onAppear { model.enterHouseRoom(.bedroom(partnerHex)) }
-        .fullScreenCover(isPresented: $showChat) {
+        .fullScreenCover(isPresented: $showChat, onDismiss: { Task { await model.refreshNews() } }) {
             NavigationStack {
                 DirectThreadView(model: model, partnerHex: partnerHex)
                     .toolbar {
@@ -606,7 +623,6 @@ struct BedroomView: View {
                             Button("Done") { showChat = false }
                         }
                     }
-                    .onAppear { model.enterHouseRoom(.bedroom(partnerHex)) }
             }
         }
     }
@@ -714,7 +730,8 @@ struct KitchenView: View {
         }
         .background(AppBackground())
         .navigationTitle(model.isClanFamily ? "Events" : "Kitchen")
-        .onAppear { model.enterHouseRoom(.kitchen) }
+        .onAppear { model.sawKitchen() }
+        .onChange(of: model.calendar.events) { model.sawKitchen() }
         .task { if !model.isClanFamily { await model.choreChart.loadChores() } }
     }
 
@@ -960,7 +977,6 @@ struct FrontDoorView: View {
             .nameStepSheet(model: model)
         }
         .navigationTitle("Front Door")
-        .onAppear { model.enterHouseRoom(.frontDoor) }
         // Again when the box's answer about this person arrives or changes.
         .task(id: model.houseCan) { await model.frontDoor.loadFrontDoor() }
         .sheet(isPresented: $showEntryScanner) {
@@ -1024,6 +1040,7 @@ struct FrontDoorView: View {
                                 }
                             }
                             Spacer()
+                            FamilyNewsDot(shown: model.hasNews(familyId: family.id))
                             if family.id == model.activeFamilyId {
                                 Label("Active", systemImage: "checkmark.circle.fill")
                                     .font(.subheadline)
@@ -1070,6 +1087,5 @@ struct UtilityRoomView: View {
     var body: some View {
         SettingsView(model: model, embedded: true)
             .navigationTitle("Utility Room")
-            .onAppear { model.enterHouseRoom(.utilityRoom) }
     }
 }

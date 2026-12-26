@@ -11,6 +11,8 @@ public enum HouseRoomID: Hashable, Equatable {
     case frontDoor
     case utilityRoom
     case bedroom(String) // member pubkey hex
+    /// One group's chat inside the living room, which counts them all.
+    case group(String) // group id hex
 
     /// Stable fragment used in the last-entered storage key.
     public var storageKey: String {
@@ -21,6 +23,7 @@ public enum HouseRoomID: Hashable, Equatable {
         case .frontDoor: return "frontDoor"
         case .utilityRoom: return "utilityRoom"
         case .bedroom(let pubkeyHex): return "bedroom-\(pubkeyHex)"
+        case .group(let groupId): return "group-\(groupId)"
         }
     }
 
@@ -32,6 +35,7 @@ public enum HouseRoomID: Hashable, Equatable {
         case .frontDoor: return "Front Door"
         case .utilityRoom: return "Utility Room"
         case .bedroom: return "Bedroom"
+        case .group: return "Group Chat"
         }
     }
 }
@@ -89,15 +93,20 @@ public final class HouseBadgeStore {
         return Date(timeIntervalSince1970: value)
     }
 
-    /// Stamps every listed room that has no stored time with
-    /// `now`. Returns true when anything was initialized.
+    /// Stamps every listed room that has no stored time. The first
+    /// time for a family that is `now`, so its history is not news.
+    /// A room that turns up later (someone joined, a group was made)
+    /// starts where the living room did, so what was sent there before
+    /// this phone knew of it is new. Returns true when anything was
+    /// initialized.
     @discardableResult
     public func ensureInitialized(
         familyId: String, rooms: [HouseRoomID], now: Date = Date()
     ) -> Bool {
         var changed = false
+        let start = lastEntered(familyId: familyId, room: .livingRoom) ?? now
         for room in rooms where lastEntered(familyId: familyId, room: room) == nil {
-            defaults.set(now.timeIntervalSince1970, forKey: key(familyId: familyId, room: room))
+            defaults.set(start.timeIntervalSince1970, forKey: key(familyId: familyId, room: room))
             changed = true
         }
         return changed
@@ -119,6 +128,16 @@ public final class HouseBadgeStore {
     /// because nothing is newer than the entry time.
     public func markEntered(familyId: String, room: HouseRoomID, at date: Date = Date()) {
         defaults.set(date.timeIntervalSince1970, forKey: key(familyId: familyId, room: room))
+    }
+
+    /// Everything in the room up to `timestamp` has been seen. Never
+    /// goes back, so what was seen cannot be new again.
+    @discardableResult
+    func markSeen(familyId: String, room: HouseRoomID, through timestamp: UInt64) -> Bool {
+        let seen = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        if let before = lastEntered(familyId: familyId, room: room), before >= seen { return false }
+        markEntered(familyId: familyId, room: room, at: seen)
+        return true
     }
 
     /// Forgets every stored time for one family (used in tests).

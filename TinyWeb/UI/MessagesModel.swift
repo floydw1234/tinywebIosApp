@@ -38,6 +38,7 @@ protocol MessagesHost: FeatureHost {
     var housePath: [HouseDestination] { get set }
     var chatPath: [ChatDestination] { get set }
     func closeGroup(_ groupId: String)
+    func sawHouseRoom(_ room: HouseRoomID, through newest: UInt64?)
     var groupCalls: GroupCallsModel { get }
 }
 
@@ -121,6 +122,9 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             // messages under the new name.
             selectedPartnerHex = partnerHex
             directThread = decoded
+            host?.sawHouseRoom(
+                .bedroom(partnerHex),
+                through: decoded.filter { !$0.isMine }.map(\.message.header.timestamp).max())
             await loadReactions(context: partnerHex)
         } catch {
             guard client === signedClient else { return }
@@ -293,6 +297,8 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             selectedGroupId = group.group_id
             groupThread = items
             groupLoads[group.group_id] = .loaded
+            host.sawHouseRoom(
+                .group(group.group_id), through: items.filter { !$0.isMine }.map(\.timestamp).max())
             await host.groupCalls.refreshGroupCallNotes()
             await loadReactions(context: group.group_id)
         } catch {

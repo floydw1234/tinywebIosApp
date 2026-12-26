@@ -130,7 +130,7 @@ public enum FeatureRegistry {
         _ room: HouseRoomID, config: FamilyConfig, isEnrolled: Bool
     ) -> Bool {
         switch room {
-        case .bedroom, .livingRoom:
+        case .bedroom, .livingRoom, .group:
             return isLivingRoomVisible(config: config, isEnrolled: isEnrolled)
         case .kitchen:
             return isKitchenVisible(config: config, isEnrolled: isEnrolled)

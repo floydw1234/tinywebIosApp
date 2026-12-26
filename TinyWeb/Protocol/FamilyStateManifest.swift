@@ -34,6 +34,11 @@ public enum FamilyStateManifest {
         "notices.seen.v1.\(familyId)"
     }
 
+    /// Something happened in this family since it was last on screen.
+    static func newsWaitingKey(familyId: String) -> String {
+        "notices.waiting.v1.\(familyId)"
+    }
+
     // MARK: Game secrets (Crazy Eights salt; battleship salt+fleet)
 
     /// Owner-keyed Crazy Eights salt key. Game ids are lowercase hex
@@ -214,6 +219,7 @@ public enum FamilyStateManifest {
             forKey: AnnouncementDismissStore(defaults: defaults).key(familyId: familyId))
         defaults.removeObject(forKey: joinedLobbyKey(familyId: familyId))
         defaults.removeObject(forKey: noticesSeenKey(familyId: familyId))
+        defaults.removeObject(forKey: newsWaitingKey(familyId: familyId))
         let badgePrefix = HouseBadgeStore(defaults: defaults).keyPrefix(familyId: familyId)
         let missedPrefix = MissedCallStore(defaults: defaults).keyPrefix(familyId: familyId)
         // Badge keys of its neighborhoods already share the family's

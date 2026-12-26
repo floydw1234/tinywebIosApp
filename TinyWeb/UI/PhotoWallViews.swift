@@ -160,6 +160,8 @@ struct PhotoWallFeedView: View {
             await model.photoWall.refreshPhotoPosts()
             model.photoWall.markPhotoWallSeen()
         }
+        // One that arrives while the wall is open has been seen too.
+        .onChange(of: model.photoWall.wallPosts) { model.photoWall.markPhotoWallSeen() }
         .refreshable { await model.photoWall.refreshPhotoPosts() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

@@ -124,6 +124,8 @@ public final class GamesModel: ObservableObject, FeatureModel {
         }
     }
 
+    var isPolling: Bool { gamePollTask != nil }
+
     public func stopGamePolling() {
         gamePollTask?.cancel()
         gamePollTask = nil

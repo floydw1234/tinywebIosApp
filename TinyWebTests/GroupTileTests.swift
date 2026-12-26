@@ -35,7 +35,7 @@ final class GroupTileTests: XCTestCase {
     XCTAssertTrue(living.contains("groupChatTile(bulletin: bulletin)"))
     XCTAssertTrue(living.contains("private func groupChatTile(bulletin: NodeGroup)"))
     XCTAssertTrue(living.contains("NavigationLink(value: model.destination(.group(bulletin.group_id)))"))
-    XCTAssertTrue(living.contains("RoomBadge(count: model.badge(for: .livingRoom))"))
+    XCTAssertTrue(living.contains("RoomBadge(count: model.badge(for: .group(bulletin.group_id)))"))
     XCTAssertTrue(living.contains("groupChatTileTitle"))
     XCTAssertFalse(
       living.contains("GroupThreadView(model: model, group: bulletin)"),
@@ -90,9 +90,10 @@ final class GroupTileTests: XCTestCase {
     let views = try appSource("TinyWeb/UI/HouseViews.swift")
     let living = try livingRoomSlice(views)
     XCTAssertFalse(
-      living.contains("enterHouseRoom(.livingRoom)"),
+      living.contains("sawHouseRoom"),
       "entering the hub must no longer clear the badge the tile carries")
-    XCTAssertTrue(views.contains(".onAppear { model.enterHouseRoom(.livingRoom) }"))
+    let messages = try appSource("TinyWeb/UI/MessagesModel.swift")
+    XCTAssertTrue(messages.contains("host.sawHouseRoom(\n                .group(group.group_id)"))
   }
 
   // MARK: The layout rule the tile keys off

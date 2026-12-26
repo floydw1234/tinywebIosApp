@@ -211,6 +211,10 @@ public final class AppModel: ObservableObject {
     /// The in-flight `refreshAll`, if any: a second call while one
     /// is running awaits it instead of starting a competing chain.
     private var inFlightRefresh: Task<Void, Never>?
+    private var newsRefresh: Task<Void, Never>?
+    private var newsArrived = false
+    /// People and groups looked up because of a message from them.
+    private var roomsAskedFor: Set<String> = []
 
     /// Certificate/pin refusal, however it surfaces. Checked
     /// before any retryable classification: `Client.transportError`
@@ -682,6 +686,7 @@ public final class AppModel: ObservableObject {
     /// families, which `PhoneModel` owns.
     public func switchFamily(id: String) async { await phone?.switchFamily(id: id) }
     public func forgetFamily(id: String) async { await phone?.forgetFamily(id: id) }
+    func hasNews(familyId: String) -> Bool { phone?.hasNews(familyId: familyId) ?? false }
 
     // MARK: Neighborhood models
 
@@ -1025,10 +1030,15 @@ public final class AppModel: ObservableObject {
     public var allHouseRooms: [HouseRoomID] {
         [.livingRoom, .kitchen, .frontDoor, .utilityRoom, .gameRoom]
             + users.map { HouseRoomID.bedroom($0.pubkey) }
+            + messages.groups.map { HouseRoomID.group($0.group_id) }
     }
 
+    /// The living room holds the group chats and the photo wall.
     public func badge(for room: HouseRoomID) -> Int {
-        houseBadges[room] ?? 0
+        let count = houseBadges[room] ?? 0
+        guard room == .livingRoom, FeatureRegistry.isPhotoWallVisible(
+            config: roomVisibilityConfig, isEnrolled: hasEnrolledFamily) else { return count }
+        return count + photoWall.unseenPhotoCount
     }
 
     /// Whether something in this room waits for this person. Unlike a
@@ -1044,7 +1054,7 @@ public final class AppModel: ObservableObject {
         case .frontDoor:
             return !isClanFamily && (lettingIn.pendingJoiner != nil
                 || frontDoor.frontDoorInboxViewModel.needsAnswer)
-        case .livingRoom, .utilityRoom, .bedroom:
+        case .livingRoom, .utilityRoom, .bedroom, .group:
             return false
         }
     }
@@ -1057,17 +1067,51 @@ public final class AppModel: ObservableObject {
         await lettingIn.checkForJoiners()
         for membership in activeFamilyNeighborhoodMemberships {
             await neighborhoodModel(hoodBaseURLString: membership.hoodBaseURLString)?
-                .calendar.loadEvents(quietly: true)
+                .calendar.loadEvents(quietly: true, allAnswers: false)
         }
     }
 
-    /// Reads again everything the dots show, when the app comes back
-    /// to the screen. Chores come with `refreshPermissions`.
-    func refreshNeededActions() async {
+    /// Reads again everything the dots and badges show, saying nothing
+    /// of a failure: nobody asked, and the next look tries again. One
+    /// at a time; news that arrives meanwhile is read right after.
+    func refreshNews() async {
+        newsArrived = true
+        if newsRefresh == nil {
+            newsRefresh = Task { [weak self] in
+                while let self, self.newsArrived {
+                    self.newsArrived = false
+                    await self.readNews()
+                }
+                self?.newsRefresh = nil
+            }
+        }
+        await newsRefresh?.value
+    }
+
+    private func readNews() async {
+        await loadHouseRecentMessages(quietly: true)
+        await photoWall.refreshPhotoPosts()
+        await calendar.loadEvents(quietly: true, allAnswers: false)
+        refreshHouseBadges()
         guard !isClanFamily else { return }
-        await gameRoom.refreshGames()
-        await calendar.loadEvents(quietly: true)
+        // The room itself reads its games every few seconds.
+        if !gameRoom.isPolling { await gameRoom.refreshGames() }
+        await choreChart.loadChores(quietly: true)
         await loadDoorAndNeighborhoodActions()
+    }
+
+    /// Someone new wrote, or a group this phone has not heard of: its
+    /// room is needed to show that. Asked once for each.
+    private func loadRoomsOfNewSenders() async {
+        let groups = Set(houseRecentMessages.compactMap { $0.header.groupId?.twHex })
+            .subtracting(messages.groups.map(\.group_id)).subtracting(roomsAskedFor)
+        let people = Set(houseRecentMessages.filter { $0.header.groupId == nil }
+            .map { $0.header.senderPubkey.twHex })
+            .subtracting(users.map(\.pubkey)).subtracting(roomsAskedFor)
+        roomsAskedFor.formUnion(groups)
+        roomsAskedFor.formUnion(people)
+        if !groups.isEmpty { await messages.loadGroups() }
+        if !people.isEmpty { await loadUsers() }
     }
 
     /// Recomputes every room badge from loaded data. First run
@@ -1089,39 +1133,55 @@ public final class AppModel: ObservableObject {
                     partnerPubkeyHex: door.pubkeyHex, myPubkeyHex: myPubkeyHex),
                 since: since)
         }
-        let livingSince = houseBadgeStore.lastEntered(familyId: familyId, room: .livingRoom)
-        var livingTimestamps: [UInt64] = []
         for group in messages.groups {
-            livingTimestamps += HouseBadges.groupTimestamps(
-                messages: houseRecentMessages, groupId: group.group_id,
-                myPubkeyHex: myPubkeyHex)
+            let room = HouseRoomID.group(group.group_id)
+            let new = HouseBadges.countNew(
+                timestamps: HouseBadges.groupTimestamps(
+                    messages: houseRecentMessages, groupId: group.group_id,
+                    myPubkeyHex: myPubkeyHex),
+                since: houseBadgeStore.lastEntered(familyId: familyId, room: room))
+            badges[room] = new
+            badges[.livingRoom, default: 0] += new
         }
-        badges[.livingRoom] = HouseBadges.countNew(timestamps: livingTimestamps, since: livingSince)
         let kitchenSince = houseBadgeStore.lastEntered(familyId: familyId, room: .kitchen)
-        badges[.kitchen] = HouseBadges.countNew(events: calendar.events, since: kitchenSince)
+        badges[.kitchen] = HouseBadges.countNew(
+            events: calendar.events.filter { $0.created_by != myPubkeyHex }, since: kitchenSince)
         badges[.frontDoor] = 0
         badges[.utilityRoom] = 0
         badges[.gameRoom] = 0
         houseBadges = badges
     }
 
-    /// Entering a room stamps its last-entered time with now and
-    /// recomputes badges, clearing that room's badge.
-    public func enterHouseRoom(_ room: HouseRoomID, at date: Date = Date()) {
-        guard let familyId = houseFamilyId else { return }
-        houseBadgeStore.markEntered(familyId: familyId, room: room, at: date)
-        refreshHouseBadges(now: date)
+    /// What is on screen in a room, up to its newest, has been seen.
+    /// The newest thing shown counts, not the time on this phone's
+    /// clock: something written before that and delivered after it is
+    /// still new, and a sender's clock running ahead brings nothing
+    /// back. Nothing is seen while the phone is locked.
+    func sawHouseRoom(_ room: HouseRoomID, through newest: UInt64?) {
+        guard let newest, let familyId = houseFamilyId,
+              (home ?? self).phone?.voIPPushManager.isAppActive ?? true,
+              houseBadgeStore.markSeen(familyId: familyId, room: room, through: newest)
+        else { return }
+        refreshHouseBadges()
+    }
+
+    /// The Kitchen shows the calendar.
+    func sawKitchen() {
+        sawHouseRoom(.kitchen, through: calendar.events.map { max($0.created_at, $0.updated_at) }.max())
     }
 
     /// Loads recent messages for badge counting (the threads
     /// themselves still load on entry, as before).
-    public func loadHouseRecentMessages() async {
+    public func loadHouseRecentMessages(quietly: Bool = false) async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
         do {
-            houseRecentMessages = try await client.getRecentMessages(
-                userPubkeyHex: me, limit: 100)
+            let fetched = try await client.getRecentMessages(userPubkeyHex: me, limit: 100)
+            guard client === signedClient else { return }
+            houseRecentMessages = fetched
+            if quietly { await loadRoomsOfNewSenders() }
             refreshHouseBadges()
         } catch {
+            guard !quietly else { return }
             // Badges are derived from this list; the threads
             // themselves surface their own errors on entry, so a
             // failed badge fetch is a warning, not an error.

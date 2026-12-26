@@ -17,13 +17,25 @@ public final class CalendarModel: ObservableObject, FeatureModel {
 
     /// Loads [now, now+30d]. `quietly` is for the action dots, which
     /// nobody asked for: a failure keeps what was loaded, unsaid.
-    public func loadEvents(quietly: Bool = false) async {
+    /// Without `allAnswers` only new and changed events are asked about,
+    /// one request each, and those still waiting for this person, who
+    /// may have answered on another phone.
+    public func loadEvents(quietly: Bool = false, allAnswers: Bool = true) async {
         guard let client = signedClient else { return }
         let now = Int64(Date().timeIntervalSince1970)
         do {
             let fetched = try await client.getEvents(from: now, to: now + 30 * 86_400)
             guard client === signedClient else { return }
+            let known = events
             events = fetched
+            if !allAnswers {
+                for event in fetched
+                where !known.contains(event) || needsMyAnswer(event)
+                    || rsvpsByEvent[Self.rsvpKey(forEventId: event.event_id)] == nil {
+                    await loadRsvps(forEventId: event.event_id)
+                }
+                return
+            }
         } catch {
             guard client === signedClient else { return }
             if !quietly { featureHost?.surface(error) }
