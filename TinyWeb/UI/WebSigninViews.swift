@@ -60,8 +60,8 @@ struct WebSigninCard: View {
                 set: { if !$0 { signin.cancel() } }
             ),
             presenting: signin.pending
-        ) { _ in
-            Button("Sign in") { Task { await signin.approve() } }
+        ) { request in
+            Button("Sign in") { Task { await signin.approve(request) } }
             Button("Cancel", role: .cancel) { signin.cancel() }
         } message: { request in
             Text("\(request.label.isEmpty ? "A computer" : request.label) wants to sign in as you until \(Self.day(signin.now() + WebSignin.passSeconds)). It can add movies and shows to the Living Room. It can't read your messages. Only say yes if you just opened the sign-in page on a computer in front of you.")

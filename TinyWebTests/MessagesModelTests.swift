@@ -148,6 +148,54 @@ final class MessagesModelTests: XCTestCase {
         XCTAssertEqual(model.messages.groupThread.first?.isMine, true)
     }
 
+    /// "No messages" is only said once the box has said so.
+    @MainActor
+    func testABoardThatCouldNotLoadIsNotAnEmptyOne() async throws {
+        let box = PretendBox()
+        let (model, _, group) = try await inAGroup(box)
+        XCTAssertEqual(model.messages.groupThreadLoad(for: groupId), .loading)
+
+        box.broken = ["/messages/recent"]
+        await model.messages.loadGroupThread(group: group)
+        guard case .failed(let reason) = model.messages.groupThreadLoad(for: groupId) else {
+            return XCTFail("a failed load must say so")
+        }
+        XCTAssertFalse(reason.isEmpty)
+
+        box.broken = []
+        await model.messages.retryGroupThread(group: group)
+        XCTAssertEqual(model.messages.groupThreadLoad(for: groupId), .loaded)
+        XCTAssertTrue(model.messages.groupThread(for: groupId).isEmpty)
+    }
+
+    /// Leaving the board stops its reading, which is no failure.
+    @MainActor
+    func testLeavingABoardWhileItLoadsIsNoFailure() async throws {
+        let box = PretendBox()
+        let (model, _, group) = try await inAGroup(box)
+        let hold = box.hold("/messages/recent")
+        box.broken = ["/messages/recent"]
+        let load = Task { await model.messages.loadGroupThread(group: group) }
+        await hold.reached()
+        load.cancel()
+        hold.letGo()
+        await load.value
+        XCTAssertEqual(model.messages.groupThreadLoad(for: groupId), .loading)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testABoardNeverShowsAnotherGroupsMessages() async throws {
+        let box = PretendBox()
+        let (model, _, group) = try await inAGroup(box)
+        let sent = await model.messages.sendGroupMessage(group: group, text: "dinner?")
+        XCTAssertTrue(sent)
+        box.answer("/messages/recent", MessageList(messages: [try XCTUnwrap(submitted(box).first)]).encoded())
+        await model.messages.loadGroupThread(group: group)
+        XCTAssertEqual(model.messages.groupThread(for: groupId).map(\.text), ["dinner?"])
+        XCTAssertTrue(model.messages.groupThread(for: "another").isEmpty)
+    }
+
     @MainActor
     func testARetiredKeyAsksForSendAgain() async throws {
         let box = PretendBox()

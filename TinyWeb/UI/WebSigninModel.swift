@@ -40,9 +40,10 @@ public final class WebSigninModel: ObservableObject, FeatureModel {
 
     public func cancel() { pending = nil }
 
-    /// The person said yes: sign the pass and give it to the box.
-    public func approve() async {
-        guard let request = pending else { return }
+    /// The person said yes to this request: sign the pass and give it
+    /// to the box. The question hands its own request over, because
+    /// closing it empties `pending` before this runs.
+    public func approve(_ request: WebSigninRequest) async {
         pending = nil
         message = nil
         await self.request(failing: { error in

@@ -272,28 +272,38 @@ public final class PhoneModel: ObservableObject {
         let families = enrolledFamilies.map { (id: $0.id, model: familyModel(for: $0)) }
         let isAppActive = voIPPushManager.isAppActive
         let onScreen = isAppActive ? model.familyId : nil
-        let answers = await withTaskGroup(
-            of: (String, [NodeNotice]?).self
-        ) { group -> [(String, [NodeNotice]?)] in
+        var hasNews = false
+        var couldNotAsk = false
+        await withTaskGroup(of: (String, [NodeNotice]?).self) { group in
             for family in families {
                 group.addTask {
                     (family.id, await self.takeNotices(of: family.model, familyId: family.id))
                 }
             }
-            var answers: [(String, [NodeNotice]?)] = []
-            for await answer in group { answers.append(answer) }
-            return answers
+            for await (familyId, notices) in group {
+                guard let notices else {
+                    if familyId != onScreen { couldNotAsk = true }
+                    continue
+                }
+                // The first news takes the place of the push's own
+                // words at once, without waiting for a slower box.
+                if !notices.isEmpty, !hasNews {
+                    hasNews = true
+                    await noticeCenter.clear(familyId: nil)
+                }
+                if familyId != onScreen {
+                    notices.forEach { noticeCenter.show($0, familyId: familyId) }
+                }
+            }
         }
-        // The push may have been about a family whose box did not
-        // answer, whatever the others say. Its own words stay up then;
-        // over the open app iOS never showed them, so we do.
-        if !answers.contains(where: { $0.0 != onScreen && $0.1 == nil }) {
+        guard !hasNews else { return }
+        // With nothing to tell, the push may have been about a family
+        // that could not be asked. Its own words stay up then; over the
+        // open app iOS never showed them, so we do.
+        if !couldNotAsk {
             await noticeCenter.clear(familyId: nil)
         } else if isAppActive {
             noticeCenter.showUnknown()
-        }
-        for (familyId, notices) in answers where familyId != onScreen {
-            notices?.forEach { noticeCenter.show($0, familyId: familyId) }
         }
     }
 

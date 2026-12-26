@@ -71,7 +71,7 @@ final class WakesModel: CallFeature {
                     try await client.registerPushToken(tokenHex: hex, platform: platform)
                     VoIPPushManager.log.info("Push token registered for \(platform.rawValue, privacy: .public), prefix \(PushWake.tokenPrefix(hex), privacy: .public)")
                 } catch {
-                    VoIPPushManager.log.error("Push register failed for \(platform.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    VoIPPushManager.log.error("Push register failed for \(platform.rawValue, privacy: .public): \(FriendlyError.detail(for: error), privacy: .public)")
                 }
             }
         }
@@ -233,7 +233,7 @@ final class WakesModel: CallFeature {
             guard let client = signedClient else { throw BoxRequestError.notConnected }
             return try await withWakeTimeout { try await client.takeNotices(after: after) }
         } catch {
-            VoIPPushManager.log.error("Asking the family box what is new failed: \(error.localizedDescription, privacy: .public)")
+            VoIPPushManager.log.error("Asking the family box what is new failed: \(FriendlyError.detail(for: error), privacy: .public)")
             return nil
         }
     }

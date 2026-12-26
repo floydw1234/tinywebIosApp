@@ -23,6 +23,14 @@ public struct GroupThreadItem: Identifiable, Equatable {
     }
 }
 
+/// How far reading one group's messages has come. An empty list means
+/// "no messages" only once the box has said so.
+public enum GroupThreadLoad: Equatable {
+    case loading, loaded
+    /// The last try did not work, with the reason in plain words.
+    case failed(String)
+}
+
 /// What messages need from the family or neighborhood they belong to.
 @MainActor
 protocol MessagesHost: FeatureHost {
@@ -44,7 +52,9 @@ public final class MessagesModel: ObservableObject, FeatureModel {
     @Published public private(set) var conversations: [ConversationSummary] = []
     @Published public private(set) var groups: [NodeGroup] = []
     @Published public private(set) var directThread: [DecodedDirectMessage] = []
+    /// The messages of the group in `selectedGroupId`.
     @Published public private(set) var groupThread: [GroupThreadItem] = []
+    @Published private var groupLoads: [String: GroupThreadLoad] = [:]
     /// Resolved reactions for the open thread, by target id.
     @Published public private(set) var reactionsByTarget: [String: [ReactionBadge]] = [:]
     @Published public private(set) var resolvedReactions: [NodeReaction] = []
@@ -151,7 +161,10 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             for reaction in resolvedReactions where reaction.actor_member_pubkey == myPubkeyHex {
                 lastReactionUpdatedAt[reaction.target_id] = max(lastReactionUpdatedAt[reaction.target_id] ?? 0, reaction.updated_at)
             }
-        } catch { featureHost?.surface(error) }
+        } catch {
+            // The thread was left while this was being read.
+            if !Task.isCancelled { featureHost?.surface(error) }
+        }
     }
 
     public func badges(for targetId: String) -> [ReactionBadge] { reactionsByTarget[targetId] ?? [] }
@@ -218,11 +231,29 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         await loadGroupThread(group: group)
     }
 
+    /// This group's messages, never another's that were read before.
+    public func groupThread(for groupId: String) -> [GroupThreadItem] {
+        selectedGroupId == groupId ? groupThread : []
+    }
+
+    public func groupThreadLoad(for groupId: String) -> GroupThreadLoad {
+        groupLoads[groupId] ?? .loading
+    }
+
+    /// The person asked to try again after a failure.
+    public func retryGroupThread(group: NodeGroup) async {
+        groupLoads[group.group_id] = .loading
+        await loadGroupThread(group: group)
+    }
+
     /// Accepts pending shares first (warnings surfaced), then
     /// loads recent messages, filters to the group and decrypts
     /// each. Undecryptable messages stay visible with a reason.
     public func loadGroupThread(group: NodeGroup) async {
-        guard let host, let client = signedClient, let me = myPubkeyHex else { return }
+        guard let host, let client = signedClient, let me = myPubkeyHex else {
+            groupLoads[group.group_id] = .failed(FriendlyError.message(for: BoxRequestError.notConnected))
+            return
+        }
         let groupSessions = host.groupSessions
         do {
             let accepted = try await groupSessions.acceptPendingShares(using: client)
@@ -252,12 +283,24 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             guard client === signedClient else { return }
             // Set the "current" pointer only on success (see
             // `loadDirectThread`).
+            if selectedGroupId != group.group_id || groupThread.count != items.count
+                || groupThreadLoad(for: group.group_id) != .loaded {
+                // Counts only: tells an empty group from messages that
+                // belong to another one.
+                let unread = items.filter { $0.error != nil }.count
+                Self.groupLog.notice("Group \(group.group_id.prefix(8), privacy: .public) read: \(items.count) of \(recent.count) recent messages are its own, \(unread) can't be opened")
+            }
             selectedGroupId = group.group_id
             groupThread = items
+            groupLoads[group.group_id] = .loaded
             await host.groupCalls.refreshGroupCallNotes()
             await loadReactions(context: group.group_id)
         } catch {
             guard client === signedClient else { return }
+            // The thread was left while this was being read, which says
+            // nothing about the box.
+            guard !Task.isCancelled else { return }
+            groupLoads[group.group_id] = .failed(FriendlyError.message(for: error))
             host.surface(error)
         }
     }

@@ -281,10 +281,11 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertNotNil(phone.familyStore.record(id: b.id))
     }
 
-    /// One family's news does not hide that another's box could not be
-    /// asked: the push may have been about that one.
+    /// One message is one notification: news from any family takes the
+    /// place of the push's own words, even with another's box off. They
+    /// stay only when there is nothing to tell and a box was not asked.
     @MainActor
-    func testAFamilyWhoseBoxIsOffKeepsThePushsOwnWords() async throws {
+    func testNewsReplacesThePushsOwnWordsWithAnotherBoxOff() async throws {
         let boxes = Boxes()
         let (phone, _, _) = try twoFamilyPhone(boxes)
         await phone.model.bootstrap()
@@ -296,21 +297,27 @@ final class PhoneModelTests: XCTestCase {
         boxes.setNotices([1], host: "node-a.test")
         await phone.handleNotice()
         XCTAssertEqual(shade.shown, ["node-a.test 1"])
-        XCTAssertEqual(shade.cleared, [], "it may have been about B")
+        XCTAssertEqual(shade.cleared, [nil], "the news says it better")
+        XCTAssertEqual(shade.unknown, 0)
+
+        // Nothing new, and it may have been about B: the words stay.
+        await phone.handleNotice()
+        XCTAssertEqual(shade.shown.count, 1)
+        XCTAssertEqual(shade.cleared, [nil])
         XCTAssertEqual(shade.unknown, 0, "the push's own words are still up")
 
         // Over the open app iOS does not show the push itself.
         phone.voIPPushManager.isAppActive = true
         await phone.handleNotice()
         XCTAssertEqual(shade.unknown, 1)
-        XCTAssertEqual(shade.cleared, [])
+        XCTAssertEqual(shade.cleared, [nil])
 
         // A is on screen and shows its own state; B has answered.
         boxes.setNotices(nil, host: "node-a.test")
         boxes.setNotices([], host: "node-b.test")
         await phone.handleNotice()
         XCTAssertEqual(shade.unknown, 1)
-        XCTAssertEqual(shade.cleared, [nil])
+        XCTAssertEqual(shade.cleared, [nil, nil])
     }
 
     /// Both tokens go to every family's box.

@@ -130,7 +130,7 @@ final class BoxRequestTests: XCTestCase {
             "fetchWallPhotoImage", "loadAnnouncements", "loadBackupKeyStatus",
             "loadChores", "loadConversations", "loadCouchChat",
             "loadDirectThread", "loadEvents", "loadFamilyPermissions",
-            "loadFeedComments", "loadGroupThread", "loadGroups",
+            "loadFeedComments", "loadGroups",
             "loadHouseRecentMessages", "loadHouseholdMembers", "loadLocations",
             "loadMonitoringFlagCounts", "loadMyDevices", "loadReactions",
             "loadRemoteInviteState", "loadRsvps", "loadSyncStatus",

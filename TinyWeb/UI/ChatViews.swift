@@ -455,8 +455,10 @@ struct GroupThreadView: View {
         model.messages.groups.first(where: { $0.group_id == group.group_id }) ?? group
     }
 
+    private var thread: [GroupThreadItem] { model.messages.groupThread(for: group.group_id) }
+
     private var textById: [String: String] {
-        Dictionary(model.messages.groupThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        Dictionary(thread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Summary line for an ended call's note, from its folded
@@ -474,11 +476,28 @@ struct GroupThreadView: View {
             // No voice lobby in the living room (William,
             // Nov 20, 2026): the banner lives in the game
             // room and on the match screen only.
-            if model.messages.groupThread.isEmpty {
-                ContentUnavailableView(
-                    "No Group Messages", systemImage: "person.3.slash",
-                    description: Text("Send the first group message.")
-                )
+            if thread.isEmpty {
+                switch model.messages.groupThreadLoad(for: group.group_id) {
+                case .loading:
+                    ProgressView("Loading messages…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .failed(let reason):
+                    ContentUnavailableView {
+                        Label("Messages Couldn't Load", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(reason)
+                    } actions: {
+                        Button("Try Again") {
+                            Task { await model.messages.retryGroupThread(group: currentGroup) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                case .loaded:
+                    ContentUnavailableView(
+                        "No Group Messages", systemImage: "person.3.slash",
+                        description: Text("Send the first group message.")
+                    )
+                }
             } else {
                 GeometryReader { container in
                     ZStack(alignment: .topLeading) {
@@ -488,7 +507,7 @@ struct GroupThreadView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 VStack(spacing: 8) {
-                                    ForEach(model.messages.groupThread) { item in
+                                    ForEach(thread) { item in
                                         Group {
                                         if let note = GroupCallNote.parse(item.text) {
                                             GroupCallNoteRow(
@@ -551,18 +570,18 @@ struct GroupThreadView: View {
                             } action: { _, nowAtBottom in
                                 atBottom = nowAtBottom
                             }
-                            .onChange(of: model.messages.groupThread.count) { _, _ in
+                            .onChange(of: thread.count) { _, _ in
                                 // Follow the newest message
                                 // (William, Nov 20, 2026): pinned
                                 // to the bottom, new arrivals keep
                                 // you there; your own sends always
                                 // land in view.
-                                guard let last = model.messages.groupThread.last, atBottom || last.isMine else { return }
+                                guard let last = thread.last, atBottom || last.isMine else { return }
                                 withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                             }
                         }
                         if let focusedId = focusedMessageId,
-                           let item = model.messages.groupThread.first(where: { $0.id == focusedId }),
+                           let item = thread.first(where: { $0.id == focusedId }),
                            let frame = bubbleFrames[focusedId] {
                             ReactionPickerOverlay(
                                 bubbleFrame: frame,

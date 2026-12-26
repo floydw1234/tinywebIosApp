@@ -129,8 +129,13 @@ final class WebSigninTests: XCTestCase {
         XCTAssertEqual(model.webSignin.pending?.label, "Chrome on Mac")
         XCTAssertTrue(box.approveBodies.isEmpty, "nothing reaches the box before the yes")
 
-        await model.webSignin.approve()
+        // Closing the question empties `pending` before the yes runs.
+        let asked = try XCTUnwrap(model.webSignin.pending)
+        model.webSignin.cancel()
+        await model.webSignin.approve(asked)
         XCTAssertNil(model.webSignin.pending)
+        XCTAssertEqual(box.approveBodies.count, 1)
+        XCTAssertEqual(model.webSignin.message, "Chrome on Mac is signed in. It can add to the Living Room for 30 days.")
         let body = try XCTUnwrap(box.approveBodies.first)
         XCTAssertEqual(body["request_id"] as? String, Self.requestHex)
         XCTAssertEqual(body["scope"] as? String, "living-room-uploads")
@@ -160,7 +165,6 @@ final class WebSigninTests: XCTestCase {
         model.handleSettingsScan("tinyweb://web-signin?box=x")
         XCTAssertNil(model.webSignin.pending)
         XCTAssertTrue(model.webSignin.message?.hasPrefix("That isn't a complete sign-in code") ?? false)
-        await model.webSignin.approve()
         XCTAssertTrue(box.approveBodies.isEmpty)
     }
 
@@ -170,7 +174,6 @@ final class WebSigninTests: XCTestCase {
         let model = await enrolledModel(box: box)
         model.handleSettingsScan(Self.code(box: "https://node.test"))
         model.webSignin.cancel()
-        await model.webSignin.approve()
         XCTAssertNil(model.webSignin.pending)
         XCTAssertTrue(box.approveBodies.isEmpty)
     }
