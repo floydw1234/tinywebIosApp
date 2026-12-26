@@ -57,8 +57,11 @@ public final class WebSigninModel: ObservableObject, FeatureModel {
     }
 
     public func load() async {
-        guard signedClient != nil, myPubkeyHex != nil else { return }
-        await request(failing: { _ in }) { client in try await reload(client) }
+        // A phone not yet in this family has no passes to show.
+        guard myPubkeyHex != nil else { return }
+        await request(failing: { error in
+            message = "The signed-in computers couldn't load. \(FriendlyError.message(for: error))"
+        }) { client in try await reload(client) }
     }
 
     private func reload(_ client: TinyWebClient) async throws {
