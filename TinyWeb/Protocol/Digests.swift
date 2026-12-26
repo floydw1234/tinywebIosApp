@@ -17,6 +17,7 @@ public enum DigestError: Error, Equatable {
     case invalidGroupIdLength
     case invalidNeighborhoodIdLength
     case invalidIdLength(String)
+    case invalidBrowserPubkeyLength
 }
 
 public enum Digests {

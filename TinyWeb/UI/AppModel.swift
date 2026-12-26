@@ -136,6 +136,7 @@ public final class AppModel: ObservableObject {
     public let location: LocationModel
     public let deviceList = DevicesModel()
     public let backup = BackupModel()
+    public let webSignin = WebSigninModel()
     public let people = PeopleModel()
     public let remoteInvites = RemoteInvitesModel()
     public let lettingIn: LettingInModel
@@ -487,6 +488,7 @@ public final class AppModel: ObservableObject {
         location.host = self
         deviceList.host = self
         backup.host = self
+        webSignin.host = self
         people.host = self
         remoteInvites.host = self
         lettingIn.host = self
@@ -509,7 +511,7 @@ public final class AppModel: ObservableObject {
             joining.objectWillChange, messages.objectWillChange,
             calls.objectWillChange, groupCalls.objectWillChange,
             lobby.objectWillChange, missedCalls.objectWillChange,
-            frontDoor.objectWillChange)
+            frontDoor.objectWillChange, webSignin.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
         hood?.objectWillChange

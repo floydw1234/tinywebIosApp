@@ -933,7 +933,7 @@ struct FrontDoorView: View {
         .sheet(isPresented: $showEntryScanner) {
             CodeScannerSheet(
                 title: "Scan a code",
-                onCode: { model.joining.handleSettingsScannedCode($0) },
+                onCode: { model.handleSettingsScan($0) },
                 onUnavailable: { model.showError($0) }
             )
         }

@@ -1450,6 +1450,33 @@ public extension TinyWebClient {
             ?? BackupApproveResult()
     }
 
+    /// POST /web/signin/approve (signed TWREQUEST). Gives the box a
+    /// web pass this member signed for one computer's key.
+    func approveWebSignin(_ body: [String: Any]) async throws {
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/web/signin/approve",
+            body: try jsonBody(body), contentType: "application/json", signed: true
+        ))
+    }
+
+    /// GET /web/passes (signed). The computers this member signed
+    /// in and has not signed out.
+    func webPasses() async throws -> [WebPassRow] {
+        let list: WebPassList = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/web/passes", signed: true
+        ))
+        return list.passes
+    }
+
+    /// POST /web/passes/revoke (signed). Signs one computer out.
+    func revokeWebPass(browserPubkeyHex: String) async throws {
+        _ = try await perform(makeRequest(
+            method: "POST", nodePath: "/web/passes/revoke",
+            body: try jsonBody(["browser_pubkey": browserPubkeyHex]),
+            contentType: "application/json", signed: true
+        ))
+    }
+
     /// GET /enroll/status?code= (unsigned).
     func enrollStatus(code: String) async throws -> EnrollStatusResult {
         let encoded = code.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? code

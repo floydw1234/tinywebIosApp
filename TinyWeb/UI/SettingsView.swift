@@ -31,6 +31,7 @@ struct SettingsView: View {
                         yourFamiliesCard
                         yourDevicesCard
                         BackupKeyCard(model: model)
+                        WebSigninCard(model: model)
                         boxSyncCard
                         PeoplePermissionsCard(model: model)
                         LocationSharingSection(model: model)
@@ -59,7 +60,7 @@ struct SettingsView: View {
             .sheet(isPresented: $showEntryScanner) {
                 CodeScannerSheet(
                     title: "Scan a code",
-                    onCode: { model.joining.handleSettingsScannedCode($0) },
+                    onCode: { model.handleSettingsScan($0) },
                     onUnavailable: { model.showError($0) }
                 )
             }
