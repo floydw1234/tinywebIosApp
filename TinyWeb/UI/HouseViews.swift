@@ -370,7 +370,8 @@ struct HouseRoomView: View {
     }
 }
 
-/// House intercom banner: the newest announcement until dismissed.
+/// House intercom banner: one announcement, until it is closed or its
+/// time is up.
 struct AnnouncementBanner: View {
     let announcement: NodeAnnouncement
     let authorName: String
@@ -401,6 +402,7 @@ struct IntercomSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
+    @State private var showFor = AnnouncementLifetime.standard
 
     var body: some View {
         NavigationStack {
@@ -408,6 +410,13 @@ struct IntercomSheet: View {
                 Section("Everyone in the house will see this at the top of Home.") {
                     TextField("Announcement", text: $draft, axis: .vertical)
                         .lineLimit(2...6)
+                }
+                Section("Show it for") {
+                    Picker("Show it for", selection: $showFor) {
+                        ForEach(AnnouncementLifetime.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
                 if let notice = model.intercom.intercomNotice {
                     Text(notice).font(.footnote).foregroundStyle(.red)
@@ -422,7 +431,7 @@ struct IntercomSheet: View {
                     Button("Announce") {
                         let text = draft
                         Task {
-                            await model.intercom.postAnnouncement(text: text)
+                            await model.intercom.postAnnouncement(text: text, showFor: showFor)
                             if model.intercom.intercomNotice == nil { dismiss() }
                         }
                     }

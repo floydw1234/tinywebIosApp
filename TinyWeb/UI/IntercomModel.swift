@@ -10,16 +10,36 @@ public final class IntercomModel: ObservableObject, FeatureModel {
     @Published public private(set) var announcements: [NodeAnnouncement] = []
     /// Plain failure for the intercom composer (post refused, etc.).
     @Published public var intercomNotice: String?
+    var now: () -> Date = { Date() }
+    private var nextEnd: Task<Void, Never>?
+
+    deinit { nextEnd?.cancel() }
 
     func boxSays(_ can: Capabilities) { announcementsCan = can }
 
-    /// Newest announcement to show on the house home screen, or nil
-    /// when there is none or the user dismissed the current one.
+    /// The announcement at the top of the house: the newest whose time
+    /// is not up and that was not closed on this phone.
     public var houseAnnouncementBanner: NodeAnnouncement? {
         guard let familyId = houseFamilyId else { return nil }
-        let dismissed = featureHost?.announcementDismissStore.dismissedAnnouncementId(familyId: familyId)
+        let dismissed = featureHost?.announcementDismissStore.dismissedIds(familyId: familyId) ?? []
         return HouseAnnouncements.bannerCandidate(
-            announcements: announcements, dismissedId: dismissed)
+            announcements: announcements, dismissedIds: dismissed, now: now())
+    }
+
+    /// Redraws the house when the next announcement's time is up, so it
+    /// goes away while the house stays open.
+    private func waitForNextEnd() {
+        nextEnd?.cancel()
+        let time = now()
+        guard let end = announcements.filter({ $0.isShowing(at: time) }).map(\.show_until).min() else { return }
+        // At most a day at a time: the box may name any time at all.
+        let wait = min(TimeInterval(end) - time.timeIntervalSince1970, 86_400)
+        nextEnd = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.objectWillChange.send()
+            self.waitForNextEnd()
+        }
     }
 
     public func loadAnnouncements() async {
@@ -65,10 +85,13 @@ public final class IntercomModel: ObservableObject, FeatureModel {
             return
         }
         announcements = Announcements.merge(fromEndpoint, with: fromRecent)
+        waitForNextEnd()
     }
 
     /// Posts one house-wide announcement. The box says who may.
-    public func postAnnouncement(text: String) async {
+    public func postAnnouncement(
+        text: String, showFor: AnnouncementLifetime = .standard
+    ) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             intercomNotice = "Write something to announce."
@@ -78,13 +101,10 @@ public final class IntercomModel: ObservableObject, FeatureModel {
         await request(failing: { intercomNotice = FriendlyError.message(for: $0) }) { client in
             let identity = try activeIdentity()
             let bytes = try Announcements.buildEnvelope(
-                text: trimmed,
+                text: trimmed, showFor: showFor,
                 identity: identity, now: nextStamp()
             )
             try await client.submitContent(bytes)
-            if let familyId = houseFamilyId {
-                featureHost?.announcementDismissStore.clearDismissed(familyId: familyId)
-            }
             await loadAnnouncements()
         }
     }
@@ -93,5 +113,6 @@ public final class IntercomModel: ObservableObject, FeatureModel {
         guard let familyId = houseFamilyId else { return }
         featureHost?.announcementDismissStore.dismiss(
             familyId: familyId, announcementId: announcement.id)
+        objectWillChange.send()
     }
 }

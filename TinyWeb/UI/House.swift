@@ -148,7 +148,8 @@ public final class HouseBadgeStore {
     }
 }
 
-/// Local dismiss for the house intercom banner, per family.
+/// The announcements closed on this phone, per family. All of them: an
+/// older one can outlast a newer one, and must not come back.
 public final class AnnouncementDismissStore {
     public let defaults: UserDefaults
 
@@ -160,29 +161,29 @@ public final class AnnouncementDismissStore {
         "house.announcement.dismissed.v1.\(familyId)"
     }
 
-    public func dismissedAnnouncementId(familyId: String) -> String? {
-        defaults.string(forKey: key(familyId: familyId))
+    /// Oldest first. Apps before this one kept only the last, as a
+    /// plain string.
+    public func dismissedIds(familyId: String) -> [String] {
+        let key = key(familyId: familyId)
+        return defaults.stringArray(forKey: key) ?? defaults.string(forKey: key).map { [$0] } ?? []
     }
 
+    /// Keeps the last 200; the box lists 20, none older than a week.
     public func dismiss(familyId: String, announcementId: String) {
-        defaults.set(announcementId, forKey: key(familyId: familyId))
-    }
-
-    public func clearDismissed(familyId: String) {
-        defaults.removeObject(forKey: key(familyId: familyId))
+        let others = dismissedIds(familyId: familyId).filter { $0 != announcementId }
+        defaults.set(Array((others + [announcementId]).suffix(200)), forKey: key(familyId: familyId))
     }
 }
 
 /// Which announcement to show on the house home screen: the newest
-/// item unless that exact id was dismissed on this phone.
+/// whose time is not up and that was not closed on this phone.
 public enum HouseAnnouncements {
     public static func bannerCandidate(
         announcements: [NodeAnnouncement],
-        dismissedId: String?
+        dismissedIds: [String],
+        now: Date
     ) -> NodeAnnouncement? {
-        guard let newest = announcements.first else { return nil }
-        if dismissedId == newest.id { return nil }
-        return newest
+        announcements.first { $0.isShowing(at: now) && !dismissedIds.contains($0.id) }
     }
 }
 

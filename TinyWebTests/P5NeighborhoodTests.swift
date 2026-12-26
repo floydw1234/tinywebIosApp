@@ -153,16 +153,16 @@ final class P5NeighborhoodTests: XCTestCase {
                 eventIdHex: rsvpPayload.event, status: "yes")) as? [String: Any])
         XCTAssertEqual(Set(rsvpJSON.keys), ["event", "status"])
 
-        // Announcement: type 179, exactly {text}.
+        // Announcement: type 179, its words and how long it shows.
         let annBytes = try Announcements.buildEnvelope(
-            text: "Block party Saturday", identity: identity, now: 1_700_000_000)
+            text: "Block party Saturday", showFor: .oneDay, identity: identity, now: 1_700_000_000)
         XCTAssertEqual(try Envelope(decoding: annBytes).header.contentType, 179)
         XCTAssertEqual(
             try Announcements.payload(inEnvelopeBytes: annBytes).text, "Block party Saturday")
         let annJSON = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: Announcements.encodePayload(
-                text: "Block party Saturday")) as? [String: Any])
-        XCTAssertEqual(Set(annJSON.keys), ["text"])
+                text: "Block party Saturday", showFor: .oneDay)) as? [String: Any])
+        XCTAssertEqual(Set(annJSON.keys), ["text", "show_for_seconds"])
 
         // Game types exist for the home game room (not crossed here).
         XCTAssertEqual(TinyWebContentType.gameRecord, 174)

@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import TinyWeb
 
@@ -18,15 +19,15 @@ final class AnnouncementTests: XCTestCase {
     }
 
     func testPayloadBytesAreExactBoxJSON() throws {
-        let payload = try Announcements.encodePayload(text: "Dinner at 5:30")
-        XCTAssertEqual(String(decoding: payload, as: UTF8.self), #"{"text":"Dinner at 5:30"}"#)
-        XCTAssertEqual(payload, Data(#"{"text":"Dinner at 5:30"}"#.utf8))
+        let payload = try Announcements.encodePayload(text: "Dinner at 5:30", showFor: .fourHours)
+        XCTAssertEqual(String(decoding: payload, as: UTF8.self), #"{"show_for_seconds":14400,"text":"Dinner at 5:30"}"#)
+        XCTAssertEqual(payload, Data(#"{"show_for_seconds":14400,"text":"Dinner at 5:30"}"#.utf8))
     }
 
     func testEnvelopeRoundTripsThroughDecode() throws {
         let identity = try identity()
         let bytes = try Announcements.buildEnvelope(
-            text: "Homework at seven.",
+            text: "Homework at seven.", showFor: .oneWeek,
             identity: identity, now: 1_700_000_100
         )
         let envelope = try Envelope(decoding: bytes)
@@ -35,13 +36,14 @@ final class AnnouncementTests: XCTestCase {
         XCTAssertEqual(envelope.header.senderPubkey, identity.device.publicKey)
         XCTAssertEqual(
             String(decoding: envelope.payloadCiphertext, as: UTF8.self),
-            #"{"text":"Homework at seven."}"#)
+            #"{"show_for_seconds":604800,"text":"Homework at seven."}"#)
         XCTAssertTrue(Announcements.verifyEnvelope(envelope))
         let payload = try Announcements.payload(inEnvelopeBytes: bytes)
         XCTAssertEqual(payload.text, "Homework at seven.")
         let node = try XCTUnwrap(Announcements.nodeAnnouncement(inEnvelopeBytes: bytes))
         XCTAssertEqual(node.text, "Homework at seven.")
         XCTAssertEqual(node.created_at, 1_700_000_100)
+        XCTAssertEqual(node.show_until, 1_700_604_900)
         XCTAssertEqual(node.device_pubkey, identity.device.publicKey.twHex)
         // The envelope carries no member pubkey; AppModel resolves
         // it from the household roster by device pubkey.
@@ -54,7 +56,7 @@ final class AnnouncementTests: XCTestCase {
     /// `build_house_announcement_envelope_with_keys` emits it.
     func testServerShapedEnvelopeDecodesToNodeAnnouncement() throws {
         let identity = try identity()
-        let payload = try Announcements.encodePayload(text: "Dinner at 5:30")
+        let payload = try Announcements.encodePayload(text: "Dinner at 5:30", showFor: .fourHours)
         let header = EnvelopeHeader(
             version: 1,
             contentType: TinyWebContentType.announcement,
@@ -78,13 +80,14 @@ final class AnnouncementTests: XCTestCase {
         let node = try XCTUnwrap(Announcements.nodeAnnouncement(inEnvelopeBytes: fixture))
         XCTAssertEqual(node.text, "Dinner at 5:30")
         XCTAssertEqual(node.created_at, 1_700_000_200)
+        XCTAssertEqual(node.show_until, 1_700_014_600)
         XCTAssertEqual(node.device_pubkey, identity.device.publicKey.twHex)
     }
 
     func testEndpointAndRecentPathsDedupeToOne() throws {
         let identity = try identity()
         let bytes = try Announcements.buildEnvelope(
-            text: "dinner", identity: identity, now: 100)
+            text: "dinner", showFor: .oneDay, identity: identity, now: 100)
         var recent = try XCTUnwrap(Announcements.nodeAnnouncement(inEnvelopeBytes: bytes))
         // AppModel resolves the member from the roster by device.
         recent.member_pubkey = identity.member.publicKey.twHex
@@ -97,32 +100,91 @@ final class AnnouncementTests: XCTestCase {
         XCTAssertEqual(Announcements.merge([endpoint], with: [recent]).count, 1)
     }
 
-    func testBannerDismissesOnlyMatchingNewest() {
-        let a = NodeAnnouncement(
-            announcement_id: "01", text: "old", member_pubkey: "aa", created_at: 1)
-        let b = NodeAnnouncement(
-            announcement_id: "02", text: "new", member_pubkey: "aa", created_at: 2)
-        let list = [b, a]
-        XCTAssertEqual(
-            HouseAnnouncements.bannerCandidate(announcements: list, dismissedId: nil)?.announcement_id,
-            "02")
-        XCTAssertNil(
-            HouseAnnouncements.bannerCandidate(announcements: list, dismissedId: "02"))
-        XCTAssertEqual(
-            HouseAnnouncements.bannerCandidate(announcements: list, dismissedId: "01")?.announcement_id,
-            "02")
+    /// Read from its envelope with the member unknown, it is still the
+    /// same announcement as the box's own row.
+    func testOneAnnouncementNeverListsTwice() {
+        let listed = NodeAnnouncement(text: "dinner", member_pubkey: "aa", device_pubkey: "bb", created_at: 100)
+        let read = NodeAnnouncement(text: "dinner", member_pubkey: "", device_pubkey: "bb", created_at: 100)
+        XCTAssertEqual(Announcements.merge([listed], with: [read]).map(\.id), [listed.id])
     }
 
-    func testDismissStorePerFamily() {
+    func testAPayloadWithoutATimeMeansOneDayAndOtherTimesAreRefused() throws {
+        XCTAssertNil(try Announcements.decodePayload(Data(#"{"text":"hi"}"#.utf8)).show_for_seconds)
+        XCTAssertEqual(
+            try Announcements.decodePayload(Data(#"{"text":"hi","show_for_seconds":14400}"#.utf8)).show_for_seconds,
+            .fourHours)
+        for bad in [#"{"text":"hi","show_for_seconds":60}"#, #"{"text":"hi","for":"ever"}"#,
+                    #"{"text":"","show_for_seconds":14400}"#, #"{"show_for_seconds":14400}"#] {
+            XCTAssertThrowsError(try Announcements.decodePayload(Data(bad.utf8)), bad)
+        }
+        let old = NodeAnnouncement(text: "hi", member_pubkey: "aa", created_at: 100)
+        XCTAssertEqual(old.show_until, 86_500)
+    }
+
+    func testTheNewestStillShowingAndNotClosedIsAtTheTop() {
+        let week = NodeAnnouncement(
+            announcement_id: "week", text: "", member_pubkey: "aa", created_at: 100, show_until: 604_900)
+        let hours = NodeAnnouncement(
+            announcement_id: "hours", text: "", member_pubkey: "aa", created_at: 200, show_until: 14_600)
+        func top(_ closed: [String], at now: TimeInterval) -> String? {
+            HouseAnnouncements.bannerCandidate(
+                announcements: [hours, week], dismissedIds: closed,
+                now: Date(timeIntervalSince1970: now))?.announcement_id
+        }
+        XCTAssertEqual(top([], at: 300), "hours")
+        XCTAssertEqual(top([], at: 14_599), "hours")
+        XCTAssertEqual(top([], at: 14_600), "week")
+        XCTAssertEqual(top(["hours"], at: 300), "week")
+        XCTAssertNil(top(["week"], at: 14_600))
+        XCTAssertNil(top(["week", "hours"], at: 300))
+        XCTAssertNil(top([], at: 604_900))
+    }
+
+    func testEveryClosedAnnouncementIsKeptPerFamily() {
         let suite = "announce-dismiss-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AnnouncementDismissStore(defaults: defaults)
-        store.dismiss(familyId: "fam-a", announcementId: "deadbeef")
-        XCTAssertEqual(store.dismissedAnnouncementId(familyId: "fam-a"), "deadbeef")
-        XCTAssertNil(store.dismissedAnnouncementId(familyId: "fam-b"))
-        store.clearDismissed(familyId: "fam-a")
-        XCTAssertNil(store.dismissedAnnouncementId(familyId: "fam-a"))
+        // What an app from before this one left behind.
+        defaults.set("first", forKey: store.key(familyId: "fam-a"))
+        XCTAssertEqual(store.dismissedIds(familyId: "fam-a"), ["first"])
+        store.dismiss(familyId: "fam-a", announcementId: "second")
+        store.dismiss(familyId: "fam-a", announcementId: "second")
+        XCTAssertEqual(store.dismissedIds(familyId: "fam-a"), ["first", "second"])
+        XCTAssertEqual(store.dismissedIds(familyId: "fam-b"), [])
+        for i in 0..<300 { store.dismiss(familyId: "fam-a", announcementId: "\(i)") }
+        XCTAssertEqual(store.dismissedIds(familyId: "fam-a").count, 200)
+        XCTAssertEqual(store.dismissedIds(familyId: "fam-a").last, "299")
+    }
+
+    /// Time running out takes it off an open house, with nothing asked
+    /// of the box, and an old one the box's other list still holds never
+    /// comes up.
+    @MainActor
+    func testAnAnnouncementLeavesAnOpenHouseWhenItsTimeIsUp() async throws {
+        let box = PretendBox()
+        let model = try await box.phone().model
+        let identity = try identity()
+        let time = UInt64(Date().timeIntervalSince1970)
+        func fetched(_ text: String, _ showFor: AnnouncementLifetime, at: UInt64) throws -> String {
+            let bytes = try Announcements.buildEnvelope(text: text, showFor: showFor, identity: identity, now: at)
+            return #"{"content_type":179,"timestamp":\#(at),"envelope":"\#(bytes.twHex)"}"#
+        }
+        box.answer("/announcements", #"{"announcements":[{"text":"short","created_at":\#(time),"member_pubkey":"aa","device_pubkey":"bb","show_until":\#(time + 2)}]}"#)
+        box.answer("/content/recent", """
+            {"envelopes":[\(try fetched("month old", .oneWeek, at: time - 2_600_000)),\(try fetched("this week", .oneWeek, at: time - 90_000)),\(try fetched("yesterday", .oneDay, at: time - 90_000))]}
+            """)
+        await model.intercom.loadAnnouncements()
+        XCTAssertNil(model.intercom.featureHost?.warningMessage)
+        XCTAssertEqual(model.intercom.houseAnnouncementBanner?.text, "short")
+        let asked = box.asked.count
+        let redrawn = expectation(description: "redrawn")
+        redrawn.assertForOverFulfill = false
+        let watching = model.intercom.objectWillChange.sink { redrawn.fulfill() }
+        await fulfillment(of: [redrawn], timeout: 10)
+        watching.cancel()
+        XCTAssertEqual(model.intercom.houseAnnouncementBanner?.text, "this week")
+        XCTAssertEqual(box.asked.count, asked)
     }
 
     private func stubClient(handler: @escaping (URLRequest) -> (Int, Data)) -> TinyWebClient {
@@ -289,6 +351,7 @@ final class AnnouncementTests: XCTestCase {
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
         let model = makeHouseModel(
             familyStore: families, manager: manager, client: client, dismissStore: dismissStore)
+        model.intercom.now = { Date(timeIntervalSince1970: 300) }
 
         await model.bootstrap()
         await model.intercom.loadAnnouncements()
@@ -299,12 +362,7 @@ final class AnnouncementTests: XCTestCase {
 
         model.intercom.dismissHouseAnnouncement(showing)
         XCTAssertNil(model.intercom.houseAnnouncementBanner)
-        XCTAssertEqual(
-            dismissStore.dismissedAnnouncementId(familyId: record.id), "aa|100|dinner")
-        XCTAssertNil(
-            HouseAnnouncements.bannerCandidate(
-                announcements: model.intercom.announcements,
-                dismissedId: dismissStore.dismissedAnnouncementId(familyId: record.id)))
+        XCTAssertEqual(dismissStore.dismissedIds(familyId: record.id), ["aa|100|dinner"])
 
         stub.json =
             #"{"announcements":[{"text":"movie","created_at":200,"member_pubkey":"aa","device_pubkey":"bb"},{"text":"dinner","created_at":100,"member_pubkey":"aa","device_pubkey":"bb"}],"count":2}"#

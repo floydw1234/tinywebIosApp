@@ -138,8 +138,8 @@ final class FamilyStateManifestTests: XCTestCase {
             familyId: famA, room: .livingRoom))
         XCTAssertFalse(MissedCallStore(defaults: defaults).hasMissed(
             familyId: famA, memberHex: "deadbeef"))
-        XCTAssertNil(AnnouncementDismissStore(defaults: defaults).dismissedAnnouncementId(
-            familyId: famA))
+        XCTAssertEqual(AnnouncementDismissStore(defaults: defaults).dismissedIds(
+            familyId: famA), [])
         XCTAssertNil(defaults.string(forKey: FamilyStateManifest.parentInviteKey(
             familyKey: famA, suffix: "id")))
         XCTAssertNil(defaults.object(forKey: FamilyStateManifest.parentInviteKey(
@@ -154,8 +154,8 @@ final class FamilyStateManifestTests: XCTestCase {
         XCTAssertTrue(MissedCallStore(defaults: defaults).hasMissed(
             familyId: famB, memberHex: "deadbeef"))
         XCTAssertEqual(
-            AnnouncementDismissStore(defaults: defaults).dismissedAnnouncementId(
-                familyId: famB), "ann-1")
+            AnnouncementDismissStore(defaults: defaults).dismissedIds(
+                familyId: famB), ["ann-1"])
         XCTAssertEqual(defaults.string(forKey: FamilyStateManifest.parentInviteKey(
             familyKey: famB, suffix: "id")), "inv")
 

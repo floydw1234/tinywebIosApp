@@ -234,8 +234,12 @@ final class HouseFeaturesModelTests: XCTestCase {
         await model.intercom.postAnnouncement(text: "  ")
         XCTAssertEqual(model.intercom.intercomNotice, "Write something to announce.")
         XCTAssertTrue(box.sent.filter { $0.what == "POST /content/submit" }.isEmpty)
-        await model.intercom.postAnnouncement(text: " Dinner ")
+        await model.intercom.postAnnouncement(text: " Dinner ", showFor: .oneWeek)
         XCTAssertNil(model.intercom.intercomNotice)
-        XCTAssertEqual(box.sent.filter { $0.what == "POST /content/submit" }.count, 1)
+        let posts = box.sent.filter { $0.what == "POST /content/submit" }
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(
+            try Announcements.payload(inEnvelopeBytes: XCTUnwrap(posts.first).body),
+            AnnouncementPayload(text: "Dinner", showFor: .oneWeek))
     }
 }
