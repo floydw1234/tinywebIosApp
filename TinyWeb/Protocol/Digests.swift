@@ -178,6 +178,26 @@ public enum Digests {
         )
     }
 
+    /// SHA256("TWDEVREVOKE\0" || member_pk || device_pk ||
+    /// u64le(revoked_at) || SHA256(utf8(reason))): the device being
+    /// revoked and whose it is, not the founder's.
+    public static func deviceRevocationDigest(
+        memberPubkey: Data,
+        devicePubkey: Data,
+        revokedAt: UInt64,
+        reason: String
+    ) throws -> Data {
+        guard memberPubkey.count == 32 else { throw DigestError.invalidMemberPubkeyLength }
+        guard devicePubkey.count == 32 else { throw DigestError.invalidDevicePubkeyLength }
+        return sha256(concat([
+            Data("TWDEVREVOKE\0".utf8),
+            memberPubkey,
+            devicePubkey,
+            u64le(revokedAt),
+            sha256(Data(reason.utf8)),
+        ]))
+    }
+
     // MARK: - TWENROLLAPPROVE (enrollment approval)
 
     /// SHA256("TWENROLLAPPROVE\0" || member_pk || device_pk ||

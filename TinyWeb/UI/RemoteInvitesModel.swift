@@ -88,6 +88,14 @@ public final class RemoteInvitesModel: ObservableObject, FeatureModel {
         }
     }
 
+    /// The box's own name for this household, which an invite must
+    /// carry. The id this phone files the family under is a different
+    /// one. A box too old to say gets nil.
+    private func householdId(from client: TinyWebClient) async throws -> String? {
+        do { return try await client.getRemoteInviteStatus().household_id }
+        catch let error as TinyWebClientError where error.status == 404 { return nil }
+    }
+
     public func createRemoteInvite(
         role: FamilyRole, kind: RemoteInviteKind, sponsorHex: String?
     ) async {
@@ -114,7 +122,7 @@ public final class RemoteInvitesModel: ObservableObject, FeatureModel {
             let normalized = RemoteInviteWords.normalize(words: words)
             let wordKey = RemoteInviteCrypto.wordKey(inviteId: inviteId, normalizedWords: normalized)
             let verifier = RemoteInviteCrypto.verifierHash(wordKey: wordKey)
-            let householdId = activeFamilyId ?? me
+            let householdId = try await householdId(from: client) ?? me
             let sponsor = role == .fledgling ? (sponsorHex ?? "") : me
             guard let sponsorData = try? TinyWebHex.decode(sponsor), sponsorData.count == 32 else {
                 remoteInviteError = "The sponsor is not valid. Pick a sponsor from the list."

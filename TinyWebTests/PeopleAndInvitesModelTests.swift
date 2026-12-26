@@ -102,7 +102,11 @@ final class PeopleAndInvitesModelTests: XCTestCase {
     @MainActor
     func testAnInviteGivesALinkAndThreeWords() async throws {
         let box = PretendBox()
-        let model = try await box.phone().model
+        // The box's name for the household is its first founder's key,
+        // neither this phone's id for the family nor this member.
+        let household = String(repeating: "7a", count: 32)
+        box.answer("/enroll/remote-invite", #"{"invite":null,"remote_add_enabled":true,"household_id":"\#(household)"}"#)
+        let (model, me) = try await box.phone()
         await model.remoteInvites.createRemoteInvite(role: .fledgling, kind: .resident, sponsorHex: nil)
         XCTAssertEqual(model.remoteInvites.remoteInviteError, "Pick a sponsor for the fledgling first.")
         XCTAssertTrue(box.sent.isEmpty)
@@ -111,8 +115,24 @@ final class PeopleAndInvitesModelTests: XCTestCase {
         XCTAssertNil(model.remoteInvites.remoteInviteError)
         let body = try XCTUnwrap(sent(box, "POST /enroll/remote-invite").first)
         XCTAssertEqual(body["role"] as? String, "user")
-        XCTAssertEqual(body["household_id"] as? String, model.activeFamilyId)
+        XCTAssertEqual(body["household_id"] as? String, household)
+        XCTAssertNotEqual(body["household_id"] as? String, model.activeFamilyId)
         let words = try XCTUnwrap(model.remoteInvites.remoteInviteWords)
+        // The person joining reads the same household, and the
+        // founder signed for that one.
+        let inviteId = try TinyWebHex.decode(XCTUnwrap(body["invite_id"] as? String))
+        let wordKey = RemoteInviteCrypto.wordKey(
+            inviteId: inviteId, normalizedWords: RemoteInviteWords.normalize(words: words))
+        let payload = try RemoteInviteCrypto.unseal(
+            sealedPayload: XCTUnwrap(body["sealed_payload"] as? String), wordKey: wordKey)
+        XCTAssertEqual(payload.household_id, household)
+        let digest = try RemoteInviteCrypto.founderDigest(
+            inviteId: inviteId, role: .user, sponsorPubkey: TinyWebHex.decode(me), kind: .resident,
+            householdId: household, expiresAt: payload.expires_at,
+            verifierHash: RemoteInviteCrypto.verifierHash(wordKey: wordKey))
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: try TinyWebHex.decode(payload.signature), message: digest,
+            publicKey: try TinyWebHex.decode(me)))
         XCTAssertEqual(words.count, 3)
         XCTAssertNotNil(model.remoteInvites.remoteInviteLink)
         let id = try XCTUnwrap(model.remoteInvites.remoteInviteStatus?.invite_id)
@@ -129,6 +149,20 @@ final class PeopleAndInvitesModelTests: XCTestCase {
         XCTAssertNil(model.remoteInvites.remoteInviteLink)
         await model.remoteInvites.cancelRemoteInvite()
         XCTAssertEqual(model.remoteInvites.remoteInviteError, "There is no open invite to cancel.")
+    }
+
+    /// A box that doesn't say its household id knows it by the
+    /// founder's key; one that can't answer gets no invite.
+    @MainActor
+    func testAnInviteWithoutTheBoxsHouseholdId() async throws {
+        let box = PretendBox()
+        let (model, me) = try await box.phone()
+        await model.remoteInvites.createRemoteInvite(role: .user, kind: .resident, sponsorHex: nil)
+        XCTAssertEqual(try sent(box, "POST /enroll/remote-invite").first?["household_id"] as? String, me)
+        box.broken = ["/enroll/remote-invite"]
+        await model.remoteInvites.createRemoteInvite(role: .user, kind: .resident, sponsorHex: nil)
+        XCTAssertEqual(try sent(box, "POST /enroll/remote-invite").count, 1)
+        XCTAssertNotNil(model.remoteInvites.remoteInviteError)
     }
 
     @MainActor

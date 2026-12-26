@@ -318,7 +318,28 @@ final class DeviceRevokeTests: XCTestCase {
         XCTAssertEqual(seenFields["member_pubkey"] as? String, Self.otherMember)
         XCTAssertEqual(seenFields["device_pubkey"] as? String, Self.otherDevice)
         XCTAssertNil(seenFields["parent_member_pubkey"])
-        XCTAssertNil(seenFields["signature"])
+        // The box refuses without the founder's own authorization:
+        // "Founder authorization required".
+        let founder = try identity()
+        XCTAssertEqual(seenFields["founder_member_pubkey"] as? String, founder.member.publicKey.twHex)
+        XCTAssertEqual(seenFields["founder_device_pubkey"] as? String, founder.device.publicKey.twHex)
+        XCTAssertEqual(seenFields["timestamp"] as? UInt64, 1_700_000_000)
+        let digest = try Digests.deviceRevocationDigest(
+            memberPubkey: TinyWebHex.decode(Self.otherMember),
+            devicePubkey: TinyWebHex.decode(Self.otherDevice),
+            revokedAt: 1_700_000_000, reason: XCTUnwrap(seenFields["reason"] as? String))
+        XCTAssertTrue(SodiumKit.verifyDetached(
+            signature: try TinyWebHex.decode(XCTUnwrap(seenFields["signature"] as? String)),
+            message: digest, publicKey: founder.device.publicKey))
+    }
+
+    /// Worked out apart from the app, from the box's layout.
+    func testTheRevocationDigestIsTheBoxs() throws {
+        XCTAssertEqual(
+            try Digests.deviceRevocationDigest(
+                memberPubkey: twFill(0x11, 32), devicePubkey: twFill(0x22, 32),
+                revokedAt: 1_700_000_000, reason: "lost").twHex,
+            "848a989a31f30fb1cf6dd90c94356c71491c011294722d2216bada41050a151b")
     }
 
     private func identity() throws -> TinyWebIdentity {

@@ -2183,18 +2183,30 @@ public extension TinyWebClient {
         return reply.devices
     }
 
-    /// POST /devices/revoke, founder mode. The signed request
-    /// carries the founder's member key; the box checks that
-    /// the signer is the founder and that the target member is
-    /// not the founder. There is no member (self) mode and no
-    /// parent mode: only the founder may revoke.
+    /// POST /devices/revoke. Only the founder may revoke, and never
+    /// a founder's own device. The box takes the founder's word from
+    /// the body, not from the signed request: this phone's member and
+    /// device keys, and the device key's signature over the revocation.
     func revokeDevice(memberPubkey: String, devicePubkey: String) async throws -> RevokeDeviceResult {
-        try await performJSON(makeRequest(
+        guard let identity else { throw TinyWebClientError.missingIdentity }
+        let reason = ""
+        let timestamp = UInt64(nowProvider().timeIntervalSince1970)
+        let digest = try Digests.deviceRevocationDigest(
+            memberPubkey: TinyWebHex.decode(memberPubkey),
+            devicePubkey: TinyWebHex.decode(devicePubkey),
+            revokedAt: timestamp, reason: reason)
+        let signature = try SodiumKit.signDetached(
+            message: digest, secretKey: identity.device.secretKey)
+        return try await performJSON(makeRequest(
             method: "POST", nodePath: "/devices/revoke",
             body: jsonBody([
                 "member_pubkey": memberPubkey,
                 "device_pubkey": devicePubkey,
-                "reason": "",
+                "reason": reason,
+                "founder_member_pubkey": identity.member.publicKey.twHex,
+                "founder_device_pubkey": identity.device.publicKey.twHex,
+                "timestamp": timestamp,
+                "signature": signature.twHex,
             ]),
             contentType: "application/json", signed: true
         ))
