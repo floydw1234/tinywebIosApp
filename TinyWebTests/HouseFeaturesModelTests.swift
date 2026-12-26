@@ -191,6 +191,32 @@ final class HouseFeaturesModelTests: XCTestCase {
     }
 
     @MainActor
+    func testAChoreToConfirmPutsADotOnTheKitchen() async throws {
+        let box = Box()
+        let (model, _) = try await makeModel(box)
+        box.chores = [chore("awaiting_confirmation")]
+        await model.choreChart.loadChores()
+        XCTAssertFalse(model.needsAction(in: .kitchen), "not for someone who cannot confirm")
+        model.choreChart.take(Listed(rows: [chore("awaiting_confirmation")], can: Capabilities([.manage])))
+        XCTAssertTrue(model.needsAction(in: .kitchen))
+        model.enterHouseRoom(.kitchen)
+        XCTAssertTrue(model.needsAction(in: .kitchen), "looking is not doing")
+        model.choreChart.take(Listed(rows: [chore("done")], can: Capabilities([.manage])))
+        XCTAssertFalse(model.needsAction(in: .kitchen))
+    }
+
+    func testMovingTheStartMovesTheEnd() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let later = start.addingTimeInterval(86_400)
+        XCTAssertEqual(
+            EventTimes.end(start.addingTimeInterval(3600), movingStartFrom: start, to: later),
+            later.addingTimeInterval(3600))
+        XCTAssertEqual(
+            EventTimes.end(start.addingTimeInterval(-60), movingStartFrom: start, to: later), later,
+            "never before the start")
+    }
+
+    @MainActor
     func testAFailedAnswerIsSaidOnThatEvent() async throws {
         let box = Box()
         let (model, _) = try await makeModel(box)

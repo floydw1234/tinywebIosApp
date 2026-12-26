@@ -322,8 +322,11 @@ struct ApproveJoinCard: View {
                     }
                 }
                 if let joiner = model.lettingIn.pendingJoiner {
-                    Text("\(joiner.displayName) — \(joiner.deviceLabel)")
-                        .font(.headline)
+                    HStack(spacing: 6) {
+                        Text("\(joiner.displayName) — \(joiner.deviceLabel)")
+                            .font(.headline)
+                        ActionDot(shown: true)
+                    }
                     Text("is asking to join. When they are next to you, they will appear above — press Allow there to let them in.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     if let expires = joiner.expiresAt {

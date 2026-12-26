@@ -395,6 +395,12 @@ public struct FrontDoorInboxViewModel: Equatable {
         self.outgoing = outgoing
     }
 
+    /// Something here waits for this family: an invitation to answer,
+    /// or a family that accepted and needs this founder's approval.
+    public var needsAnswer: Bool {
+        incoming.contains(where: \.isAnswerable) || outgoing.contains(where: \.awaitsFounder)
+    }
+
     public static func make(representsFamily: Bool, inbox: FrontDoorInboxResponse?) -> Self {
         guard representsFamily, let inbox else {
             return FrontDoorInboxViewModel(showsInbox: false, incoming: [], outgoing: [])

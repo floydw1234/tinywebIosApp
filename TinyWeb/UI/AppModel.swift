@@ -1027,6 +1027,45 @@ public final class AppModel: ObservableObject {
         houseBadges[room] ?? 0
     }
 
+    /// Whether something in this room waits for this person. Unlike a
+    /// badge, which says what is new, looking does not clear it: it
+    /// goes when the thing is done.
+    public func needsAction(in room: HouseRoomID, now: Date = Date()) -> Bool {
+        switch room {
+        case .gameRoom:
+            return gameRoom.games.contains { $0.waits(forMemberHex: myPubkeyHex) }
+        case .kitchen:
+            return calendar.events.contains { calendar.needsMyAnswer($0, now: now) }
+                || (!isClanFamily && choreChart.chores.contains(where: choreChart.needsMyConfirming))
+        case .frontDoor:
+            return !isClanFamily && (lettingIn.pendingJoiner != nil
+                || frontDoor.frontDoorInboxViewModel.needsAnswer)
+        case .livingRoom, .utilityRoom, .bedroom:
+            return false
+        }
+    }
+
+    /// What the dots need that no refresh step reads: who waits at the
+    /// Front Door, and each neighborhood's events. All on the side.
+    func loadDoorAndNeighborhoodActions() async {
+        guard !isClanFamily else { return }
+        await frontDoor.loadFrontDoorInboxQuietly()
+        await lettingIn.checkForJoiners()
+        for membership in activeFamilyNeighborhoodMemberships {
+            await neighborhoodModel(hoodBaseURLString: membership.hoodBaseURLString)?
+                .calendar.loadEvents(quietly: true)
+        }
+    }
+
+    /// Reads again everything the dots show, when the app comes back
+    /// to the screen. Chores come with `refreshPermissions`.
+    func refreshNeededActions() async {
+        guard !isClanFamily else { return }
+        await gameRoom.refreshGames()
+        await calendar.loadEvents(quietly: true)
+        await loadDoorAndNeighborhoodActions()
+    }
+
     /// Recomputes every room badge from loaded data. First run
     /// for a family stamps each room's last-entered time with
     /// now, so no badge avalanche appears on upgrade.
@@ -1659,6 +1698,7 @@ public final class AppModel: ObservableObject {
             await refreshStepOnce(step.name, step.run)
         }
         refreshHouseBadges()
+        Task { [weak self] in await self?.loadDoorAndNeighborhoodActions() }
         if !loaderErrors.isEmpty {
             let entries = loaderErrors.keys.sorted().map { name in
                 if let kind = loaderErrorKinds[name] {

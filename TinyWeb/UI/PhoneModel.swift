@@ -250,6 +250,8 @@ public final class PhoneModel: ObservableObject {
             wasInBackground = false
             // What this person may do could have changed meanwhile.
             model.refreshPermissions()
+            let shown = model
+            Task { await shown.refreshNeededActions() }
         }
         model.wakes.setAppActive(active)
         for other in models.values where other !== model { other.wakes.setAppActive(active) }

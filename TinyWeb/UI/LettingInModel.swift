@@ -287,6 +287,15 @@ public final class LettingInModel: ObservableObject, FeatureModel {
         }
     }
 
+    /// Who is asking to join with the invite kept on this phone, for
+    /// the action dot, without opening the Front Door.
+    func checkForJoiners() async {
+        restorePersistedParentInvite()
+        guard let createdAt = parentInviteCreatedAt,
+              isParentInviteFresh(createdAt: createdAt, now: parentInviteNow()) else { return }
+        await refreshParentInvitePending()
+    }
+
     /// Remembers one pending enrollment so the identity read
     /// over GATT from a nearby phone can be matched to it.
     public func rememberPendingJoiner(_ pending: PendingJoiner) {

@@ -197,6 +197,13 @@ struct HouseView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            HStack(spacing: 4) {
+                ForEach(model.activeFamilyNeighborhoodMemberships) { membership in
+                    if let hood = model.neighborhoodModel(hoodBaseURLString: membership.hoodBaseURLString) {
+                        NeighborhoodActionDot(model: hood)
+                    }
+                }
+            }
             Image(systemName: "chevron.right").foregroundStyle(.secondary)
         }
         .padding()
@@ -261,7 +268,36 @@ struct HouseView: View {
         }
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
-            RoomBadge(count: model.badge(for: room))
+            HStack(spacing: 0) {
+                ActionDot(shown: model.needsAction(in: room))
+                    .padding(6)
+                RoomBadge(count: model.badge(for: room))
+            }
+        }
+    }
+}
+
+/// A neighborhood's dot at home. It watches the neighborhood's own
+/// model, whose changes the family's model does not announce.
+struct NeighborhoodActionDot: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ActionDot(shown: model.needsAction(in: .kitchen))
+    }
+}
+
+/// Something here waits for you; gone once it is done.
+struct ActionDot: View {
+    let shown: Bool
+
+    var body: some View {
+        if shown {
+            Circle()
+                .fill(Color.orange)
+                .frame(width: 11, height: 11)
+                .accessibilityElement()
+                .accessibilityLabel("Waiting for you")
         }
     }
 }
@@ -771,6 +807,7 @@ struct ChoreRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(chore.title).font(.subheadline).bold()
+                ActionDot(shown: model.choreChart.needsMyConfirming(chore))
                 Spacer()
                 if model.choreChart.choresCan.may(.manage) {
                     Button {
@@ -794,7 +831,7 @@ struct ChoreRow: View {
                     .buttonStyle(.glass)
                     .font(.subheadline)
                 }
-                if model.choreChart.choresCan.may(.manage), chore.state == "awaiting_confirmation" {
+                if model.choreChart.needsMyConfirming(chore) {
                     Button("Confirm") {
                         Task { await model.choreChart.confirmChore(chore) }
                     }

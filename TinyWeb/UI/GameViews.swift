@@ -109,8 +109,11 @@ struct GameRoomView: View {
                     HStack(spacing: 12) {
                         gameIcon(game.gameKind)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(gameKindTitle(game.gameKind))
-                                .font(.headline).lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(gameKindTitle(game.gameKind))
+                                    .font(.headline).lineLimit(1)
+                                ActionDot(shown: game.waits(forMemberHex: model.myPubkeyHex))
+                            }
                             Text(playerNames(game))
                                 .font(.subheadline).lineLimit(1)
                             Text(gameStatusText(model: model, game: game))
@@ -727,9 +730,12 @@ func gameStatusText(model: AppModel, game: FoldedGame) -> String {
     }
     if game.decidedDraw { return "A draw." }
     if game.gap { return "Waiting for moves to arrive from the box…" }
+    let mine = game.waits(forMemberHex: model.myPubkeyHex)
+    if game.gameKind == "tournament" { return "" }
+    if !game.hasOneSeatToMove { return mine ? "Your move." : "Waiting for the others…" }
     if game.players.indices.contains(game.seatToMove) {
         let next = game.players[game.seatToMove]
-        let base = next.caseInsensitiveCompare(model.myPubkeyHex ?? "") == .orderedSame
+        let base = mine
             ? "Your move."
             : "Waiting for \(model.userName(forPubkeyHex: next))…"
         if let chess = game.chess,

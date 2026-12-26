@@ -67,6 +67,17 @@ public final class FrontDoorModel: ObservableObject, NeighborhoodSigning {
         }
     }
 
+    /// The same read for the action dots, which nobody asked for: a
+    /// failure keeps what was loaded and says nothing. The Front Door
+    /// itself says so when it is opened.
+    func loadFrontDoorInboxQuietly() async {
+        guard host?.houseCan.may(.representFamily) == true,
+              let client = try? primarySignedClient(),
+              let inbox = try? await client.getFrontDoorInbox(),
+              !isFoundingBusy else { return } // an answer on its way makes this one old
+        frontDoorInbox = inbox
+    }
+
     private func loadNeighborhood(hoodBaseURLString: String) async {
         await host?.neighborhoodModel(hoodBaseURLString: hoodBaseURLString)?
             .hood?.loadNeighborhoodMembers()

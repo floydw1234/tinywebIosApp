@@ -9,10 +9,16 @@ struct NeighborhoodListView: View {
             AppBackground()
             List(model.activeFamilyNeighborhoodMemberships) { membership in
                 NavigationLink(value: HouseDestination.neighborhood(membership.hoodBaseURLString)) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(membership.displayLabel).font(.headline)
-                        Text(membership.hoodBaseURLString)
-                            .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(membership.displayLabel).font(.headline)
+                            Text(membership.hoodBaseURLString)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let hood = model.neighborhoodModel(hoodBaseURLString: membership.hoodBaseURLString) {
+                            NeighborhoodActionDot(model: hood)
+                        }
                     }
                 }
             }
@@ -51,7 +57,7 @@ struct NeighborhoodHomeView: View {
                     if FeatureRegistry.isKitchenVisible(
                         config: model.roomVisibilityConfig, isEnrolled: model.hasEnrolledFamily) {
                         neighborhoodRoomCard(
-                            destination: .kitchen,
+                            destination: .kitchen, needsAction: model.needsAction(in: .kitchen),
                             title: "Events", systemImage: "calendar",
                             subtitle: "Neighborhood calendar")
                     }
@@ -99,7 +105,7 @@ struct NeighborhoodHomeView: View {
     }
 
     private func neighborhoodRoomCard(
-        destination: HouseDestination,
+        destination: HouseDestination, needsAction: Bool = false,
         title: String, systemImage: String, subtitle: String
     ) -> some View {
         NavigationLink(value: model.destination(destination)) {
@@ -110,6 +116,7 @@ struct NeighborhoodHomeView: View {
                     Text(subtitle).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                ActionDot(shown: needsAction)
                 Image(systemName: "chevron.right").foregroundStyle(.secondary)
             }
             .padding()

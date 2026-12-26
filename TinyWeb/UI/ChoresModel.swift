@@ -43,6 +43,11 @@ public final class ChoresModel: ObservableObject, FeatureModel {
         }
     }
 
+    /// A chore someone says is done, for this person to confirm.
+    public func needsMyConfirming(_ chore: NodeChore) -> Bool {
+        choresCan.may(.manage) && chore.state == "awaiting_confirmation"
+    }
+
     /// Adds a chore for one kid. The box says who may; a refusal
     /// lands in `choreNotice` in plain words.
     public func createChore(title: String, kidPubkeyHex: String, repeatKind: ChoreRepeat) async {

@@ -15,8 +15,9 @@ public final class CalendarModel: ObservableObject, FeatureModel {
     /// Event ids whose own RSVP answer is currently being posted.
     @Published public private(set) var rsvpPostingEventIds: Set<String> = []
 
-    /// Loads [now, now+30d].
-    public func loadEvents() async {
+    /// Loads [now, now+30d]. `quietly` is for the action dots, which
+    /// nobody asked for: a failure keeps what was loaded, unsaid.
+    public func loadEvents(quietly: Bool = false) async {
         guard let client = signedClient else { return }
         let now = Int64(Date().timeIntervalSince1970)
         do {
@@ -25,7 +26,7 @@ public final class CalendarModel: ObservableObject, FeatureModel {
             events = fetched
         } catch {
             guard client === signedClient else { return }
-            featureHost?.surface(error)
+            if !quietly { featureHost?.surface(error) }
             return
         }
         await loadRsvpsForLoadedEvents()
@@ -50,6 +51,16 @@ public final class CalendarModel: ObservableObject, FeatureModel {
     /// or nil when there is no response yet.
     public func myRsvpStatus(forEventId eventIdHex: String) -> String? {
         EventRsvps.myStatus(in: rsvps(forEventId: eventIdHex), myMemberHex: myPubkeyHex)
+    }
+
+    /// Someone else's event, not over yet, that this person has not
+    /// answered. False until the box has said who answered.
+    public func needsMyAnswer(_ event: NodeEvent, now: Date = Date()) -> Bool {
+        guard let me = myPubkeyHex,
+              event.created_by.caseInsensitiveCompare(me) != .orderedSame,
+              !event.deleted, TimeInterval(event.end_unix) > now.timeIntervalSince1970,
+              rsvpsByEvent[Self.rsvpKey(forEventId: event.event_id)] != nil else { return false }
+        return myRsvpStatus(forEventId: event.event_id) == nil
     }
 
     public func isPostingRsvp(forEventId eventIdHex: String) -> Bool {
@@ -79,11 +90,16 @@ public final class CalendarModel: ObservableObject, FeatureModel {
         }
     }
 
-    public func createEvent(fields: Messaging.EventFields) async {
+    /// `saved` runs once the box has the event, before the calendar is
+    /// read again: a failed read is not a failed save.
+    public func createEvent(
+        fields: Messaging.EventFields, saved: @MainActor () -> Void = {}
+    ) async {
         await request { client in
             let identity = try activeIdentity()
             let bytes = try Messaging.buildEventEnvelope(fields: fields, identity: identity)
             try await client.submitEvent(bytes)
+            saved()
             await loadEvents()
         }
     }
@@ -93,7 +109,9 @@ public final class CalendarModel: ObservableObject, FeatureModel {
     /// than the stored version. A box refusal (e.g. this phone
     /// is not the creator / a recorded parent of the creator)
     /// surfaces in plain words, never silently.
-    public func updateEvent(event: NodeEvent, fields: Messaging.EventFields) async {
+    public func updateEvent(
+        event: NodeEvent, fields: Messaging.EventFields, saved: @MainActor () -> Void = {}
+    ) async {
         await request { client in
             let identity = try activeIdentity()
             let bytes = try Messaging.buildEventEnvelope(
@@ -101,6 +119,7 @@ public final class CalendarModel: ObservableObject, FeatureModel {
                 deleted: false, identity: identity
             )
             try await client.updateEvent(eventIdHex: event.event_id, envelopeBytes: bytes)
+            saved()
             await loadEvents()
         }
     }
@@ -110,7 +129,7 @@ public final class CalendarModel: ObservableObject, FeatureModel {
     /// whose payload is not a tombstone). RSVPs are separate
     /// records keyed by event id, so there is no RSVP cleanup
     /// here. A box refusal surfaces in plain words.
-    public func deleteEvent(event: NodeEvent) async {
+    public func deleteEvent(event: NodeEvent, deleted: @MainActor () -> Void = {}) async {
         await request { client in
             let identity = try activeIdentity()
             let bytes = try Messaging.buildEventEnvelope(
@@ -118,6 +137,7 @@ public final class CalendarModel: ObservableObject, FeatureModel {
                 deleted: true, identity: identity
             )
             try await client.deleteEvent(eventIdHex: event.event_id, envelopeBytes: bytes)
+            deleted()
             await loadEvents()
         }
     }

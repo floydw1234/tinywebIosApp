@@ -70,7 +70,10 @@ struct EventsView: View {
                                             EventDetailView(model: model, event: event)
                                         } label: {
                                             VStack(alignment: .leading, spacing: 3) {
-                                                Text(event.title).font(.headline)
+                                                HStack(spacing: 6) {
+                                                    Text(event.title).font(.headline)
+                                                    ActionDot(shown: model.calendar.needsMyAnswer(event))
+                                                }
                                                 if !event.location.isEmpty {
                                                     Label(event.location, systemImage: "mappin.and.ellipse")
                                                         .font(.subheadline).foregroundStyle(.secondary)
@@ -250,8 +253,7 @@ struct EventDetailView: View {
             Button("Delete", role: .destructive) {
                 Task {
                     model.dismissError()
-                    await model.calendar.deleteEvent(event: currentEvent)
-                    if model.errorMessage == nil { dismiss() }
+                    await model.calendar.deleteEvent(event: currentEvent, deleted: { dismiss() })
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -277,11 +279,22 @@ private struct EventFieldsForm: View {
         TextField("Title", text: $title)
         TextField("Location", text: $location)
         TextField("Notes", text: $notes, axis: .vertical).lineLimit(2...4)
-        DatePicker("Start", selection: $start)
-        DatePicker("End", selection: $end)
+        // The end keeps its distance from the start, and cannot be
+        // before it: the box refuses such an event.
+        DatePicker("Start", selection: Binding(
+            get: { start },
+            set: { end = EventTimes.end(end, movingStartFrom: start, to: $0); start = $0 }))
+        DatePicker("End", selection: $end, in: start...)
         TextField("Timezone", text: $timezoneId)
             .autocorrectionDisabled()
         Toggle("All day", isOn: $allDay)
+    }
+}
+
+/// An event's end when its start moves.
+enum EventTimes {
+    static func end(_ end: Date, movingStartFrom old: Date, to new: Date) -> Date {
+        new.addingTimeInterval(max(0, end.timeIntervalSince(old)))
     }
 }
 
@@ -312,6 +325,7 @@ struct NewEventSheet: View {
     @State private var end = Date().addingTimeInterval(7200)
     @State private var timezoneId = "America/Denver"
     @State private var allDay = false
+    @State private var isSaving = false
 
     var body: some View {
         NavigationStack {
@@ -337,12 +351,14 @@ struct NewEventSheet: View {
                             start: start, end: end, timezoneId: timezoneId,
                             allDay: allDay, rrule: ""
                         )
+                        isSaving = true
                         Task {
-                            await model.calendar.createEvent(fields: fields)
-                            if model.errorMessage == nil { dismiss() }
+                            model.dismissError()
+                            await model.calendar.createEvent(fields: fields, saved: { dismiss() })
+                            isSaving = false
                         }
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(isSaving || title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }
@@ -362,6 +378,7 @@ struct EditEventSheet: View {
     @State private var end: Date
     @State private var timezoneId: String
     @State private var allDay: Bool
+    @State private var isSaving = false
 
     init(model: AppModel, event: NodeEvent) {
         _model = ObservedObject(wrappedValue: model)
@@ -399,13 +416,14 @@ struct EditEventSheet: View {
                             start: start, end: end, timezoneId: timezoneId,
                             allDay: allDay, rrule: event.rrule
                         )
+                        isSaving = true
                         Task {
                             model.dismissError()
-                            await model.calendar.updateEvent(event: event, fields: fields)
-                            if model.errorMessage == nil { dismiss() }
+                            await model.calendar.updateEvent(event: event, fields: fields, saved: { dismiss() })
+                            isSaving = false
                         }
                     }
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(isSaving || title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }

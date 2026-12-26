@@ -128,6 +128,125 @@ final class NeighborhoodModelTests: XCTestCase {
             publicKey: pubkey))
     }
 
+    // MARK: Events in a neighborhood
+
+    private func neighborhoodEvent(by creator: String) -> NodeEvent {
+        let now = Int64(Date().timeIntervalSince1970)
+        return NodeEvent(
+            event_id: String(repeating: "cd", count: 16), title: "Block party", notes: "", location: "",
+            start_unix: now + 3600, end_unix: now + 7200, timezone: "America/Denver", all_day: false,
+            rrule: "", recurring: false, created_by: creator, created_at: 100, updated_at: 100,
+            deleted: false)
+    }
+
+    @MainActor
+    func testANeighborhoodEventGoesToTheNeighborhood() async throws {
+        let box = PretendBox()
+        let (family, hood, me) = try await inANeighborhood(box)
+        let model = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL))
+        XCTAssertTrue(model.hood === hood)
+        let fields = Messaging.EventFields(title: "Block party", startUnix: 1_800_000_000, endUnix: 1_800_003_600)
+        try box.answer("/d/hood/events", "events", [neighborhoodEvent(by: me)])
+        var closed = 0
+        await model.calendar.createEvent(fields: fields, saved: { closed += 1 })
+        XCTAssertEqual(box.sent.map(\.what).filter { $0.contains("/events") }, ["POST /d/hood/events"])
+        XCTAssertEqual(closed, 1)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.calendar.events.map(\.title), ["Block party"])
+        XCTAssertTrue(family.calendar.events.isEmpty)
+    }
+
+    /// The box took the event but could not list events a moment
+    /// later: the form closes, so nobody sends the event twice. A box
+    /// that says no keeps the form open and says why.
+    @MainActor
+    func testOnlyARefusedEventKeepsTheFormOpen() async throws {
+        let box = PretendBox()
+        let (family, _, _) = try await inANeighborhood(box)
+        let model = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL))
+        let fields = Messaging.EventFields(title: "Block party", startUnix: 1_800_000_000, endUnix: 1_800_003_600)
+        var closed = 0
+        // Nothing answers GET /d/hood/events.
+        await model.calendar.createEvent(fields: fields, saved: { closed += 1 })
+        XCTAssertEqual(closed, 1)
+        XCTAssertNotNil(model.errorMessage)
+
+        model.dismissError()
+        box.reply(
+            to: "POST /d/hood/events", 503,
+            #"{"error":"A family's box in this neighborhood cannot be reached. Try again soon."}"#)
+        await model.calendar.createEvent(fields: fields, saved: { closed += 1 })
+        XCTAssertEqual(closed, 1)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    // MARK: Dots
+
+    @MainActor
+    func testANeighborhoodEventWaitsForAnAnswer() async throws {
+        let box = PretendBox()
+        let (family, _, me) = try await inANeighborhood(box)
+        let model = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL))
+        try box.answer("/d/hood/events", "events", [neighborhoodEvent(by: other)])
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertFalse(model.needsAction(in: .kitchen), "who answered is not known yet")
+        XCTAssertNil(model.errorMessage)
+
+        box.answer("/d/hood/events/rsvps", #"{"rsvps":[]}"#)
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertTrue(model.needsAction(in: .kitchen))
+        XCTAssertFalse(family.needsAction(in: .kitchen))
+        XCTAssertFalse(model.needsAction(in: .kitchen, now: Date().addingTimeInterval(8000)), "over")
+
+        try box.answer("/d/hood/events/rsvps", "rsvps", [NodeEventRsvp(
+            event: String(repeating: "cd", count: 16), status: "no", member_pubkey: me,
+            device_pubkey: "dd", updated_at: 5)])
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertFalse(model.needsAction(in: .kitchen))
+
+        // Your own event does not ask you.
+        box.answer("/d/hood/events/rsvps", #"{"rsvps":[]}"#)
+        try box.answer("/d/hood/events", "events", [neighborhoodEvent(by: me)])
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertFalse(model.needsAction(in: .kitchen))
+    }
+
+    @MainActor
+    func testTheFrontDoorWaitsForAnInviteToBeAnswered() async throws {
+        let box = PretendBox()
+        let (family, _) = try await box.phone()
+        func inbox(_ incoming: String, _ outgoing: String) -> String {
+            func rows(_ status: String) -> String {
+                status.isEmpty ? "" : #"{"invite_id":"i1","neighborhood_name":"Oak","neighborhood_founder_pubkey":"\#(other)","neighborhood_id":"\#(String(repeating: "4", count: 64))","status":"\#(status)"}"#
+            }
+            return "{\"incoming\":[\(rows(incoming))],\"outgoing\":[\(rows(outgoing))]}"
+        }
+        box.answer("/frontdoor/inbox", inbox("delivered", ""))
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertFalse(family.needsAction(in: .frontDoor), "not for someone who cannot answer")
+
+        box.answer("/household/config", #"{"household_name":"Mine","capabilities":{"can_represent_family":true}}"#)
+        await family.refreshFamilyConfig()
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertTrue(family.needsAction(in: .frontDoor))
+
+        let waiting = FrontDoorInboxActionResponse.awaitingFounder
+        box.answer("/frontdoor/inbox", inbox(waiting, "delivered"))
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertFalse(family.needsAction(in: .frontDoor), "the other side's turn")
+
+        box.answer("/frontdoor/inbox", inbox("", waiting))
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertTrue(family.needsAction(in: .frontDoor))
+
+        // A failed read keeps the dot and shows no error.
+        box.broken = ["/frontdoor/inbox"]
+        await family.loadDoorAndNeighborhoodActions()
+        XCTAssertTrue(family.needsAction(in: .frontDoor))
+        XCTAssertNil(family.errorMessage)
+        XCTAssertNil(family.frontDoor.frontDoorInboxError)
+    }
+
     // MARK: One neighborhood
 
     @MainActor

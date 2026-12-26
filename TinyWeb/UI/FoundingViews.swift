@@ -140,7 +140,10 @@ struct FrontDoorInboxCard: View {
     @ViewBuilder
     private func inboxRow(_ invite: FrontDoorInvite, incoming: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(invite.neighborhood_name).font(.headline)
+            HStack(spacing: 6) {
+                Text(invite.neighborhood_name).font(.headline)
+                ActionDot(shown: incoming ? invite.isAnswerable : invite.awaitsFounder)
+            }
             if let founding = invite.member_families?.first?.household_name {
                 Text("Founding family: \(founding)").font(.caption).foregroundStyle(.secondary)
             }
