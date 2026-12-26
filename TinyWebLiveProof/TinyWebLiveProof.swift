@@ -1,10 +1,12 @@
 import XCTest
 @testable import TinyWeb
 
-/// SWP3 live proof against the real node. Uses ONLY app code.
-/// The coordinator watches the log for the pairing codes and
-/// approves each, then reads the `PROOF PASS:` lines.
-/// Skips cleanly when no API key is configured (unit-test runs).
+/// The app's own code against a real server, from an empty box to a
+/// group chat. It founds the box's family and lets two phones in, so it
+/// needs a scratch box nobody uses, and runs only when one is named:
+/// `TEST_RUNNER_TINYWEB_PROOF_BOX=https://127.0.0.1:8000
+/// TEST_RUNNER_TINYWEB_PROOF_PIN=<its TLS cert SHA-256> xcodebuild test …`
+/// The app's own box address is never used.
 final class TinyWebLiveProofTests: XCTestCase {
 
     private func tempStateURL(_ label: String) -> URL {
@@ -12,18 +14,27 @@ final class TinyWebLiveProofTests: XCTestCase {
             .appendingPathComponent("tw-liveproof-\(label)-\(UUID().uuidString).json")
     }
 
+    /// A phone asks to join and the founder lets it in. Both phones'
+    /// keys are here, so the joiner answers the box's in-person check
+    /// directly instead of over Bluetooth.
     private func enroll(
-        displayName: String, codeLabel: String,
+        displayName: String, codeLabel: String, founder: EnrollmentManager,
         configuration: TinyWebClientConfiguration
     ) async throws -> (manager: EnrollmentManager, sessions: GroupSessionManager) {
         let manager = EnrollmentManager(
             store: InMemoryEnrollmentStore(),
             client: TinyWebClient(configuration: configuration)
         )
-        _ = try manager.createIdentity(displayName: displayName, deviceLabel: "Swift Proof")
+        _ = try manager.createIdentity(displayName: displayName, deviceLabel: "Swift-Proof")
         let begin = try await manager.begin()
-        print("PROOF PAIRING CODE \(codeLabel): \(begin.code)")
-        let result = try await manager.pollUntilApproved(intervalSeconds: 2, timeoutSeconds: 540)
+        let pending = try await founder.lookupPendingJoin(code: begin.code)
+        let challenge = try await founder.presenceChallenge(for: pending)
+        let proof = try manager.signPresenceProof(
+            nonce: TinyWebHex.decode(challenge.nonce),
+            parentDevicePubkey: founder.identity().device.publicKey)
+        try await founder.approvePendingJoin(
+            pending, presenceNonceHex: challenge.nonce, presenceSignatureHex: proof.twHex)
+        let result = try await manager.pollUntilApproved(intervalSeconds: 1, timeoutSeconds: 30)
         guard case .approved = result else {
             throw NSError(domain: "TinyWebLiveProof", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "enrollment not approved: \(result)"])
@@ -37,34 +48,39 @@ final class TinyWebLiveProofTests: XCTestCase {
 
     func testLiveProof() async throws {
         _ = SodiumKit.initialize()
-        let configuration: TinyWebClientConfiguration
-        do {
-            configuration = try TinyWebClientConfiguration.fromInfoPlist()
-        } catch TinyWebClientError.missingBaseURL {
-            // Unconfigured build (blank TW_NODE_BASE): the live
-            // proof needs a named box, same as its no-key skip.
-            throw XCTSkip("No TW_NODE_BASE configured (Local.xcconfig absent); skipping live proof.")
+        guard let box = ProcessInfo.processInfo.environment["TINYWEB_PROOF_BOX"], !box.isEmpty else {
+            throw XCTSkip("No scratch box named in TINYWEB_PROOF_BOX; skipping live proof.")
         }
-        guard !configuration.apiKey.isEmpty else {
-            throw XCTSkip("No TW_API_KEY configured (Local.xcconfig absent); skipping live proof.")
-        }
+        // A box made for this has its own certificate, trusted by the
+        // fingerprint it prints on starting, as a scanned code gives it.
+        let configuration = TinyWebClientConfiguration(
+            baseURL: try XCTUnwrap(URL(string: box)), apiKey: "",
+            tlsCertSha256: ProcessInfo.processInfo.environment["TINYWEB_PROOF_PIN"])
 
-        var step = "enroll"
+        var step = "found"
         do {
-            // 1. Enroll A and B.
-            let proofA = try await enroll(displayName: "Swift Proof A", codeLabel: "A", configuration: configuration)
-            let proofB = try await enroll(displayName: "Swift Proof B", codeLabel: "B", configuration: configuration)
+            // 1. Found the family, then enroll A and B.
+            let founder = EnrollmentManager(
+                store: InMemoryEnrollmentStore(), client: TinyWebClient(configuration: configuration))
+            _ = try await founder.setupFounder(displayName: "Swift Proof Founder", deviceLabel: "Swift-Proof")
+            print("PROOF PASS: found")
+            step = "enroll"
+            let proofA = try await enroll(
+                displayName: "Swift Proof A", codeLabel: "A", founder: founder, configuration: configuration)
+            let proofB = try await enroll(
+                displayName: "Swift Proof B", codeLabel: "B", founder: founder, configuration: configuration)
             let identityA = try proofA.manager.identity()
             let identityB = try proofB.manager.identity()
             let clientA = try proofA.manager.signedClient(configuration: configuration)
             let clientB = try proofB.manager.signedClient(configuration: configuration)
+            print("PROOF PASS: enroll")
 
-            // 2. Users contains testparent.
+            // 2. Everyone is listed.
             step = "users"
-            let users = try await clientA.getUsers()
-            guard users.contains(where: { $0.username == "testparent" }) else {
+            let names = Set(try await clientA.getUsers().map(\.username))
+            guard names.isSuperset(of: ["Swift Proof Founder", "Swift Proof A", "Swift Proof B"]) else {
                 throw NSError(domain: "TinyWebLiveProof", code: 2,
-                              userInfo: [NSLocalizedDescriptionKey: "testparent not in /users"])
+                              userInfo: [NSLocalizedDescriptionKey: "/users lists only \(names.sorted())"])
             }
             print("PROOF PASS: users")
 
@@ -162,11 +178,9 @@ final class TinyWebLiveProofTests: XCTestCase {
                               userInfo: [NSLocalizedDescriptionKey: "A did not decrypt B's group text"])
             }
             print("PROOF PASS: group")
-        } catch let skip as XCTSkip {
-            throw skip
         } catch {
-            print("PROOF FAIL: \(step): \(error.localizedDescription)")
-            XCTFail("PROOF FAIL: \(step): \(error.localizedDescription)")
+            print("PROOF FAIL: \(step): \(error)")
+            XCTFail("PROOF FAIL: \(step): \(error)")
         }
     }
 }
