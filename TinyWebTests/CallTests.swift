@@ -996,11 +996,16 @@ final class CallTests: XCTestCase {
         offerEngine.prepare(wantsVideo: false, iceServers: [])
         let offer = try await offerEngine.makeOffer()
         offerEngine.close()
+        // A real call with no sound flowing. Answering one with sound
+        // starts the simulator's audio unit, and when its audio service
+        // hangs (AURemoteIO RPC timeout) that aborts the whole run.
+        let silent = offer.sdp.replacingOccurrences(of: "a=sendrecv", with: "a=inactive")
+        XCTAssertNotEqual(silent, offer.sdp)
         return NodeCallSignal(
             call_id: twFill(0x51, 16).twHex, kind: "invite",
             from_member_pubkey: twFill(0x61, 32).twHex,
             from_device_pubkey: twFill(0x62, 32).twHex,
-            media_fingerprint: offer.fingerprint, payload: offer.sdp,
+            media_fingerprint: offer.fingerprint, payload: silent,
             created_at: createdAt
         )
     }
