@@ -12,8 +12,8 @@ public struct StreetHouse: Identifiable, Equatable {
 
     public var id: String { householdFounderPubkey }
 
-    /// Knock/visit is for other families' houses only: your own
-    /// house is not presented as a visitable porch entry.
+    /// Visits are for other families' houses only: your own house
+    /// has no Visit button.
     public var isVisitable: Bool { !isYours }
 
     public init(
@@ -31,9 +31,8 @@ public struct StreetHouse: Identifiable, Equatable {
 /// Dec 15): there are no per-house porch entry points. The
 /// Bulletin Board is the one shared chat place for the whole
 /// neighborhood, and photos stay on the shared photo wall inside
-/// it. A house on the Street presents knock/visit only — this
-/// type's absence is the model rule, and `StreetHouse.isVisitable`
-/// keeps the user's own house out of the visitable entries.
+/// it. A house on the Street opens no page of its own — this
+/// type's absence is the model rule.
 
 /// Pure mapping from the clan roster to the houses on the Street.
 public enum StreetViewModel {
@@ -85,11 +84,5 @@ public enum StreetViewModel {
             if byName != .orderedSame { return byName == .orderedAscending }
             return a.householdFounderPubkey < b.householdFounderPubkey
         }
-    }
-
-    public static func house(
-        forFounderPubkey pubkey: String, in houses: [StreetHouse]
-    ) -> StreetHouse? {
-        houses.first { $0.householdFounderPubkey == pubkey }
     }
 }

@@ -379,13 +379,13 @@ final class HoodRemovalPurgeTests: XCTestCase {
         XCTAssertTrue(hoodPeople.familyRoles.isEmpty, "the neighborhood dataset has no roles of its own")
         await hood.loadNeighborhoodMembers()
 
-        XCTAssertEqual(hood.streetHouse(forFounderPubkey: founderHex)?.isYours, true,
+        XCTAssertEqual(hood.streetHouses.first { $0.householdFounderPubkey == founderHex }?.isYours, true,
                        "a parent's family house is theirs")
-        XCTAssertEqual(hood.streetHouse(forFounderPubkey: hostHex)?.isVisitable, true)
-        XCTAssertEqual(hood.streetHouse(forFounderPubkey: founderHex)?.isVisitable, false,
+        XCTAssertEqual(hood.streetHouses.first { $0.householdFounderPubkey == hostHex }?.isVisitable, true)
+        XCTAssertEqual(hood.streetHouses.first { $0.householdFounderPubkey == founderHex }?.isVisitable, false,
                        "nobody knocks on their own family's door")
 
-        await hood.beginStreetHouseVisit(hostHouseholdFounderHex: hostHex)
+        await hood.knockOnHouse(hostHouseholdFounderHex: hostHex)
 
         let body = try XCTUnwrap(capture.knockBody, "the knock was sent")
         XCTAssertEqual(body["visitor_household_founder_pubkey"] as? String, founderHex,
@@ -405,9 +405,9 @@ final class HoodRemovalPurgeTests: XCTestCase {
         capture.clanJSON = clanJSON(founder: myHex)
         let hood = try XCTUnwrap(hoodModel(model)?.hood)
         await hood.loadNeighborhoodMembers()
-        XCTAssertEqual(hood.streetHouse(forFounderPubkey: myHex)?.isYours, true)
+        XCTAssertEqual(hood.streetHouses.first { $0.householdFounderPubkey == myHex }?.isYours, true)
 
-        await hood.beginStreetHouseVisit(hostHouseholdFounderHex: hostHex)
+        await hood.knockOnHouse(hostHouseholdFounderHex: hostHex)
 
         let body = try XCTUnwrap(capture.knockBody)
         XCTAssertEqual(body["visitor_household_founder_pubkey"] as? String, myHex)

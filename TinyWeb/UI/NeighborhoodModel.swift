@@ -83,10 +83,6 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
             myFamilyFounderHex: host?.familyFounderPubkeyHex)
     }
 
-    public func streetHouse(forFounderPubkey pubkey: String) -> StreetHouse? {
-        StreetViewModel.house(forFounderPubkey: pubkey, in: streetHouses)
-    }
-
     public func loadNeighborhoodMembers() async {
         guard let client = try? signedClient(baseURLString: membership.hoodBaseURLString) else {
             neighborhoodMembers = []
@@ -143,19 +139,12 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
         }
     }
 
-    public func beginStreetHouseVisit(hostHouseholdFounderHex: String) async {
-        streetVisit = nil
-        streetVisitError = nil
-        guard let house = streetHouse(forFounderPubkey: hostHouseholdFounderHex),
-              house.isVisitable else { return }
-        await knockOnHouse(hostHouseholdFounderHex: hostHouseholdFounderHex)
-    }
-
     /// Shown when a knock is tried before the family's member list has
     /// loaded, so the family's founder is not yet known.
     static let familyNotLoadedForKnock =
         "Your family's details are still loading. Try knocking again in a moment."
 
+    /// Kept for home visits to come: no screen knocks now.
     public func knockOnHouse(hostHouseholdFounderHex: String) async {
         // The knock names your family by its founder's key, which the box
         // checks against the neighborhood's member families. Never this

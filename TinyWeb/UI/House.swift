@@ -50,7 +50,6 @@ public enum HouseDestination: Hashable {
     case photo(String) // wall photo blob id hex
     case photoWall
     case street
-    case streetHouse(String) // household founder pubkey hex
     case neighborhoodList
     case neighborhood(String) // NeighborhoodMembership.hoodBaseURLString
     /// A room opened inside a neighborhood (hood base URL + room):

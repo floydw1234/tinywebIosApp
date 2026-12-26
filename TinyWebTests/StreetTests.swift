@@ -117,15 +117,6 @@ final class StreetViewModelTests: XCTestCase {
         XCTAssertEqual(houses.map(\.householdName), ["Alpha", "beta"])
     }
 
-    func testHouseLookupByFounderPubkey() throws {
-        let houses = StreetViewModel.houses(
-            members: [try row(founder: other, name: "Zephyrs")],
-            clanConfig: config(), myFamilyFounderHex: nil)
-        XCTAssertEqual(
-            StreetViewModel.house(forFounderPubkey: other, in: houses)?.householdName, "Zephyrs")
-        XCTAssertNil(StreetViewModel.house(forFounderPubkey: mine, in: houses))
-    }
-
     func testHousesHaveNoPorchSpacesKnockVisitOnly() throws {
         // No per-house porch/photo/chat entry points exist in the
         // model: houses present knock/visit only, and the Bulletin
@@ -164,10 +155,8 @@ final class StreetNavigationTests: XCTestCase {
         // Merged successor of the porch-wiring test (Dec 15
         // knock-only Street): StreetEntryPoint (porch / community
         // board / block-party) no longer exists, so there are no
-        // per-house entry points to wire. Navigation wires a knock
-        // to another family's house by founder pubkey (the view
-        // then links onward to the one shared Bulletin Board).
-        // Your own house is not a visitable entry.
+        // per-house entry points to wire. Other families' houses
+        // offer a visit; your own does not.
         let nfHex = String(repeating: "a", count: 64)
         let mineHex = String(repeating: "b", count: 64)
         let otherHex = String(repeating: "c", count: 64)
@@ -192,27 +181,33 @@ final class StreetNavigationTests: XCTestCase {
             ],
             clanConfig: config, myFamilyFounderHex: mineHex)
         // The visitable entries are exactly the other families'
-        // houses, in Street order, each reachable by founder pubkey.
+        // houses, in Street order.
         XCTAssertEqual(houses.map(\.householdName),
                        ["Founders", "Mine", "Zephyrs"])
         XCTAssertEqual(houses.filter(\.isVisitable).map(\.householdFounderPubkey),
                        [nfHex, otherHex])
-        for house in houses where house.isVisitable {
-            XCTAssertEqual(
-                StreetViewModel.house(
-                    forFounderPubkey: house.householdFounderPubkey, in: houses),
-                house)
-        }
         // Your own house is on the Street but is not a visit entry.
         let yours = try XCTUnwrap(houses.first(where: \.isYours))
         XCTAssertFalse(yours.isVisitable)
         XCTAssertEqual(houses.filter(\.isVisitable).count, houses.count - 1)
     }
 
-    func testStreetDestinationsCarryFounderPubkey() {
-        let pubkey = String(repeating: "c", count: 64)
-        XCTAssertEqual(HouseDestination.streetHouse(pubkey), .streetHouse(pubkey))
-        XCTAssertNotEqual(HouseDestination.street, .streetHouse(pubkey))
+    /// Home visits come later. Until then no screen may knock on a
+    /// family's door: opening a page once did.
+    func testNoScreenKnocksUntilVisitsAreReady() throws {
+        XCTAssertEqual(StreetView.visitsLater, "Short home visits available soon")
+        let ui = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("TinyWeb/UI")
+        let files = try FileManager.default.contentsOfDirectory(at: ui, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 10)
+        let callers = try files.filter {
+            try String(contentsOf: $0, encoding: .utf8)
+                .replacingOccurrences(of: "func knockOnHouse(", with: "")
+                .contains("knockOnHouse(")
+        }
+        XCTAssertEqual(callers.map(\.lastPathComponent), [])
     }
 
     @MainActor
@@ -284,8 +279,8 @@ final class StreetNavigationTests: XCTestCase {
         XCTAssertTrue(model.streetHouses[0].isFounding)
         XCTAssertTrue(model.streetHouses[1].isYours)
         XCTAssertEqual(model.neighborhoodName, "Maple Street")
-        XCTAssertEqual(model.streetHouse(forFounderPubkey: myHex)?.householdName, "Mine")
-        XCTAssertNil(model.streetHouse(forFounderPubkey: goneHex))
+        XCTAssertEqual(model.streetHouses.first { $0.householdFounderPubkey == myHex }?.householdName, "Mine")
+        XCTAssertNil(model.streetHouses.first { $0.householdFounderPubkey == goneHex })
     }
 
     /// First paint: `loadNeighborhoodMembers()` publishes the roster

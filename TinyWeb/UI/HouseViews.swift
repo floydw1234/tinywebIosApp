@@ -333,10 +333,6 @@ struct HouseRoomView: View {
             PhotoWallFeedView(model: model)
         case .street:
             if let hood = model.hood { StreetView(model: model, hood: hood) }
-        case .streetHouse(let founderPubkey):
-            if let hood = model.hood {
-                StreetHouseView(model: model, hood: hood, founderPubkey: founderPubkey)
-            }
         case .neighborhoodList:
             NeighborhoodListView(model: model)
         case .group(let groupId):
