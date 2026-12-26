@@ -391,6 +391,10 @@ public final class PresenceScanner: NSObject, ObservableObject {
     /// signature read from RESPONSE (long read). Throws a plain
     /// `PresenceExchangeError`. Steps are serialized through the
     /// delegate callbacks, one operation at a time.
+    ///
+    /// On the main actor like the callbacks: without it this ran on a
+    /// background thread, and publishing from there froze the app.
+    @MainActor
     public func runPresenceExchange(
         peripheralId: UUID, challengeValue: Data, expectedToken: Data? = nil
     ) async throws -> PresenceExchangeResult {
