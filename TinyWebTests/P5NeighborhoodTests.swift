@@ -19,7 +19,7 @@ final class P5NeighborhoodTests: XCTestCase {
             configuration: TinyWebClientConfiguration(
                 baseURL: URL(string: "https://clan.test/api")!, apiKey: "unit-test-key"),
             transport: { request in
-                let reply = handler(request)
+                let reply = stubTurn.withLock { handler(request) }
                 return (reply.body, HTTPURLResponse(
                     url: request.url!, statusCode: reply.status,
                     httpVersion: "HTTP/1.1",

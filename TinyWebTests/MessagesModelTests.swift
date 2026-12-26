@@ -184,6 +184,25 @@ final class MessagesModelTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    /// Nor does any other list: "Can't reach the family box" followed
+    /// people from screen to screen with the box answering.
+    @MainActor
+    func testLeavingAScreenWhileItLoadsShowsNoError() async throws {
+        let box = PretendBox()
+        let (model, _, _) = try await inAGroup(box)
+        box.broken = ["/groups"]
+        let hold = box.hold("/groups")
+        let load = Task { await model.messages.loadGroups() }
+        await hold.reached()
+        load.cancel()
+        hold.letGo()
+        await load.value
+        XCTAssertNil(model.errorMessage)
+
+        await model.messages.loadGroups()
+        XCTAssertNotNil(model.errorMessage, "one that was waited for still says so")
+    }
+
     @MainActor
     func testABoardNeverShowsAnotherGroupsMessages() async throws {
         let box = PretendBox()

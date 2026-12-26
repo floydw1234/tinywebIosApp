@@ -47,6 +47,33 @@ final class NeighborhoodModelTests: XCTestCase {
         return (family, hood, me)
     }
 
+    /// The first screen shows the family's neighborhoods before the app
+    /// has read who this phone is. The neighborhood must learn it too:
+    /// it did not, and its board never loaded (Dec 25, 2026).
+    @MainActor
+    func testANeighborhoodDrawnBeforeLaunchKnowsWhoThisPhoneIs() async throws {
+        let box = PretendBox()
+        box.answer("/family/neighborhoods", listed(("hood", "Maple Street")))
+        box.answer("/d/hood/groups/g/share-recipients", #"{"group_id":"g","devices":[],"metadata_parents":[],"full_parents":[]}"#)
+        box.answer("/d/hood/content/recent", #"{"envelopes":[]}"#)
+        box.answer("/d/hood/reactions", #"{"context":"g","reactions":[]}"#)
+        box.answer("/d/hood/messages/recent", MessageList(messages: []).encoded())
+        var early: AppModel?
+        let (family, me) = try await box.phone(
+            neighborhoods: [NeighborhoodMembership(
+                hoodBaseURLString: hoodURL, neighborhoodName: "Maple Street", datasetName: "hood")]
+        ) { early = $0.neighborhoodModel(hoodBaseURLString: self.hoodURL) }
+        kept = family
+        let hood = try XCTUnwrap(family.neighborhoodModel(hoodBaseURLString: hoodURL))
+        XCTAssertTrue(hood === early, "the one the first screen drew")
+        XCTAssertEqual(hood.myPubkeyHex, me)
+
+        let board = try JSONDecoder().decode(NodeGroup.self, from: Data(
+            #"{"group_id":"g","name":"Bulletin","creator":"\#(me)","created_at":1,"members":["\#(me)"]}"#.utf8))
+        await hood.messages.loadGroupThread(group: board)
+        XCTAssertEqual(hood.messages.groupThreadLoad(for: "g"), .loaded)
+    }
+
     // MARK: The family's front door
 
     private func invite() -> FrontDoorInvite {

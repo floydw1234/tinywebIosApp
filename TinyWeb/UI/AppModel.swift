@@ -108,7 +108,11 @@ public final class AppModel: ObservableObject {
     private var neighborhoodModels: [String: AppModel] = [:]
 
     // Enrollment
-    @Published public private(set) var meta: EnrollmentMeta?
+    @Published public private(set) var meta: EnrollmentMeta? {
+        // Its neighborhoods are this same person. The first screen draws
+        // them before launch has read who that is.
+        didSet { neighborhoodModels.values.forEach { $0.meta = meta } }
+    }
 
     // Family configuration
     @Published public private(set) var familyConfig: FamilyConfig = .unrestricted
@@ -1160,6 +1164,12 @@ public final class AppModel: ObservableObject {
         // per-action banner over an assumed-empty store.
         if let failure = error as? FamilyStoreOpenException {
             enterStoreFatal(failure)
+            return
+        }
+        // The person left the screen that was loading: that says nothing
+        // about the box, and nobody waits for the answer.
+        if Task.isCancelled {
+            RefreshStepContext.record(error: error, message: nil)
             return
         }
         // Every path goes through FriendlyError: raw bodies, status

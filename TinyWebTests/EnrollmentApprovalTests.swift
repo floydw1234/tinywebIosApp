@@ -34,7 +34,7 @@ final class EnrollmentApprovalTests: XCTestCase {
                 tlsCertSha256: tlsCertSha256
             ),
             transport: { request in
-                let reply = handler(request)
+                let reply = stubTurn.withLock { handler(request) }
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: reply.status,

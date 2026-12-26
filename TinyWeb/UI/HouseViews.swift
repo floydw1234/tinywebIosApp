@@ -970,6 +970,7 @@ struct FrontDoorView: View {
                 onUnavailable: { model.showError($0) }
             )
         }
+        .webSigninQuestion(model)
     }
 
     @ViewBuilder
@@ -1053,6 +1054,7 @@ struct FrontDoorView: View {
                     Text(settingsScanMessage)
                         .font(.subheadline).foregroundStyle(.red)
                 }
+                WebSigninResult(signin: model.webSignin)
             }
         }
     }

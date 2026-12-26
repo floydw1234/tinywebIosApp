@@ -376,7 +376,13 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(sent, [], "off until chosen")
 
         // B is not on screen, and A never chose to share.
-        store.save(LocationSharingPreferences(mode: .always, precise: true), familyId: b.id)
+        // The choice is made in B's Settings, as a person makes it: B's
+        // model may exist already (a push token makes it), and one
+        // written past it to the store is not what the app does.
+        await phone.switchFamily(id: b.id)
+        await phone.model.location.setLocationSharing(mode: .always, precise: true)
+        await phone.switchFamily(id: a.id)
+        XCTAssertEqual(phone.model.familyId, a.id)
         sent = await hostsSentTo()
         XCTAssertEqual(sent, ["node-b.test"])
 

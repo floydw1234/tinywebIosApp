@@ -28,7 +28,7 @@ final class JoinRequestApprovalTests: XCTestCase {
                 apiKey: "unit-test-key"
             ),
             transport: { request in
-                let reply = handler(request)
+                let reply = stubTurn.withLock { handler(request) }
                 let response = HTTPURLResponse(
                     url: request.url!,
                     statusCode: reply.status,

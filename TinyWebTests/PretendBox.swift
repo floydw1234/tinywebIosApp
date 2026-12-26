@@ -2,6 +2,10 @@ import Foundation
 import XCTest
 @testable import TinyWeb
 
+/// The app asks a box several things at once. A test's handler, which
+/// notes what it saw in plain arrays, takes them one at a time.
+let stubTurn = NSLock()
+
 /// A box that answers each path with whatever a test gives it and
 /// keeps what the phone sent.
 final class PretendBox: @unchecked Sendable {
@@ -79,8 +83,12 @@ final class PretendBox: @unchecked Sendable {
 
     /// A phone already in one family on this box.
     @MainActor
+    /// `beforeLaunch` sees the app as its first screen does, drawn
+    /// before anything has been read.
     func phone(
-        exchange: LettingInModel.PresenceExchangeHandler? = nil
+        exchange: LettingInModel.PresenceExchangeHandler? = nil,
+        neighborhoods: [NeighborhoodMembership] = [],
+        beforeLaunch: @MainActor (AppModel) -> Void = { _ in }
     ) async throws -> (model: AppModel, me: String) {
         SodiumKit.initialize()
         let member = try SodiumKit.generateSignKeyPair()
@@ -103,7 +111,8 @@ final class PretendBox: @unchecked Sendable {
             meta: EnrollmentMeta(
                 displayName: "Me", deviceLabel: "Phone", memberPubkey: me,
                 devicePubkey: device.publicKey.twHex, phase: .enrolled),
-            memberSeed: member.seed, deviceSeed: device.seed, kind: .home)
+            memberSeed: member.seed, deviceSeed: device.seed, kind: .home,
+            neighborhoodMemberships: neighborhoods)
         _ = try families.addFamily(record)
         let manager = EnrollmentManager(
             store: families.store(for: record.id), client: client, now: { 1_700_000_000 })
@@ -116,6 +125,7 @@ final class PretendBox: @unchecked Sendable {
             configuration: client.configuration, familyStore: families,
             parentInviteDefaults: try XCTUnwrap(UserDefaults(suiteName: "tw-box-\(UUID().uuidString)")),
             presenceExchangeHandler: exchange)
+        beforeLaunch(model)
         await model.bootstrap()
         XCTAssertNotNil(model.signedClient)
         model.errorMessage = nil

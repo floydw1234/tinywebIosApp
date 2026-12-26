@@ -187,6 +187,27 @@ final class WebSigninTests: XCTestCase {
         XCTAssertTrue(model.webSignin.passes.isEmpty)
     }
 
+    /// The Front Door's scanner took a computer's code and asked nothing.
+    func testEveryScannerThatTakesAComputersCodeAsks() throws {
+        let ui = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("TinyWeb/UI")
+        let files = try FileManager.default.contentsOfDirectory(at: ui, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix("Views.swift") || $0.lastPathComponent == "SettingsView.swift" }
+        var scanners = 0
+        for file in files {
+            // One piece per view: from its struct to the next.
+            for view in try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\nstruct ")
+            where view.contains("handleSettingsScan(") {
+                scanners += 1
+                XCTAssertTrue(
+                    view.contains(".webSigninQuestion(") || view.contains("WebSigninCard("),
+                    "\(file.lastPathComponent): \(view.prefix(40))")
+            }
+        }
+        XCTAssertEqual(scanners, 3)
+    }
+
     /// The whole house, with the question closed before the yes runs.
     @MainActor
     func testAHouseholdCodeSignsAHouseholdPass() async throws {

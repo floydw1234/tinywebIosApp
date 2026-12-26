@@ -12,7 +12,7 @@ struct WebSigninCard: View {
         self.signin = model.webSignin
     }
 
-    private static func day(_ seconds: UInt64) -> String {
+    static func day(_ seconds: UInt64) -> String {
         Date(timeIntervalSince1970: TimeInterval(seconds))
             .formatted(.dateTime.month(.wide).day())
     }
@@ -29,9 +29,7 @@ struct WebSigninCard: View {
                     Label("Scan the computer's code", systemImage: "qrcode.viewfinder")
                 }
                 .buttonStyle(.borderedProminent)
-                if let message = signin.message {
-                    Text(message).font(.subheadline)
-                }
+                WebSigninResult(signin: signin)
                 ForEach(signin.passes) { pass in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -53,20 +51,45 @@ struct WebSigninCard: View {
                 onUnavailable: { model.showError($0) }
             )
         }
-        .sheet(item: Binding(
+        .webSigninQuestion(model)
+    }
+}
+
+extension View {
+    /// Asks before a scanned computer is signed in. Every screen whose
+    /// scanner takes a computer's code needs it.
+    func webSigninQuestion(_ model: AppModel) -> some View {
+        modifier(WebSigninQuestionSheet(model: model, signin: model.webSignin))
+    }
+}
+
+private struct WebSigninQuestionSheet: ViewModifier {
+    let model: AppModel
+    @ObservedObject var signin: WebSigninModel
+
+    func body(content: Content) -> some View {
+        content.sheet(item: Binding(
             get: { signin.pending },
             set: { if $0 == nil { signin.cancel() } }
         )) { request in
             WebSigninQuestion(
-                request: request, family: familyName,
-                until: Self.day(signin.now() + WebSignin.passSeconds),
+                request: request,
+                family: model.activeFamily.map { model.householdDisplayName(for: $0) } ?? "your family",
+                until: WebSigninCard.day(signin.now() + WebSignin.passSeconds),
                 onYes: { Task { await signin.approve(request) } },
                 onCancel: { signin.cancel() })
         }
     }
+}
 
-    private var familyName: String {
-        model.activeFamily.map { model.householdDisplayName(for: $0) } ?? "your family"
+/// What came of the last computer's code: signed in, or why not.
+struct WebSigninResult: View {
+    @ObservedObject var signin: WebSigninModel
+
+    var body: some View {
+        if let message = signin.message {
+            Text(message).font(.subheadline)
+        }
     }
 }
 

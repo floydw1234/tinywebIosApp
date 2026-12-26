@@ -315,7 +315,7 @@ final class TVTests: XCTestCase {
         TinyWebClient(
             configuration: TinyWebClientConfiguration(baseURL: URL(string: "https://node.test/api")!, apiKey: "k"),
             transport: { request in
-                let (status, body) = handler(request)
+                let (status, body) = stubTurn.withLock { handler(request) }
                 return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!)
             },
             now: { Date(timeIntervalSince1970: 1_700_000_000) }

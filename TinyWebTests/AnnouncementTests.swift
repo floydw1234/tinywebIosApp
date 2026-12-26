@@ -130,7 +130,7 @@ final class AnnouncementTests: XCTestCase {
             configuration: TinyWebClientConfiguration(
                 baseURL: URL(string: "https://node.test/api")!, apiKey: "k"),
             transport: { request in
-                let (status, body) = handler(request)
+                let (status, body) = stubTurn.withLock { handler(request) }
                 return (
                     body,
                     HTTPURLResponse(
