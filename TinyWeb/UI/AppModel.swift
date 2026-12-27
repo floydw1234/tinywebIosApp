@@ -1239,9 +1239,6 @@ public final class AppModel: ObservableObject {
             errorMessage = LettingInModel.joinApprovalMessage(joinError)
         } else if let enrollmentError = error as? EnrollmentError, enrollmentError == .missingDeviceCert {
             errorMessage = "Ask to join again to try again."
-        } else if let groupError = error as? GroupSessionError, case .sessionRetired = groupError {
-            Self.groupLog.error("A group message was refused: the group's keys changed")
-            errorMessage = "group keys rotated — press Send again"
         } else if let exchangeError = error as? PresenceExchangeError {
             errorMessage = exchangeError.plainMessage
         } else {

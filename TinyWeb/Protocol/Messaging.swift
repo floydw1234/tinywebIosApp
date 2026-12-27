@@ -105,7 +105,10 @@ public struct DecodedDirectMessage: Equatable, Identifiable {
         self.replyTo = replyTo
     }
 
-    public var id: String { message.threadItemId }
+    /// Set while this phone, not the box, is what the row comes from.
+    public var localId: String? = nil
+
+    public var id: String { localId ?? message.threadItemId }
 }
 
 /// 1:1 messaging + calendar-event client logic, mirroring

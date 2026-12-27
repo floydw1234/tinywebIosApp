@@ -114,7 +114,7 @@ public enum FriendlyError {
         }
         if let groupError = error as? GroupSessionError {
             if case .sessionRetired = groupError {
-                return "group keys rotated — press Send again"
+                return "The people in this group changed. Try again."
             }
             return somethingWentWrong
         }

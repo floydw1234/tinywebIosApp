@@ -738,12 +738,7 @@ public final class GroupSessionManager {
         return (started.sessionId, warnings)
     }
 
-    /// Full group send: ensure session, encrypt, submit metadata
-    /// records, submit the message. A node 403 "retired" answer
-    /// marks the session stale and throws
-    /// `GroupSessionError.sessionRetired` — the distinct
-    /// rotate-and-resend signal (the caller keeps its draft and
-    /// sends again, which starts a fresh session).
+    /// Full group send, in one go.
     @discardableResult
     public func sendGroupText(
         using client: TinyWebClient,
@@ -752,20 +747,47 @@ public final class GroupSessionManager {
         now: UInt64 = UInt64(Date().timeIntervalSince1970),
         replyTo: String? = nil
     ) async throws -> EncryptedGroupSend {
+        let sealed = try await sealGroupText(using: client, group: group, text: text, now: now, replyTo: replyTo)
+        return try await submitGroupText(using: client, group: group, sealed: sealed)
+    }
+
+    /// First half of a group send: ensure the session and encrypt.
+    /// What comes back can be submitted more than once: the box
+    /// keeps the same bytes only the first time.
+    public func sealGroupText(
+        using client: TinyWebClient,
+        group: NodeGroup,
+        text: String,
+        now: UInt64 = UInt64(Date().timeIntervalSince1970),
+        replyTo: String? = nil
+    ) async throws -> (send: EncryptedGroupSend, metadataEnvelopes: [Data]) {
         let ensured = try await ensureSession(using: client, groupIdHex: group.group_id)
         var encrypted = try encryptGroupMessage(
             groupIdHex: group.group_id, membersHex: group.members, text: text, now: now, replyTo: replyTo
         )
         encrypted.send.shareWarnings = ensured.warnings
-        for envelopeBytes in encrypted.metadataEnvelopes {
+        return encrypted
+    }
+
+    /// Second half: submit metadata records, then the message. A
+    /// node 403 "retired" answer marks the session stale and throws
+    /// `GroupSessionError.sessionRetired`: sealing the text again
+    /// starts a fresh session.
+    public func submitGroupText(
+        using client: TinyWebClient,
+        group: NodeGroup,
+        sealed: (send: EncryptedGroupSend, metadataEnvelopes: [Data])
+    ) async throws -> EncryptedGroupSend {
+        var send = sealed.send
+        for envelopeBytes in sealed.metadataEnvelopes {
             do {
                 try await client.submitContent(envelopeBytes)
             } catch {
-                encrypted.send.metadataWarnings.append("metadata record failed: \(error.localizedDescription)")
+                send.metadataWarnings.append("metadata record failed: \(error.localizedDescription)")
             }
         }
         do {
-            try await client.submitMessage(encrypted.send.message.encoded())
+            try await client.submitMessage(send.message.encoded())
         } catch let error as TinyWebClientError {
             if error.status == 403 && error.message.lowercased().contains("retired") {
                 markGroupSessionStale(groupIdHex: group.group_id)
@@ -773,6 +795,6 @@ public final class GroupSessionManager {
             }
             throw error
         }
-        return encrypted.send
+        return send
     }
 }

@@ -130,13 +130,44 @@ struct MessageBubble: View {
     }
 }
 
+/// "Delivered" or "Not Delivered" under a message of one's own.
+struct SendStatusLabel: View {
+    let status: SendStatus
+    var onTryAgain: () -> Void
+    @State private var asking = false
+
+    var body: some View {
+        switch status {
+        case .sending:
+            EmptyView()
+        case .delivered:
+            Text("Delivered").font(.caption2).foregroundStyle(.secondary)
+        case .notDelivered(let reason):
+            Button { asking = true } label: {
+                Label("Not Delivered", systemImage: "exclamationmark.circle.fill")
+                    .font(.caption).foregroundStyle(.red)
+            }
+            .buttonStyle(.plain)
+            .alert("Not Delivered", isPresented: $asking) {
+                Button("Try Again", action: onTryAgain)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(reason)
+            }
+        }
+    }
+}
+
 /// Pinned glass compose bar (used via safeAreaInset). In reply
 /// mode it shows the quoted preview with a cancel option.
 struct ComposeBar: View {
     @Binding var draft: String
     var replyPreview: String? = nil
     var onCancelReply: (() -> Void)? = nil
+    /// Takes the words and empties the draft.
     var onSend: () -> Void
+
+    private var isEmpty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -164,11 +195,15 @@ struct ComposeBar: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .glassEffect(.regular, in: Capsule())
-                Button(action: onSend) {
+                Button {
+                    // A second tap can come before the button is grey.
+                    if !isEmpty { onSend() }
+                } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title2)
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isEmpty)
+                .accessibilityLabel("Send")
             }
             }
         }

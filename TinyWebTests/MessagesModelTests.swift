@@ -28,7 +28,7 @@ final class MessagesModelTests: XCTestCase {
     func testAMessageGoesOutAndTheThreadIsReadBack() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
-        let blank = await model.messages.sendDirectMessage(to: friend, text: "   ")
+        let blank = await model.messages.sendDirectMessage(to: friend, text: "   ").value
         XCTAssertFalse(blank)
         XCTAssertTrue(box.sent.isEmpty)
 
@@ -36,7 +36,7 @@ final class MessagesModelTests: XCTestCase {
         // founding that failed) says nothing about this message: it went,
         // so the composer may empty.
         model.errorMessage = "Not Found"
-        let sent = await model.messages.sendDirectMessage(to: friend, text: " hello ", replyTo: "earlier")
+        let sent = await model.messages.sendDirectMessage(to: friend, text: " hello ", replyTo: "earlier").value
         XCTAssertTrue(sent)
         let message = try XCTUnwrap(submitted(box).first)
         // Its sender is on it too, to read it back.
@@ -67,7 +67,7 @@ final class MessagesModelTests: XCTestCase {
     func testGroupPostsStayOutOfAChatWithOnePerson() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
-        _ = await model.messages.sendDirectMessage(to: friend, text: "hello")
+        _ = await model.messages.sendDirectMessage(to: friend, text: "hello").value
         let direct = try XCTUnwrap(submitted(box).first)
         var post = direct
         post.header.groupId = Data(repeating: 7, count: 16)
@@ -152,7 +152,7 @@ final class MessagesModelTests: XCTestCase {
     func testAGroupMessageIsSealedSentAndReadBack() async throws {
         let box = PretendBox()
         let (model, me, group) = try await inAGroup(box)
-        let sent = await model.messages.sendGroupMessage(group: group, text: " dinner? ")
+        let sent = await model.messages.sendGroupMessage(group: group, text: " dinner? ").value
         XCTAssertTrue(sent)
         XCTAssertNil(model.errorMessage)
         let message = try XCTUnwrap(submitted(box).first)
@@ -226,7 +226,7 @@ final class MessagesModelTests: XCTestCase {
     func testABoardNeverShowsAnotherGroupsMessages() async throws {
         let box = PretendBox()
         let (model, _, group) = try await inAGroup(box)
-        let sent = await model.messages.sendGroupMessage(group: group, text: "dinner?")
+        let sent = await model.messages.sendGroupMessage(group: group, text: "dinner?").value
         XCTAssertTrue(sent)
         box.answer("/messages/recent", MessageList(messages: [try XCTUnwrap(submitted(box).first)]).encoded())
         await model.messages.loadGroupThread(group: group)
@@ -241,9 +241,11 @@ final class MessagesModelTests: XCTestCase {
         box.reply(to: "POST /messages/submit", 403, #"""
         {"error":"Session retired by a membership change; rotate the session"}
         """#)
-        let sent = await model.messages.sendGroupMessage(group: group, text: "hi")
-        XCTAssertFalse(sent, "the draft stays for Send again")
-        XCTAssertEqual(model.errorMessage, "group keys rotated — press Send again")
+        let sent = await model.messages.sendGroupMessage(group: group, text: "hi").value
+        XCTAssertFalse(sent)
+        XCTAssertEqual(
+            Array(model.messages.sendStatuses(inGroup: groupId).values),
+            [.notDelivered("The people in this group changed. Try again.")])
         XCTAssertEqual(try submitted(box).count, 1, "never sent again by itself")
     }
 

@@ -89,20 +89,23 @@ struct DirectThreadView: View {
     @State private var focusedMessageId: String?
     @State private var bubbleFrames: [String: CGRect] = [:]
 
+    private var thread: [DecodedDirectMessage] { model.messages.directThread(with: partnerHex) }
+
     private var textById: [String: String] {
-        Dictionary(model.messages.directThread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        Dictionary(thread.compactMap { item in item.text.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ErrorBanner(model: model).padding(.top, 8)
-            if model.messages.directThread.isEmpty {
+            if thread.isEmpty {
                 ContentUnavailableView(
                     "No Messages", systemImage: "bubble.left.slash",
                     description: Text("Send the first encrypted message.")
                 )
             } else {
                 GeometryReader { container in
+                    let statuses = model.messages.sendStatuses(inChatWith: partnerHex)
                     ZStack(alignment: .topLeading) {
                         if focusedMessageId != nil {
                             Color.black.opacity(0.12)
@@ -110,7 +113,7 @@ struct DirectThreadView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 VStack(spacing: 8) {
-                                    ForEach(model.messages.directThread) { item in
+                                    ForEach(thread) { item in
                                         ThreadMessageRow(
                                             messageId: item.id,
                                             text: item.text,
@@ -122,6 +125,8 @@ struct DirectThreadView: View {
                                             revealTimestamp: revealTimestamps,
                                             isFocused: focusedMessageId == item.id,
                                             isDimmed: focusedMessageId != nil && focusedMessageId != item.id,
+                                            status: statuses[item.id],
+                                            onTryAgain: { model.messages.trySendingAgain(item.id) },
                                             onTapQuoted: {
                                                 if let target = item.replyTo {
                                                     withAnimation { proxy.scrollTo(target, anchor: .center) }
@@ -131,9 +136,11 @@ struct DirectThreadView: View {
                                                 Task { await model.messages.toggleReaction(targetId: item.id, context: partnerHex, emoji: emoji) }
                                             },
                                             onReply: {
+                                                guard !model.messages.isOnItsWay(item.id) else { return }
                                                 replyState.beginReply(to: item.id, preview: item.text)
                                             },
                                             onLongPress: {
+                                                guard !model.messages.isOnItsWay(item.id) else { return }
                                                 withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
                                                     focusedMessageId = item.id
                                                 }
@@ -158,18 +165,18 @@ struct DirectThreadView: View {
                             } action: { _, nowAtBottom in
                                 atBottom = nowAtBottom
                             }
-                            .onChange(of: model.messages.directThread.count) { _, _ in
+                            .onChange(of: thread.count) { _, _ in
                                 // Follow the newest message
                                 // (William, Nov 20, 2026): pinned
                                 // to the bottom, new arrivals keep
                                 // you there; your own sends always
                                 // land in view.
-                                guard let last = model.messages.directThread.last, atBottom || last.isMine else { return }
+                                guard let last = thread.last, atBottom || last.isMine else { return }
                                 withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                             }
                         }
                         if let focusedId = focusedMessageId,
-                           let item = model.messages.directThread.first(where: { $0.id == focusedId }),
+                           let item = thread.first(where: { $0.id == focusedId }),
                            let frame = bubbleFrames[focusedId] {
                             ReactionPickerOverlay(
                                 bubbleFrame: frame,
@@ -224,13 +231,9 @@ struct DirectThreadView: View {
                 replyPreview: replyState.replyPreview,
                 onCancelReply: { replyState.cancelReply() }
             ) {
-                let text = draft
-                let replyTo = replyState.replyToId
-                Task {
-                    let sent = await model.messages.sendDirectMessage(to: partnerHex, text: text, replyTo: replyTo)
-                    // Only what was sent goes: words typed meanwhile stay.
-                    if sent { if draft == text { draft = "" }; replyState.clearAfterSend() }
-                }
+                model.messages.sendDirectMessage(to: partnerHex, text: draft, replyTo: replyState.replyToId)
+                draft = ""
+                replyState.clearAfterSend()
             }
         }
         .refreshable { await model.messages.loadDirectThread(partnerHex: partnerHex) }
@@ -383,6 +386,8 @@ struct ThreadMessageRow: View {
     var revealTimestamp: Bool = false
     var isFocused: Bool = false
     var isDimmed: Bool = false
+    var status: SendStatus? = nil
+    var onTryAgain: () -> Void = {}
     var onTapQuoted: (() -> Void)? = nil
     var onBadgeTap: ((String) -> Void)? = nil
     var onReply: (() -> Void)? = nil
@@ -390,6 +395,14 @@ struct ThreadMessageRow: View {
     @GestureState private var dragX: CGFloat = 0
 
     var body: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            bubble
+            if let status { SendStatusLabel(status: status, onTryAgain: onTryAgain) }
+        }
+        .zIndex(isFocused ? 1 : 0)
+    }
+
+    private var bubble: some View {
         HStack(alignment: .center, spacing: 6) {
             MessageBubble(
                 text: text, errorText: errorText, isMine: isMine, timeLabel: timeLabel,
@@ -420,7 +433,6 @@ struct ThreadMessageRow: View {
         .animation(.easeOut(duration: 0.15), value: revealTimestamp)
         .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isFocused)
         .animation(.easeOut(duration: 0.2), value: isDimmed)
-        .zIndex(isFocused ? 1 : 0)
         .onLongPressGesture(minimumDuration: 0.4) {
             onLongPress?()
         }
@@ -500,6 +512,7 @@ struct GroupThreadView: View {
                 }
             } else {
                 GeometryReader { container in
+                    let statuses = model.messages.sendStatuses(inGroup: group.group_id)
                     ZStack(alignment: .topLeading) {
                         if focusedMessageId != nil {
                             Color.black.opacity(0.12)
@@ -531,6 +544,8 @@ struct GroupThreadView: View {
                                                 revealTimestamp: revealTimestamps,
                                                 isFocused: focusedMessageId == item.id,
                                                 isDimmed: focusedMessageId != nil && focusedMessageId != item.id,
+                                                status: statuses[item.id],
+                                                onTryAgain: { model.messages.trySendingAgain(item.id) },
                                                 onTapQuoted: {
                                                     if let target = item.replyTo {
                                                         withAnimation { proxy.scrollTo(target, anchor: .center) }
@@ -540,9 +555,11 @@ struct GroupThreadView: View {
                                                     Task { await model.messages.toggleReaction(targetId: item.id, context: group.group_id, emoji: emoji) }
                                                 },
                                                 onReply: {
+                                                    guard !model.messages.isOnItsWay(item.id) else { return }
                                                     replyState.beginReply(to: item.id, preview: item.text)
                                                 },
                                                 onLongPress: {
+                                                    guard !model.messages.isOnItsWay(item.id) else { return }
                                                     withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
                                                         focusedMessageId = item.id
                                                     }
@@ -630,14 +647,9 @@ struct GroupThreadView: View {
                 replyPreview: replyState.replyPreview,
                 onCancelReply: { replyState.cancelReply() }
             ) {
-                let text = draft
-                let replyTo = replyState.replyToId
-                Task {
-                    // On "group keys rotated" the send fails and the
-                    // draft is kept so the user presses Send again.
-                    let sent = await model.messages.sendGroupMessage(group: currentGroup, text: text, replyTo: replyTo)
-                    if sent { if draft == text { draft = "" }; replyState.clearAfterSend() }
-                }
+                model.messages.sendGroupMessage(group: currentGroup, text: draft, replyTo: replyState.replyToId)
+                draft = ""
+                replyState.clearAfterSend()
             }
         }
         .refreshable { await model.messages.loadGroupThread(group: currentGroup) }

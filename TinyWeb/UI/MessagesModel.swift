@@ -31,6 +31,43 @@ public enum GroupThreadLoad: Equatable {
     case failed(String)
 }
 
+/// What stands under a message of one's own.
+public enum SendStatus: Equatable {
+    /// On its way: nothing is shown.
+    case sending
+    /// The box has it.
+    case delivered
+    /// It did not get there, with the reason in plain words.
+    case notDelivered(String)
+}
+
+/// A message this phone sent that has not been read back from the box.
+struct OutgoingMessage: Identifiable {
+    enum Chat {
+        case direct(String)
+        case group(NodeGroup)
+
+        var id: String {
+            switch self {
+            case .direct(let partnerHex): "direct:\(partnerHex)"
+            case .group(let group): "group:\(group.group_id)"
+            }
+        }
+    }
+
+    let id = UUID().uuidString
+    let chat: Chat
+    let text: String
+    let replyTo: String?
+    var timestamp: UInt64
+    var status = SendStatus.sending
+    /// Its sealed bytes, once made.
+    var direct: Message?
+    var group: (send: EncryptedGroupSend, metadataEnvelopes: [Data])?
+
+    var signature: Data? { direct?.signature ?? group?.send.message.signature }
+}
+
 /// What messages need from the family or neighborhood they belong to.
 @MainActor
 protocol MessagesHost: FeatureHost {
@@ -55,6 +92,13 @@ public final class MessagesModel: ObservableObject, FeatureModel {
     @Published public private(set) var directThread: [DecodedDirectMessage] = []
     /// The messages of the group in `selectedGroupId`.
     @Published public private(set) var groupThread: [GroupThreadItem] = []
+    /// Sent from here and not read back yet, oldest first. Kept until the
+    /// app closes.
+    @Published private var outgoing: [OutgoingMessage] = []
+    private var lastSend: [String: Task<Bool, Never>] = [:]
+    private var lastStamp: UInt64 = 0
+    private var readTurn = 0
+    private var newestRead: [String: Int] = [:]
     @Published private var groupLoads: [String: GroupThreadLoad] = [:]
     /// Resolved reactions for the open thread, by target id.
     @Published public private(set) var reactionsByTarget: [String: [ReactionBadge]] = [:]
@@ -108,8 +152,25 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         await loadDirectThread(partnerHex: user.pubkey)
     }
 
+    /// The chat with this person, never another's that was read before,
+    /// with what this phone just sent.
+    public func directThread(with partnerHex: String) -> [DecodedDirectMessage] {
+        let kept = selectedPartnerHex == partnerHex ? directThread : []
+        let chat = OutgoingMessage.Chat.direct(partnerHex).id
+        let mine = outgoing.filter { $0.chat.id == chat }.map { message in
+            var row = DecodedDirectMessage(
+                message: Message(header: MessageHeader(version: 1, timestamp: message.timestamp)),
+                text: message.text, senderHex: myPubkeyHex ?? "", isMine: true,
+                partnerHex: partnerHex, replyTo: message.replyTo)
+            row.localId = message.id
+            return row
+        }
+        return mine.isEmpty ? kept : (kept + mine).sorted { $0.message.header.timestamp < $1.message.header.timestamp }
+    }
+
     public func loadDirectThread(partnerHex: String) async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
+        let read = beginRead(OutgoingMessage.Chat.direct(partnerHex).id)
         do {
             let identity = try activeIdentity()
             let messages = try await client.getConversation(
@@ -120,7 +181,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             // opens them.
             let direct = messages.filter { $0.sessionId.isEmpty && ($0.header.groupId ?? Data()).isEmpty }
             let decoded = Messaging.decodeDirect(messages: direct, ourKeyPair: identity.member)
-            guard client === signedClient else { return }
+            guard client === signedClient, endRead(read, direct) else { return }
             // Set the "current" pointer only on success, so a
             // failed load never shows the previous person's
             // messages under the new name.
@@ -136,22 +197,190 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         }
     }
 
-    /// Whether the box took the message. The composer empties on that
-    /// alone: an error shown for anything else, from anywhere in the app,
-    /// says nothing about this message.
+    // MARK: Sending
+
+    /// Shows the message in the chat at once and sends it. The task ends
+    /// with whether the box took it.
     @discardableResult
-    public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) async -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        return await request { client in
-            let identity = try activeIdentity()
-            let message = try Messaging.makeDirectMessage(
-                recipientPubkey: TinyWebHex.decode(partnerHex),
-                text: trimmed, identity: identity, replyTo: replyTo
-            )
-            try await client.submitMessage(message.encoded())
-            await loadDirectThread(partnerHex: partnerHex)
+    public func sendDirectMessage(to partnerHex: String, text: String, replyTo: String? = nil) -> Task<Bool, Never> {
+        send(text, in: .direct(partnerHex), replyTo: replyTo)
+    }
+
+    @discardableResult
+    public func sendGroupMessage(group: NodeGroup, text: String, replyTo: String? = nil) -> Task<Bool, Never> {
+        send(text, in: .group(group), replyTo: replyTo)
+    }
+
+    /// The person asked to try a message again that was not delivered.
+    /// The chat never ends up with two of it.
+    @discardableResult
+    public func trySendingAgain(_ id: String) -> Task<Bool, Never> {
+        guard let message = outgoing.first(where: { $0.id == id }), case .notDelivered = message.status else {
+            return Task { false }
         }
+        change(id) { $0.status = .sending }
+        return queue(message, again: true)
+    }
+
+    /// The box has no name for it yet to react or reply to.
+    public func isOnItsWay(_ id: String) -> Bool { outgoing.contains { $0.id == id } }
+
+    /// What stands under the messages of one chat, by row: every one that
+    /// failed says so, and only the newest the box has says "Delivered".
+    public func sendStatuses(inChatWith partnerHex: String) -> [String: SendStatus] {
+        statuses(directThread(with: partnerHex).filter(\.isMine).map(\.id))
+    }
+
+    public func sendStatuses(inGroup groupId: String) -> [String: SendStatus] {
+        statuses(groupThread(for: groupId)
+            .filter { $0.isMine && GroupCallNote.parse($0.text) == nil }.map(\.id))
+    }
+
+    private func statuses(_ mine: [String]) -> [String: SendStatus] {
+        var shown: [String: SendStatus] = [:]
+        for message in outgoing where message.status != .delivered { shown[message.id] = message.status }
+        if let newest = mine.last(where: { shown[$0] == nil }) { shown[newest] = .delivered }
+        return shown
+    }
+
+    private func send(_ text: String, in chat: OutgoingMessage.Chat, replyTo: String?) -> Task<Bool, Never> {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return Task { false } }
+        let message = OutgoingMessage(chat: chat, text: trimmed, replyTo: replyTo, timestamp: nextStamp())
+        outgoing.append(message)
+        return queue(message, again: false)
+    }
+
+    /// One at a time in each chat, so messages land in the order written.
+    private func queue(_ message: OutgoingMessage, again: Bool) -> Task<Bool, Never> {
+        let before = lastSend[message.chat.id]
+        let task = Task {
+            _ = await before?.value
+            return await deliver(message.id, again: again)
+        }
+        lastSend[message.chat.id] = task
+        return task
+    }
+
+    private func deliver(_ id: String, again: Bool) async -> Bool {
+        var reason = ""
+        let taken = await request(failing: { reason = FriendlyError.message(for: $0) }) { client in
+            do {
+                try await submit(id, using: client)
+            } catch where again && Self.refusedForGood(error) {
+                // The box will never take those bytes now. It may have
+                // taken them before, when only its answer was lost.
+                guard try await !boxHas(id, using: client) else { return }
+                change(id) { $0.direct = nil; $0.group = nil }
+                try await submit(id, using: client)
+            }
+        }
+        change(id) { $0.status = taken ? .delivered : .notDelivered(reason) }
+        guard taken, let chat = outgoing.first(where: { $0.id == id })?.chat else { return taken }
+        // Only the chat that is open: reading one also marks it as seen.
+        switch chat {
+        case .direct(let partnerHex):
+            if selectedPartnerHex == partnerHex { await loadDirectThread(partnerHex: partnerHex) }
+        case .group(let group):
+            if selectedGroupId == group.group_id { await loadGroupThread(group: group) }
+        }
+        return true
+    }
+
+    /// Sealed once: the box keeps the same bytes only the first time.
+    private func submit(_ id: String, using client: TinyWebClient) async throws {
+        // Gone from the list once the box has shown it.
+        guard let message = outgoing.first(where: { $0.id == id }) else { return }
+        switch message.chat {
+        case .direct(let partnerHex):
+            var sealed = message.direct
+            if sealed == nil {
+                let now = nextStamp()
+                sealed = try Messaging.makeDirectMessage(
+                    recipientPubkey: TinyWebHex.decode(partnerHex), text: message.text,
+                    identity: activeIdentity(), timestamp: now, replyTo: message.replyTo)
+                change(id) { $0.direct = sealed; $0.timestamp = now }
+            }
+            if let sealed { try await client.submitMessage(sealed.encoded()) }
+        case .group(let opened):
+            guard let host else { throw BoxRequestError.notConnected }
+            // Whoever is in it now, not when the message was written.
+            let group = groups.first { $0.group_id == opened.group_id } ?? opened
+            var sealed = message.group
+            if sealed == nil {
+                let now = nextStamp()
+                sealed = try await host.groupSessions.sealGroupText(
+                    using: client, group: group, text: message.text, now: now, replyTo: message.replyTo)
+                change(id) { $0.group = sealed; $0.timestamp = now }
+            }
+            guard let sealed else { return }
+            let sent = try await host.groupSessions.submitGroupText(using: client, group: group, sealed: sealed)
+            let warnings = sent.shareWarnings + sent.metadataWarnings
+            if !warnings.isEmpty {
+                for warning in warnings {
+                    Self.groupLog.error("Group send warning: \(warning, privacy: .public)")
+                }
+                host.warningMessage = "Your message was sent, but it may not reach everyone yet."
+            }
+        }
+    }
+
+    private func boxHas(_ id: String, using client: TinyWebClient) async throws -> Bool {
+        guard let message = outgoing.first(where: { $0.id == id }) else { return true }
+        guard let signature = message.signature, let me = myPubkeyHex else { return false }
+        let kept: [Message]
+        switch message.chat {
+        case .direct(let partnerHex):
+            kept = try await client.getConversation(userPubkeyHex: me, withPubkeyHex: partnerHex)
+        case .group:
+            kept = try await client.getRecentMessages(userPubkeyHex: me, limit: 1000)
+        }
+        return kept.contains { $0.signature == signature }
+    }
+
+    /// The box takes a message for a minute after its time, and never one
+    /// under a group key it has retired.
+    private static func refusedForGood(_ error: Error) -> Bool {
+        if case .sessionRetired? = error as? GroupSessionError { return true }
+        guard let refusal = error as? TinyWebClientError else { return false }
+        return refusal.status == 400 && refusal.message.lowercased().contains("expired")
+    }
+
+    private func change(_ id: String, _ edit: (inout OutgoingMessage) -> Void) {
+        guard let index = outgoing.firstIndex(where: { $0.id == id }) else { return }
+        edit(&outgoing[index])
+    }
+
+    /// Never the same second twice: rows are told apart and put in order
+    /// by it.
+    private func nextStamp() -> UInt64 {
+        lastStamp = max(UInt64(Date().timeIntervalSince1970), lastStamp + 1)
+        return lastStamp
+    }
+
+    /// A read of one chat that is under way.
+    private struct Read {
+        let chat: String
+        let turn: Int
+        /// What the box had already taken when it was asked.
+        let taken: Set<String>
+    }
+
+    private func beginRead(_ chat: String) -> Read {
+        readTurn += 1
+        return Read(chat: chat, turn: readTurn, taken: Set(outgoing.filter { $0.status == .delivered }.map(\.id)))
+    }
+
+    /// The box's messages take the place of this phone's own copies.
+    /// False when a later read of the chat already came back.
+    private func endRead(_ read: Read, _ messages: [Message]) -> Bool {
+        guard read.turn > newestRead[read.chat] ?? 0 else { return false }
+        newestRead[read.chat] = read.turn
+        let kept = Set(messages.map(\.signature))
+        outgoing.removeAll {
+            $0.chat.id == read.chat && (read.taken.contains($0.id) || $0.signature.map(kept.contains) == true)
+        }
+        return true
     }
 
     // MARK: Reactions
@@ -239,9 +468,16 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         await loadGroupThread(group: group)
     }
 
-    /// This group's messages, never another's that were read before.
+    /// This group's messages, never another's that were read before, with
+    /// what this phone just sent.
     public func groupThread(for groupId: String) -> [GroupThreadItem] {
-        selectedGroupId == groupId ? groupThread : []
+        let kept = selectedGroupId == groupId ? groupThread : []
+        let mine = outgoing.filter { $0.chat.id == "group:\(groupId)" }.map {
+            GroupThreadItem(
+                id: $0.id, text: $0.text, error: nil, isMine: true,
+                senderHex: myPubkeyHex ?? "", timestamp: $0.timestamp, replyTo: $0.replyTo)
+        }
+        return mine.isEmpty ? kept : (kept + mine).sorted { $0.timestamp < $1.timestamp }
     }
 
     public func groupThreadLoad(for groupId: String) -> GroupThreadLoad {
@@ -263,6 +499,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             return
         }
         let groupSessions = host.groupSessions
+        let read = beginRead("group:\(group.group_id)")
         do {
             let accepted = try await groupSessions.acceptPendingShares(using: client)
             if !accepted.warnings.isEmpty {
@@ -288,7 +525,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
                     replyTo: payload?.replyTo
                 )
             }
-            guard client === signedClient else { return }
+            guard client === signedClient, endRead(read, mine) else { return }
             // Set the "current" pointer only on success (see
             // `loadDirectThread`).
             if selectedGroupId != group.group_id || groupThread.count != items.count
@@ -312,27 +549,6 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             guard !Task.isCancelled else { return }
             groupLoads[group.group_id] = .failed(FriendlyError.message(for: error))
             host.surface(error)
-        }
-    }
-
-    /// Whether the box took the message, as for a direct message. On
-    /// sessionRetired it did not: the draft is kept by the view and the
-    /// user presses Send again — never silently resent.
-    @discardableResult
-    public func sendGroupMessage(group: NodeGroup, text: String, replyTo: String? = nil) async -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        return await request { client in
-            guard let host else { throw BoxRequestError.notConnected }
-            let sent = try await host.groupSessions.sendGroupText(using: client, group: group, text: trimmed, replyTo: replyTo)
-            let warnings = sent.shareWarnings + sent.metadataWarnings
-            if !warnings.isEmpty {
-                for warning in warnings {
-                    Self.groupLog.error("Group send warning: \(warning, privacy: .public)")
-                }
-                host.warningMessage = "Your message was sent, but it may not reach everyone yet."
-            }
-            await loadGroupThread(group: group)
         }
     }
 }

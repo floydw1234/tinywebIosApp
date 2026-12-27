@@ -52,13 +52,16 @@ final class BoxRequestTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
-    /// The chat screen keeps the typed text only while an error is
-    /// showing, so a silent stop here used to lose the message.
+    /// A silent stop here used to lose the message.
     @MainActor
     func testSendingAMessageWithoutAConnectionSaysSo() async {
         let model = unconnectedModel()
-        await model.messages.sendDirectMessage(to: String(repeating: "ab", count: 32), text: "hello")
-        XCTAssertEqual(model.errorMessage, FriendlyError.notConnected)
+        let member = String(repeating: "ab", count: 32)
+        let sent = await model.messages.sendDirectMessage(to: member, text: "hello").value
+        XCTAssertFalse(sent)
+        XCTAssertEqual(model.messages.directThread(with: member).map(\.text), ["hello"])
+        XCTAssertEqual(
+            Array(model.messages.sendStatuses(inChatWith: member).values), [.notDelivered(FriendlyError.notConnected)])
     }
 
     @MainActor
