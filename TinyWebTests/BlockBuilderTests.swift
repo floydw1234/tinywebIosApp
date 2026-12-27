@@ -92,7 +92,10 @@ final class BlockBuilderTests: XCTestCase {
         // Past the loading rule, to see that the ticket rule stands alone.
         session.webView.navigationDelegate = nil
         session.webView.loadHTMLString(html, baseURL: URL(string: address))
-        for _ in 0..<100 {
+        // The first page also waits for the web engine to start, which
+        // took GitHub's machine 8 seconds.
+        let deadline = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(50))
             let here = try? await session.webView.callAsyncJavaScript(
                 "return document.title + location.host", contentWorld: .page) as? String
