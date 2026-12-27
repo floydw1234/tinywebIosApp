@@ -16,6 +16,7 @@ struct GameRoomView: View {
     @State private var triviaPicks: Set<String> = []
     @State private var promptPicks: Set<String> = []
     @State private var yahtzeePicks: Set<String> = []
+    @State private var buildingOn: BlockBuilderPage? = nil
 
     var body: some View {
         ScrollView {
@@ -52,6 +53,10 @@ struct GameRoomView: View {
             }
             .presentationDetents([.medium, .large])
         }
+        .fullScreenCover(item: $buildingOn) { page in
+            BlockBuilderView(builder: model.blockBuilder, page: page)
+        }
+        .task { await model.blockBuilder.refresh() }
         .task {
             model.gameRoom.startGamePolling()
             await model.gameRoom.refreshGames()
@@ -158,19 +163,15 @@ struct GameRoomView: View {
                 .font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                 ForEach(shelfTiles, id: \.kind) { tile in
-                    Button {
-                        pickingFor = tile.kind
-                    } label: {
-                        VStack(spacing: 6) {
-                            Image(systemName: tile.symbol).font(.title2)
-                            Text(tile.name)
-                                .font(.subheadline).bold().lineLimit(1)
-                            Text(tile.caption)
-                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12).padding(.horizontal, 4)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+                    Button { pickingFor = tile.kind } label: {
+                        shelfTile(name: tile.name, caption: tile.caption, symbol: tile.symbol)
+                    }
+                    .buttonStyle(.plain)
+                }
+                // Only where the family's server has it.
+                if model.blockBuilder.isAvailable {
+                    Button { Task { buildingOn = await model.blockBuilder.openPage() } } label: {
+                        shelfTile(name: "Block Builder", caption: "Build together", symbol: "cube.fill")
                     }
                     .buttonStyle(.plain)
                 }
@@ -179,6 +180,19 @@ struct GameRoomView: View {
             // voice-only (William, Nov 20, 2026) — it needs
             // a camera. The game itself stays in the code.
         }
+    }
+
+    private func shelfTile(name: String, caption: String, symbol: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol).font(.title2)
+            Text(name)
+                .font(.subheadline).bold().lineLimit(1)
+            Text(caption)
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12).padding(.horizontal, 4)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private var groupEventsSection: some View {

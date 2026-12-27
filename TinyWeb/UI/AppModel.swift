@@ -488,6 +488,7 @@ public final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &locationCancellables)
         gameRoom.host = self
+        blockBuilder.featureHost = self
         choreChart.featureHost = self
         calendar.featureHost = self
         intercom.featureHost = self
@@ -510,7 +511,7 @@ public final class AppModel: ObservableObject {
         frontDoor.host = self
         hood?.host = self
         Publishers.MergeMany(
-            gameRoom.objectWillChange, choreChart.objectWillChange,
+            gameRoom.objectWillChange, blockBuilder.objectWillChange, choreChart.objectWillChange,
             calendar.objectWillChange, intercom.objectWillChange,
             tv.objectWillChange, photoWall.objectWillChange,
             location.objectWillChange, deviceList.objectWillChange,
@@ -2082,6 +2083,7 @@ public final class AppModel: ObservableObject {
     /// The game room's tables. What changes there changes this model,
     /// so screens that watch the model see it.
     public let gameRoom = GamesModel()
+    public let blockBuilder = BlockBuilderModel()
 
     // MARK: Formatting helpers
 

@@ -1679,6 +1679,30 @@ public extension TinyWebClient {
 
     // Games (content types 174/175)
 
+    /// Whether this server has Block Builder. Asking for a ticket the
+    /// wrong way (GET) makes none: a server with the game answers 405,
+    /// one without it 404 (or its web page, reached without `/api`).
+    func hasBlockBuilder() async throws -> Bool {
+        do {
+            _ = try await perform(makeRequest(method: "GET", nodePath: "/world/ticket", signed: true))
+            return false
+        } catch let error as TinyWebClientError where error.status == 405 {
+            return true
+        } catch let error as TinyWebClientError where error.status == 404 {
+            return false
+        }
+    }
+
+    /// POST /world/ticket (signed). One ticket, good for joining the
+    /// block world once: the server's JSON as it came, for the page.
+    func blockBuilderTicket() async throws -> [String: Any] {
+        let (data, _) = try await perform(makeRequest(method: "POST", nodePath: "/world/ticket", signed: true))
+        guard let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              reply["ticket"] is String
+        else { throw TinyWebClientError.decoding("Expected a Block Builder ticket") }
+        return reply
+    }
+
     /// GET /games (signed). Every game record the box holds,
     /// grouped by game, in seq order; the app folds them.
     func getGames() async throws -> [NodeGameRecord] {

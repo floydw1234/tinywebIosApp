@@ -74,6 +74,7 @@ final class PretendBox: @unchecked Sendable {
                 _sent.append(("\(method) \(path)", request.httpBody ?? Data()))
                 return _replies["\(method) \(path)"] ?? (200, Data(#"{"ok":true}"#.utf8))
             }
+            if let reply = _replies["GET \(path)"] { return reply }
             if let answer = _answers[path] { return (200, answer) }
             // Every family has its id unless a test says otherwise.
             if path == "/family/id" { return (200, Data(#"{"family_id":"\#(PretendBox.familyId)"}"#.utf8)) }
