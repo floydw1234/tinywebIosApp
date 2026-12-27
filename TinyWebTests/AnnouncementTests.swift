@@ -177,14 +177,16 @@ final class AnnouncementTests: XCTestCase {
         await model.intercom.loadAnnouncements()
         XCTAssertNil(model.intercom.featureHost?.warningMessage)
         XCTAssertEqual(model.intercom.houseAnnouncementBanner?.text, "short")
-        let asked = box.asked.count
+        // Only the intercom's own: the launch may still be reading the rest.
+        func asked() -> Int { box.asked.filter { $0.hasPrefix("/announcements") }.count }
+        let before = asked()
         let redrawn = expectation(description: "redrawn")
         redrawn.assertForOverFulfill = false
         let watching = model.intercom.objectWillChange.sink { redrawn.fulfill() }
         await fulfillment(of: [redrawn], timeout: 10)
         watching.cancel()
         XCTAssertEqual(model.intercom.houseAnnouncementBanner?.text, "this week")
-        XCTAssertEqual(box.asked.count, asked)
+        XCTAssertEqual(asked(), before)
     }
 
     private func stubClient(handler: @escaping (URLRequest) -> (Int, Data)) -> TinyWebClient {
