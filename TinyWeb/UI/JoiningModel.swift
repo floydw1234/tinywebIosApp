@@ -19,6 +19,7 @@ protocol JoiningHost: FeatureHost {
         nodeURL: URL, tempStore: InMemoryEnrollmentStore, kind: FamilyKind?
     ) throws -> FamilyRecord
     var frontDoor: FrontDoorModel { get }
+    var phone: PhoneModel? { get }
     func switchFamily(id: String) async
     func refreshAll() async
     func resetEnrollment()
@@ -425,10 +426,11 @@ public final class JoiningModel: ObservableObject, FeatureModel {
         guard let host else { return }
         do { host.took(try host.currentEnrollmentManager().meta()) } catch { host.surface(error) }
         switch result {
-        case .approved:
+        case .approved(let parentsReadChats):
             cancelPolling()
             stopJoinerPresence()
             statusText = "Enrolled."
+            if parentsReadChats { host.phone?.tellsParentsReadChats = true }
             host.buildSignedClient()
             await host.refreshAll()
         case .pending(let expiresAt):
@@ -537,6 +539,7 @@ public final class JoiningModel: ObservableObject, FeatureModel {
             clearRemoteJoin()
             showsRemoteJoin = false
             await host.switchFamily(id: record.id)
+            if result.parents_read_chats == true { host.phone?.tellsParentsReadChats = true }
             if host.familyStore.activeFamilyId == record.id {
                 displayNameDraft = ""
             }

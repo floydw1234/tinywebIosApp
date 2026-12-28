@@ -22,6 +22,12 @@ public final class PhoneModel: ObservableObject {
     /// screen shows this one's call; nil when the call, if any, is
     /// the on-screen family's.
     @Published public private(set) var callModel: AppModel?
+    /// Someone just joined as a fledgling where parents read a kid's
+    /// chats, and has not yet pressed OK on being told. The phone's, not
+    /// the family's: joining changes which family is on screen.
+    @Published public var tellsParentsReadChats = false
+    /// Will's words (Dec 28).
+    public static let parentsReadChatsNote = "Parents in this family can read chats."
 
     /// Every family on this phone and which one is on screen.
     public let familyStore: FamilyStore

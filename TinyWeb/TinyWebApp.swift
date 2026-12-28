@@ -74,6 +74,11 @@ struct FamilyShell: View {
             set: { model.joining.showsRemoteJoin = $0 })) {
             RemoteJoinSheet(model: model)
         }
+        .alert("You're in", isPresented: $phone.tellsParentsReadChats) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(PhoneModel.parentsReadChatsNote)
+        }
         // Both a tinyweb:// link and an https one Apple hands over.
         .onOpenURL { openInvite($0) }
     }

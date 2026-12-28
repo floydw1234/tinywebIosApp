@@ -461,12 +461,16 @@ public struct RemoteRedeemResult: Codable, Equatable {
     /// they are not dropped in decoding.
     public var remote_added: Bool?
     public var remote_added_at: UInt64?
+    /// As in `EnrollStatusResult`.
+    public var parents_read_chats: Bool?
     public init(status: String? = nil, role: String? = nil, membership_kind: String? = nil,
                 sponsor: String? = nil, household_id: String? = nil, member_pubkey: String? = nil,
-                remote_added: Bool? = nil, remote_added_at: UInt64? = nil) {
+                remote_added: Bool? = nil, remote_added_at: UInt64? = nil,
+                parents_read_chats: Bool? = nil) {
         self.status = status; self.role = role; self.membership_kind = membership_kind
         self.sponsor = sponsor; self.household_id = household_id; self.member_pubkey = member_pubkey
         self.remote_added = remote_added; self.remote_added_at = remote_added_at
+        self.parents_read_chats = parents_read_chats
     }
 
     /// True when this redeem created a helper membership.

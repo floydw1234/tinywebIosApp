@@ -4,7 +4,8 @@ import Foundation
 /// enrollment.ts.
 public enum EnrollmentCheck: Equatable {
     case pending(expiresAt: UInt64)
-    case approved
+    /// Let in. `parentsReadChats` when the box says to tell them so.
+    case approved(parentsReadChats: Bool)
     case expired
     case unknown
 }
@@ -973,7 +974,7 @@ public final class EnrollmentManager {
             updated.inviteId = nil
             updated.enrolledAt = nowProvider()
             try store.saveMeta(updated)
-            return .approved
+            return .approved(parentsReadChats: result.parents_read_chats ?? false)
         case "expired":
             try dropBackToKeys(meta)
             return .expired

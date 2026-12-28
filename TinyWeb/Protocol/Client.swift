@@ -534,6 +534,9 @@ public struct EnrollStatusResult: Codable, Equatable {
     public var member_pubkey: String?
     public var device_pubkey: String?
     public var expires_at: UInt64?
+    /// With `approved`: true for a fledgling joining a family where
+    /// parents read a kid's chats. Nil from an older box.
+    public var parents_read_chats: Bool?
 }
 
 /// Signed approver lookup reply from `GET /enroll/pending`.

@@ -330,7 +330,7 @@ final class SWP2Tests: XCTestCase {
         let first = try await manager.check()
         XCTAssertEqual(first, .pending(expiresAt: 1_700_000_600))
         let second = try await manager.check()
-        XCTAssertEqual(second, .approved)
+        XCTAssertEqual(second, .approved(parentsReadChats: false), "an older box does not say")
         XCTAssertEqual(try manager.meta()?.phase, .enrolled)
         XCTAssertNil(try manager.meta()?.code)
     }

@@ -193,6 +193,28 @@ final class JoiningModelTests: XCTestCase {
         XCTAssertEqual(model.joining.displayNameDraft, "")
     }
 
+    /// A kid's friend who joins as a fledgling is told that parents can
+    /// read chats when the box says so, and only then (Will, Dec 28).
+    @MainActor
+    func testAFledglingIsToldThatParentsCanReadChats() async throws {
+        for (said, told) in [(#","parents_read_chats":true"#, true), (#","parents_read_chats":false"#, false), ("", false)] {
+            let box = PretendBox()
+            let model = try await box.phone().model
+            let phone = PhoneModel(first: model)
+            box.reply(
+                to: "POST /enroll/remote-redeem", 200,
+                #"{"status":"enrolled","role":"fledgling","membership_kind":"resident"\#(said)}"#)
+            model.joining.handleRemoteInviteURL(try XCTUnwrap(URL(string: link())))
+            await model.joining.submitRemoteRedeem(words: words, displayName: "Pat")
+            XCTAssertNil(model.joining.remoteJoinError)
+            XCTAssertEqual(phone.tellsParentsReadChats, told, said)
+        }
+        let approved = try JSONDecoder().decode(
+            EnrollStatusResult.self, from: Data(#"{"status":"approved","parents_read_chats":true}"#.utf8))
+        XCTAssertEqual(approved.parents_read_chats, true)
+        XCTAssertEqual(PhoneModel.parentsReadChatsNote, "Parents in this family can read chats.")
+    }
+
     /// What the box says when it refuses, and what the person reads.
     @MainActor
     func testARefusalSaysWhatToDo() {
