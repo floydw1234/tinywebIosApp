@@ -129,7 +129,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             conversations = fetched.filter { $0.partnerPubkeyHex != me }
         } catch {
             guard client === signedClient else { return }
-            featureHost?.surface(error)
+            featureHost?.couldNotLoad(error, "Conversations") { [weak self] in await self?.loadConversations() }
         }
     }
 
@@ -142,7 +142,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             for group in groups { host?.groupSessions.noteGroupMembers(group) }
         } catch {
             guard client === signedClient else { return }
-            featureHost?.surface(error)
+            featureHost?.couldNotLoad(error, "Groups") { [weak self] in await self?.loadGroups() }
         }
     }
 
@@ -197,7 +197,8 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             await loadReactions(context: partnerHex)
         } catch {
             guard client === signedClient else { return }
-            featureHost?.surface(error)
+            // The open chat asks again every few seconds.
+            featureHost?.couldNotLoad(error, "Chat", again: nil)
         }
     }
 
@@ -433,8 +434,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
                 lastReactionUpdatedAt[reaction.target_id] = max(lastReactionUpdatedAt[reaction.target_id] ?? 0, reaction.updated_at)
             }
         } catch {
-            // The thread was left while this was being read.
-            if !Task.isCancelled { featureHost?.surface(error) }
+            featureHost?.couldNotLoad(error, "Reactions", again: nil)
         }
     }
 
@@ -581,8 +581,13 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             // The thread was left while this was being read, which says
             // nothing about the box.
             guard !Task.isCancelled else { return }
-            groupLoads[group.group_id] = .failed(FriendlyError.message(for: error))
-            host.surface(error)
+            // The open chat asks again every few seconds. What was read
+            // before stays, and a phone that only just woke waits.
+            let waits = groupThreadLoad(for: group.group_id) == .loaded || !host.phoneAwake.hasSettled
+            if !waits || !FriendlyError.boxIsAway(error) {
+                groupLoads[group.group_id] = .failed(FriendlyError.message(for: error))
+            }
+            host.couldNotLoad(error, "Chat", again: nil)
         }
     }
 }

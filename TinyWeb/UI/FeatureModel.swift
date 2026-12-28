@@ -14,7 +14,11 @@ protocol FeatureHost: AnyObject {
     var warningMessage: String? { get set }
     func activeIdentity() throws -> TinyWebIdentity
     func nextStamp() -> UInt64
+    var phoneAwake: PhoneAwake { get }
     func surface(_ error: Error)
+    /// For a read, where `surface` is for what a person did (`BoxAway`).
+    func couldNotLoad(
+        _ error: Error, _ read: String, warning: String?, again: (@MainActor () async -> Void)?)
     @discardableResult
     func request(
         failing show: @MainActor (Error) -> Void,
@@ -23,6 +27,12 @@ protocol FeatureHost: AnyObject {
 }
 
 extension AppModel: FeatureHost {}
+
+extension FeatureHost {
+    func couldNotLoad(_ error: Error, _ read: String, again: (@MainActor () async -> Void)?) {
+        couldNotLoad(error, read, warning: nil, again: again)
+    }
+}
 
 /// One feature of one family, which owns it. Once the family is gone
 /// the feature acts like a phone with no connection to its box.

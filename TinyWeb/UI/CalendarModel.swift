@@ -38,7 +38,9 @@ public final class CalendarModel: ObservableObject, FeatureModel {
             }
         } catch {
             guard client === signedClient else { return }
-            if !quietly { featureHost?.surface(error) }
+            if !quietly {
+                featureHost?.couldNotLoad(error, "Events") { [weak self] in await self?.loadEvents() }
+            }
             return
         }
         await loadRsvpsForLoadedEvents()

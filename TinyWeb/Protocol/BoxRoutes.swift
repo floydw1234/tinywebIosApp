@@ -178,6 +178,9 @@ public final class BoxRoutes: @unchecked Sendable {
         }
     }
 
+    /// The box may be looked for again at once.
+    func forgetLoss(of base: String) { with(BoxBase.box(base)) { $0.lostAt = nil } }
+
     // MARK: Finding the box
 
     /// The place where the box proves itself now, its address first; nil

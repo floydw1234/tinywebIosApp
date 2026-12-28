@@ -29,8 +29,10 @@ public final class LobbyModel: ObservableObject, CallFeature {
             },
             onError: { [weak self] message in
                 // A leave that fails after the lobby was left is
-                // nothing the person can act on.
-                guard let self, self.isInGameRoomLobby else { return }
+                // nothing the person can act on. Nor is a beat missed
+                // while the phone slept: the lobby steps back in by
+                // itself, or says that it couldn't.
+                guard let self, self.isInGameRoomLobby, self.host?.phoneAwake.hasSettled == true else { return }
                 self.errorMessage = message
             },
             onDropped: { [weak self] message in
@@ -55,7 +57,8 @@ public final class LobbyModel: ObservableObject, CallFeature {
             await gameRoomLobbySession.poll(occupants: occupants, visit: visit)
         } catch {
             Self.lobbyLog.error("Lobby presence fetch failed: \(error.localizedDescription, privacy: .public)")
-            errorMessage = FriendlyError.message(for: error)
+            // The game room asks again every few seconds.
+            featureHost?.couldNotLoad(error, "Lobby", again: nil)
         }
     }
 

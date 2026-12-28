@@ -21,7 +21,12 @@ struct ErrorBanner: View {
                 banner(text: error, systemImage: "exclamationmark.triangle.fill",
                        tint: .red, dismiss: { model.dismissError() })
             }
-            if let warning = model.warningMessage ?? model.configWarning {
+            if let away = model.boxAway, away != model.errorMessage {
+                banner(text: away, systemImage: "exclamationmark.triangle.fill",
+                       tint: .red, dismiss: { model.dismissBoxAway() })
+            }
+            // The one about the box says it all while it stands there.
+            if let warning = model.warningMessage ?? (model.boxAway == nil ? model.configWarning : nil) {
                 banner(text: warning, systemImage: "exclamationmark.circle.fill",
                        tint: .orange, dismiss: { model.dismissWarning() })
             }

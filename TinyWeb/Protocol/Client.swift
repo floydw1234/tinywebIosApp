@@ -291,6 +291,17 @@ public enum TinyWebClientError: Error, Equatable {
         }
     }
 
+    /// The box was not reached, or only whatever stands in front of it
+    /// was. Never a certificate that was refused, nor anything the box
+    /// said itself.
+    var boxIsAway: Bool {
+        switch self {
+        case .transportURLError(_, let code): return TransportRetry.retryableCodes.contains(code)
+        case .http(let status, _): return [502, 503, 504].contains(status) || (520...530).contains(status)
+        default: return false
+        }
+    }
+
     public var message: String {
         switch self {
         case .node(_, let message): return message
@@ -870,6 +881,11 @@ public final class TinyWebClient {
     private let nonceProvider: () -> Data
     /// Finds the box when its address doesn't reach it.
     let routes: BoxRoutes
+    /// Whether a read that got no answer may have been cut off by the
+    /// phone going to sleep.
+    let awake: PhoneAwake
+    /// Called each time the box itself answers, whatever it says.
+    var onAnswer: (@Sendable () -> Void)?
 
     /// A fresh 16-byte nonce from the system CSPRNG, sent as the
     /// `X-Nonce` header (lowercase hex) and covered by the
@@ -917,9 +933,12 @@ public final class TinyWebClient {
         transport: Transport?,
         now: @escaping () -> Date = Date.init,
         nonceProvider: @escaping () -> Data = TinyWebClient.generateRequestNonce,
-        routes: BoxRoutes
+        routes: BoxRoutes,
+        awake: PhoneAwake? = nil
     ) {
         self.routes = routes
+        // A pretend box's phone never sleeps, whatever the real one does.
+        self.awake = awake ?? (transport == nil ? .shared : PhoneAwake())
         self.configuration = configuration
         self.identity = identity
         self.callerSession = session
@@ -975,7 +994,8 @@ public final class TinyWebClient {
             transport: transportOverride,
             now: nowProvider,
             nonceProvider: nonceProvider,
-            routes: routes
+            routes: routes,
+            awake: awake
         )
     }
 
@@ -990,7 +1010,8 @@ public final class TinyWebClient {
             transport: transportOverride,
             now: nowProvider,
             nonceProvider: nonceProvider,
-            routes: routes
+            routes: routes,
+            awake: awake
         )
     }
 
@@ -1118,9 +1139,12 @@ public final class TinyWebClient {
     }
 
     /// `request`, made for `base`, as it goes to the box at `place`: the
-    /// same path there, signed afresh, since a box takes a signature once.
-    private func addressed(_ request: URLRequest, from base: String, to place: BoxPlace) throws -> URLRequest {
-        guard place.base != base else { return request }
+    /// same path there, signed afresh for another place or for being asked
+    /// `again`, since a box takes a signature once and only while it is new.
+    private func addressed(
+        _ request: URLRequest, from base: String, to place: BoxPlace, again: Bool
+    ) throws -> URLRequest {
+        guard again || place.base != base else { return request }
         let rest = String((request.url?.absoluteString ?? "").dropFirst(base.count))
         guard let url = URL(string: place.base + rest) else {
             throw TinyWebClientError.invalidBaseURL(place.base)
@@ -1144,34 +1168,54 @@ public final class TinyWebClient {
             // Unreachable with a nil base (`makeRequest` refused first);
             // guarded so nothing here ever invents one.
             guard let base = baseURLString else { throw TinyWebClientError.missingBaseURL }
-            (data, http) = try await routes.carry(
-                base: base, pin: configuration.tlsCertSha256, rereads: request.httpMethod == "GET"
-            ) { place, waits in
-                let (data, response) = try await send(
-                    try addressed(request, from: base, to: place), to: place, waits: waits)
-                guard let http = response as? HTTPURLResponse else {
-                    throw TinyWebClientError.transport("Non-HTTP response from node")
+            func carry(again: Bool) async throws -> BoxRoutes.Reply {
+                // Not finding the box while the phone slept says nothing.
+                if again { routes.forgetLoss(of: base) }
+                return try await routes.carry(
+                    base: base, pin: configuration.tlsCertSha256, rereads: request.httpMethod == "GET"
+                ) { place, waits in
+                    let (data, response) = try await send(
+                        try addressed(request, from: base, to: place, again: again), to: place, waits: waits)
+                    guard let http = response as? HTTPURLResponse else {
+                        throw TinyWebClientError.transport("Non-HTTP response from node")
+                    }
+                    return (data, http)
                 }
-                return (data, http)
             }
+            // Only a read may be asked twice. What isn't one fails at once:
+            // the box may have it already.
+            (data, http) = try await request.httpMethod == "GET"
+                ? awake.reading(isLost: isLostConnection, carry) : carry(again: false)
         } catch let error as TinyWebClientError {
             throw error
         } catch {
             throw transportError(from: error)
         }
         if (200..<300).contains(http.statusCode) {
+            onAnswer?()
             return (data, http.statusCode)
         }
         // Surface the node's `error` field; never swallow failures.
         if let object = try? JSONSerialization.jsonObject(with: data),
            let dictionary = object as? [String: Any],
            let message = dictionary["error"] as? String {
+            onAnswer?()
             throw TinyWebClientError.node(status: http.statusCode, message: message)
         }
-        throw TinyWebClientError.http(
+        let refusal = TinyWebClientError.http(
             status: http.statusCode,
             body: String(decoding: data, as: UTF8.self)
         )
+        if !refusal.boxIsAway { onAnswer?() }
+        throw refusal
+    }
+
+    /// No answer, or only a piece of one. Never a certificate that was
+    /// refused: `transportError` tells.
+    private func isLostConnection(_ error: Error) -> Bool {
+        let said = error as? TinyWebClientError ?? transportError(from: error)
+        if TransportRetry.isRetryable(said) { return true }
+        return (error as? URLError)?.code == .badServerResponse && said.message != TlsPinning.mismatchPlainMessage
     }
 
     private func performJSON<T: Decodable>(

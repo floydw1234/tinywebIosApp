@@ -79,9 +79,9 @@ public final class IntercomModel: ObservableObject, FeatureModel {
         if let firstError {
             // Keep the last good list: a failed load must not
             // masquerade as "no announcements".
-            let message = "Could not load announcements. \(FriendlyError.message(for: firstError))"
-            featureHost?.warningMessage = message
-            RefreshStepContext.record(error: firstError, message: message)
+            featureHost?.couldNotLoad(
+                firstError, "Announcements", warning: "Could not load announcements."
+            ) { [weak self] in await self?.loadAnnouncements() }
             return
         }
         announcements = Announcements.merge(fromEndpoint, with: fromRecent)

@@ -282,6 +282,7 @@ public final class PhoneModel: ObservableObject {
     public func enteredBackground() { wasInBackground = true }
 
     public func setAppActive(_ active: Bool) {
+        PhoneAwake.shared.set(active)
         if active, wasInBackground {
             wasInBackground = false
             // What this person may do could have changed meanwhile.

@@ -85,7 +85,13 @@ public final class AppModel: ObservableObject {
     /// neither names a box (unconfigured — wire/push refuse).
     public private(set) var configuration: TinyWebClientConfiguration
     /// Signed client, built once enrollment is approved/loaded.
-    @Published public private(set) var signedClient: TinyWebClient?
+    @Published public private(set) var signedClient: TinyWebClient? {
+        didSet {
+            signedClient?.onAnswer = { [weak self] in
+                Task { @MainActor in self?.boxAnswered() }
+            }
+        }
+    }
 
     // Scope. One model is ONE family's for its whole life, and talks
     // to one dataset: the family's primary one, or (a model made by
@@ -335,6 +341,7 @@ public final class AppModel: ObservableObject {
                 clearRefreshStepFailure(name: name)
                 return nil
             }
+            answersAtFirstFailure = answersAtFirstFailure ?? boxAnswers
             if attempt == Self.refreshRetryBackoffs.count
                 || !Self.isRefreshRetryable(error, idempotent: idempotent) {
                 recordRefreshStepFailure(name: name, error: error, message: capture.message)
@@ -365,6 +372,19 @@ public final class AppModel: ObservableObject {
     // Presentation
     @Published public var errorMessage: String?
     @Published public var warningMessage: String?
+    /// The box can't be reached. Goes by itself when it answers; all of
+    /// this is `BoxAway.swift`'s.
+    @Published public internal(set) var boxAway: String?
+    /// Reads that failed in a row, and answers so far.
+    var boxMisses = 0
+    var boxAnswers = 0
+    /// What is missing on the screen, read again when the box answers.
+    var readWhenBoxAnswers: [String: @MainActor () async -> Void] = [:]
+    /// How often the box had answered when a step of this `refreshAll`
+    /// first failed.
+    private var answersAtFirstFailure: Int?
+    /// What the last `refreshAll` said was missing.
+    private var refreshSummary: String?
     @Published public var selectedFeatureId: String = FeatureRegistry.peopleId
     @Published public var chatPath: [ChatDestination] = []
 
@@ -1189,8 +1209,7 @@ public final class AppModel: ObservableObject {
             // Badges are derived from this list; the threads
             // themselves surface their own errors on entry, so a
             // failed badge fetch is a warning, not an error.
-            warningMessage = "Could not load new-message counts. \(FriendlyError.message(for: error))"
-            RefreshStepContext.record(error: error, message: warningMessage)
+            couldNotLoad(error, "New messages", warning: "Could not load new-message counts.", again: nil)
             refreshHouseBadges()
         }
         await missedCalls.refreshMissedNotes()
@@ -1227,6 +1246,7 @@ public final class AppModel: ObservableObject {
     public func showError(_ message: String) { errorMessage = FriendlyError.sanitized(message) }
     public func dismissError() { errorMessage = nil }
     public func dismissWarning() { warningMessage = nil }
+    public func dismissBoxAway() { boxAway = nil }
 
     func surface(_ error: Error) {
         // Store-open failures block the app; they are never a
@@ -1667,6 +1687,12 @@ public final class AppModel: ObservableObject {
             + groupCalls.leaveEnds(client: client, identity: identity)
     }
 
+    /// Neighborhoods whose requests go to the same box as the family's.
+    var neighborhoodsOnSameBox: [AppModel] {
+        guard let base = configuration.baseURL?.absoluteString else { return [] }
+        return neighborhoodModels.filter { BoxBase.box($0.key) == BoxBase.box(base) }.map(\.value)
+    }
+
     // MARK: Refresh
 
     /// Refreshes every loader. A call while one is already in
@@ -1695,6 +1721,10 @@ public final class AppModel: ObservableObject {
     private func performRefreshAll() async {
         guard signedClient != nil else { return }
         beginLoading(); defer { endLoading() }
+        // Asked for by nobody, because the box is back: what stands there
+        // about something the person did stays.
+        let byItself = BoxAway.isAskingAgain
+        answersAtFirstFailure = nil
         loaderErrors = [:]
         loaderErrorKinds = [:]
         refreshStepErrors = [:]
@@ -1779,18 +1809,28 @@ public final class AppModel: ObservableObject {
         }
         refreshHouseBadges()
         Task { [weak self] in await self?.loadDoorAndNeighborhoodActions() }
-        if !loaderErrors.isEmpty {
+        let isMine = !byItself || errorMessage == nil || errorMessage == refreshSummary
+        let summary: String?
+        if boxAnswers == answersAtFirstFailure, let error = refreshStepErrors.values.first,
+           refreshStepErrors.values.allSatisfy(FriendlyError.boxIsAway) {
+            // The box has answered nothing since: one message, and all of
+            // it again when it is back.
+            summary = nil
+            boxWasAway(error, "Everything") { [weak self] in await self?.refreshAll() }
+        } else if !loaderErrors.isEmpty {
             let entries = loaderErrors.keys.sorted().map { name in
                 if let kind = loaderErrorKinds[name] {
                     return "\(name) (\(kind))"
                 }
                 return name
             }.joined(separator: ", ")
-            errorMessage = "Some things could not be loaded: \(entries). Pull to refresh to try again."
+            summary = "Some things could not be loaded: \(entries). Pull to refresh to try again."
         } else {
-            errorMessage = nil
+            summary = nil
         }
-        warningMessage = nil
+        refreshSummary = summary
+        if isMine { errorMessage = summary }
+        if !byItself { warningMessage = nil }
     }
 
     /// Which neighborhoods the family is in, from its own box, so
@@ -1802,8 +1842,9 @@ public final class AppModel: ObservableObject {
         do {
             try await frontDoor.loadNeighborhoods()
         } catch {
-            warningMessage = "Could not check which neighborhoods your family is in. \(FriendlyError.message(for: error))"
-            RefreshStepContext.record(error: error, message: warningMessage)
+            couldNotLoad(
+                error, "Neighborhoods",
+                warning: "Could not check which neighborhoods your family is in.", again: nil)
         }
     }
 
@@ -1816,8 +1857,9 @@ public final class AppModel: ObservableObject {
         let asked = signedClient
         await request(failing: { error in
             guard asked === signedClient else { return }
-            warningMessage = "Could not give your family its id, which joining a neighborhood needs. \(FriendlyError.message(for: error))"
-            RefreshStepContext.record(error: error, message: warningMessage)
+            couldNotLoad(
+                error, "Family id",
+                warning: "Could not give your family its id, which joining a neighborhood needs.", again: nil)
         }) { client in
             _ = try await FamilyIds.ensure(client: client, founder: identity)
         }
@@ -1893,7 +1935,7 @@ public final class AppModel: ObservableObject {
             users = fetched
         } catch {
             guard client === signedClient else { return }
-            surface(error)
+            couldNotLoad(error, "People") { [weak self] in await self?.loadUsers() }
         }
     }
 
@@ -2070,8 +2112,9 @@ public final class AppModel: ObservableObject {
             // Keep the last good members and device cache: clearing
             // them on a transient failure flips parent gating and
             // breaks call diagnosis. Surface the failure instead.
-            warningMessage = "Could not load household members. \(FriendlyError.message(for: error))"
-            RefreshStepContext.record(error: error, message: warningMessage)
+            couldNotLoad(error, "Household members", warning: "Could not load household members.") { [weak self] in
+                await self?.loadHouseholdMembers()
+            }
         }
     }
 

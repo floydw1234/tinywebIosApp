@@ -80,6 +80,12 @@ public enum FriendlyError {
         return "\(type(of: error)) \(trimmed(error.localizedDescription))"
     }
 
+    /// Whether the box could not be reached at all. Never for a
+    /// certificate that was refused, nor for what the box said itself.
+    static func boxIsAway(_ error: Error) -> Bool {
+        (error as? TinyWebClientError)?.boxIsAway ?? TransportRetry.isRetryable(error)
+    }
+
     // MARK: Classification
 
     private static func classify(_ error: Error) -> String {

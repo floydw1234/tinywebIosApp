@@ -12,6 +12,7 @@ final class PretendBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _answers: [String: Data] = [:]
     private var _broken: Set<String> = []
+    private var _unreachable: ((String) -> Bool)?
     private var _sent: [(what: String, body: Data)] = []
     private var _asked: [String] = []
     private var _replies: [String: (Int, Data)] = [:]
@@ -47,6 +48,10 @@ final class PretendBox: @unchecked Sendable {
     private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
     /// Paths that answer 500.
     var broken: Set<String> { get { locked { _broken } } set { locked { _broken = newValue } } }
+    /// Whether a request for a path gets no further than the network.
+    var unreachable: ((String) -> Bool)? {
+        get { locked { _unreachable } } set { locked { _unreachable = newValue } }
+    }
     /// Everything the phone sent, as "METHOD /path".
     var sent: [(what: String, body: Data)] { locked { _sent } }
     /// Every read, with its query.
@@ -89,6 +94,7 @@ final class PretendBox: @unchecked Sendable {
     func phone(
         exchange: LettingInModel.PresenceExchangeHandler? = nil,
         neighborhoods: [NeighborhoodMembership] = [],
+        awake: PhoneAwake? = nil,
         beforeLaunch: @MainActor (AppModel) -> Void = { _ in }
     ) async throws -> (model: AppModel, me: String) {
         SodiumKit.initialize()
@@ -99,13 +105,15 @@ final class PretendBox: @unchecked Sendable {
             configuration: TinyWebClientConfiguration(
                 baseURL: URL(string: "https://home.test/api")!, apiKey: "k"),
             transport: { request in
+                let path = String((request.url?.path ?? "").dropFirst("/api".count))
+                if self.unreachable?(path) == true { throw URLError(.networkConnectionLost) }
                 let reply = self.handle(request)
                 if let hold = self.held(request) { await hold.wait() }
                 return (reply.1, HTTPURLResponse(
                     url: request.url!, statusCode: reply.0, httpVersion: "HTTP/1.1",
                     headerFields: ["Content-Type": "application/json"])!)
             },
-            now: { Date(timeIntervalSince1970: 1_700_000_000) })
+            now: { Date(timeIntervalSince1970: 1_700_000_000) }, routes: .shared, awake: awake)
         let families = FamilyStore.inMemory(legacyStore: nil)
         let record = FamilyRecord(
             nodeURLString: "https://home.test/api",

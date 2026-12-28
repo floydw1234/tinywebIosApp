@@ -22,6 +22,7 @@ protocol JoiningHost: FeatureHost {
     var phone: PhoneModel? { get }
     func switchFamily(id: String) async
     func refreshAll() async
+    func boxAnswered()
     func resetEnrollment()
 }
 
@@ -387,8 +388,12 @@ public final class JoiningModel: ObservableObject, FeatureModel {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             guard let self, let host = self.host else { return }
+            let manager = host.currentEnrollmentManager()
+            manager.client.onAnswer = { [weak host] in
+                Task { @MainActor in host?.boxAnswered() }
+            }
             do {
-                let result = try await host.currentEnrollmentManager().pollUntilApproved(
+                let result = try await manager.pollUntilApproved(
                     intervalSeconds: 2, timeoutSeconds: 600
                 )
                 if Task.isCancelled { return }
@@ -397,6 +402,12 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                 // Cancelled on reset/new begin: nothing to surface.
             } catch let failure as FamilyStoreOpenException {
                 if !Task.isCancelled { host.enterStoreFatal(failure) }
+            } catch where FriendlyError.boxIsAway(error) {
+                // The waiting screen promises to check by itself: it does
+                // so again until the box is back.
+                host.couldNotLoad(error, "Joining", again: nil)
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled, self.isPending { self.startPolling() }
             } catch {
                 if !Task.isCancelled { host.surface(error) }
             }

@@ -50,8 +50,9 @@ public final class LocationModel: ObservableObject, FeatureModel {
         do {
             locations = try await client.getLocations()
         } catch {
-            host?.warningMessage = "Could not load locations. \(FriendlyError.message(for: error))"
-            RefreshStepContext.record(error: error, message: host?.warningMessage)
+            host?.couldNotLoad(error, "Locations", warning: "Could not load locations.") { [weak self] in
+                await self?.loadLocations()
+            }
         }
     }
 
@@ -71,7 +72,9 @@ public final class LocationModel: ObservableObject, FeatureModel {
             try await client.submitLocation(bytes)
             await loadLocations()
         } catch {
-            host?.warningMessage = "Could not share your location. \(FriendlyError.message(for: error))"
+            // Nobody waits for this one: the next place is sent as the
+            // phone moves on.
+            host?.couldNotLoad(error, "Location", warning: "Could not share your location.", again: nil)
         }
     }
 

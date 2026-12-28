@@ -64,7 +64,9 @@ public final class TVModel: ObservableObject, FeatureModel {
             watchProgress = try await client.getWatchProgress()
             reevaluateTVStandbyAutoOff()
         } catch {
-            host?.warningMessage = "Could not load Watch. \(FriendlyError.message(for: error))"
+            host?.couldNotLoad(error, "Watch", warning: "Could not load Watch.") { [weak self] in
+                await self?.loadWatch()
+            }
         }
     }
 
