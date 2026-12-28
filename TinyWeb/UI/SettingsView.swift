@@ -4,12 +4,12 @@ import SwiftUI
 /// families, plus setting up another family by scanning its
 /// box code. Same glass cards and plain words as the rest of
 /// the app. Nobody types a code: every code moves by camera.
-/// Tap a family to switch to it — People, Messages and Events
-/// always show the active family only.
+/// Tap a family to switch to it — every tab shows the active family
+/// only.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
-    /// True when hosted inside another navigation stack (the
-    /// Utility Room); the content itself is unchanged.
+    /// True when hosted inside another navigation stack (More); the
+    /// content itself is unchanged.
     var embedded: Bool = false
     @State private var showEntryScanner = false
     @State private var familyToForget: FamilyRecord?
@@ -40,6 +40,10 @@ struct SettingsView: View {
                             PendingCard(model: model)
                         }
                         joinOrSetUpCard
+                        JoinWithLinkCard(model: model)
+                        if model.houseCan.may(.representFamily) {
+                            neighborhoodsCard
+                        }
                     }
                     .padding()
                 }
@@ -243,6 +247,23 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var neighborhoodsCard: some View {
+        NavigationLink(value: HouseDestination.neighborhoodList) {
+            GlassCard {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Neighborhoods").font(.title3).bold()
+                        Text("Start one with other families, or answer an invite.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func row(_ label: String, _ value: String) -> some View {

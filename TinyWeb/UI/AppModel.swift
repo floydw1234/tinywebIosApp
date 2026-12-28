@@ -14,12 +14,6 @@ public enum AppShellRoute: Equatable {
     case house
 }
 
-/// Programmatic navigation destinations inside the chat feature.
-public enum ChatDestination: Hashable {
-    case direct(String) // partner pubkey hex
-    case group(String) // group id hex
-}
-
 /// One person nearby whose Bluetooth sighting matches a
 /// pending enrollment this parent can see (cross-checked through
 /// the signed `GET /enroll/pending` lookup that produced
@@ -386,20 +380,22 @@ public final class AppModel: ObservableObject {
     /// What the last `refreshAll` said was missing.
     private var refreshSummary: String?
     @Published public var selectedFeatureId: String = FeatureRegistry.peopleId
-    @Published public var chatPath: [ChatDestination] = []
 
-    // House
+    // Where the person is (`Home.swift`). A neighborhood's screens open
+    // in its family's tabs, so only the family's model uses these.
+    @Published public internal(set) var tab: AppTab = .chats
+    @Published public var paths: [AppTab: [HouseDestination]] = [:]
+
     /// Last-entered bookkeeping for room badges (per family, on
     /// this phone). Injectable for tests.
     public let houseBadgeStore: HouseBadgeStore
-    /// Navigation path inside the House (rooms, groups).
-    @Published public var housePath: [HouseDestination] = []
     /// Badge counts by room, recomputed from loaded data; a room
     /// absent here (or at zero) shows no badge.
     @Published public private(set) var houseBadges: [HouseRoomID: Int] = [:]
-    /// Recent messages (direct + group) used only to count what
-    /// is new in each room since it was last entered.
+    /// Recent messages (direct + group), for what is new in each chat.
     @Published public private(set) var houseRecentMessages: [Message] = []
+    /// How many of the family's neighborhoods wait for this person.
+    @Published public private(set) var neighborhoodsWaiting = 0
 
     public let locationSharingStore: LocationSharingStore
     /// The phone's one GPS. `PhoneModel` runs it for every family
@@ -651,11 +647,11 @@ public final class AppModel: ObservableObject {
     }
 
     /// This family goes off screen: everything that runs stops, and
-    /// the next visit starts at the front of the house. What it has
-    /// loaded stays.
+    /// the next visit starts at the first tab. What it has loaded stays.
     func leaveScreen() {
         stopEngines()
-        housePath = []; chatPath = []
+        tab = .chats
+        paths = [:]
         messages.closeThreads(); gameRoom.openGameIdHex = ""
         // Shown once and never kept past the screen that made them.
         remoteInvites.hideRemoteInviteWords()
@@ -761,17 +757,17 @@ public final class AppModel: ObservableObject {
     /// does any screen of it.
     func closeNeighborhood(hoodBaseURLString: String) {
         neighborhoodModels.removeValue(forKey: hoodBaseURLString)
-        housePath = []
+        closeScreens { $0.neighborhoodBase == hoodBaseURLString }
     }
 
     /// The front door of the family a neighborhood model belongs to.
     var familyDoor: FrontDoorModel? { home?.frontDoor }
 
-    /// The navigation value for a room in THIS model's context, so
-    /// a room opened from a neighborhood stays in the neighborhood.
-    public func destination(_ room: HouseDestination) -> HouseDestination {
-        guard let neighborhood else { return room }
-        return .inNeighborhood(neighborhood.hoodBaseURLString, room)
+    /// The navigation value for a screen in THIS model's context, so
+    /// one opened from a neighborhood stays in the neighborhood.
+    public func destination(_ screen: HouseDestination) -> HouseDestination {
+        guard let neighborhood else { return screen }
+        return .inNeighborhood(neighborhood.hoodBaseURLString, screen)
     }
 
     /// Which rooms may show is the family's own setting for this
@@ -995,12 +991,11 @@ public final class AppModel: ObservableObject {
 
     /// Plain caption for a helper membership, else nil.
     public var helperMembershipCaption: String? {
-        isHelperMembership ? "you help run this house" : nil
+        isHelperMembership ? "You help run this family" : nil
     }
 
-    /// Whether the bedroom rooms show for the active family:
-    /// the family-config rule, and never for a helper, who has
-    /// no bedroom in a house they only help run.
+    /// Whether people show for the active family, and not only its
+    /// groups: the family-config rule, and never for a helper.
     public var showsBedroomRooms: Bool {
         FeatureRegistry.isBedroomsVisible(
             config: familyConfig, isEnrolled: hasEnrolledFamily)
@@ -1057,34 +1052,34 @@ public final class AppModel: ObservableObject {
             + messages.groups.map { HouseRoomID.group($0.group_id) }
     }
 
-    /// The living room holds the group chats and the photo wall.
-    public func badge(for room: HouseRoomID) -> Int {
-        let count = houseBadges[room] ?? 0
-        guard room == .livingRoom, FeatureRegistry.isPhotoWallVisible(
-            config: roomVisibilityConfig, isEnrolled: hasEnrolledFamily) else { return count }
-        return count + photoWall.unseenPhotoCount
+    public func badge(for room: HouseRoomID) -> Int { houseBadges[room] ?? 0 }
+
+    /// Whether something here waits for this person. Unlike a badge,
+    /// which says what is new, looking does not clear it: it goes when
+    /// the thing is done.
+    public func needsAction(in room: HouseRoomID, now: Date = Date()) -> Bool {
+        waiting(in: room, now: now) > 0
     }
 
-    /// Whether something in this room waits for this person. Unlike a
-    /// badge, which says what is new, looking does not clear it: it
-    /// goes when the thing is done.
-    public func needsAction(in room: HouseRoomID, now: Date = Date()) -> Bool {
+    /// How many things here wait for this person.
+    func waiting(in room: HouseRoomID, now: Date = Date()) -> Int {
         switch room {
         case .gameRoom:
-            return gameRoom.games.contains { $0.waits(forMemberHex: myPubkeyHex) }
+            return gameRoom.games.filter { $0.waits(forMemberHex: myPubkeyHex) }.count
         case .kitchen:
-            return calendar.events.contains { calendar.needsMyAnswer($0, now: now) }
-                || (!isClanFamily && choreChart.chores.contains(where: choreChart.needsMyConfirming))
+            return calendar.events.filter { calendar.needsMyAnswer($0, now: now) }.count
+                + (isClanFamily ? 0 : choreChart.chores.filter(choreChart.needsMyConfirming).count)
         case .frontDoor:
-            return !isClanFamily && (lettingIn.pendingJoiner != nil
-                || frontDoor.frontDoorInboxViewModel.needsAnswer)
+            guard !isClanFamily else { return 0 }
+            return (lettingIn.pendingJoiner == nil ? 0 : 1)
+                + (frontDoor.frontDoorInboxViewModel.needsAnswer ? 1 : 0)
         case .livingRoom, .utilityRoom, .bedroom, .group:
-            return false
+            return 0
         }
     }
 
-    /// What the dots need that no refresh step reads: who waits at the
-    /// Front Door, and each neighborhood's events. All on the side.
+    /// What the dots need that no refresh step reads: who asks to join,
+    /// and each neighborhood's events. All on the side.
     func loadDoorAndNeighborhoodActions() async {
         guard !isClanFamily else { return }
         await frontDoor.loadFrontDoorInboxQuietly()
@@ -1093,6 +1088,9 @@ public final class AppModel: ObservableObject {
             await neighborhoodModel(hoodBaseURLString: membership.hoodBaseURLString)?
                 .calendar.loadEvents(quietly: true, allAnswers: false)
         }
+        neighborhoodsWaiting = activeFamilyNeighborhoodMemberships.filter {
+            neighborhoodModel(hoodBaseURLString: $0.hoodBaseURLString)?.needsAction(in: .kitchen) == true
+        }.count
     }
 
     /// Reads again everything the dots and badges show, saying nothing
@@ -1118,7 +1116,7 @@ public final class AppModel: ObservableObject {
         await calendar.loadEvents(quietly: true, allAnswers: false)
         refreshHouseBadges()
         guard !isClanFamily else { return }
-        // The room itself reads its games every few seconds.
+        // The games on screen are read every few seconds already.
         if !gameRoom.isPolling { await gameRoom.refreshGames() }
         await choreChart.loadChores(quietly: true)
         await loadDoorAndNeighborhoodActions()
@@ -1159,20 +1157,15 @@ public final class AppModel: ObservableObject {
         }
         for group in messages.groups {
             let room = HouseRoomID.group(group.group_id)
-            let new = HouseBadges.countNew(
+            badges[room] = HouseBadges.countNew(
                 timestamps: HouseBadges.groupTimestamps(
                     messages: houseRecentMessages, groupId: group.group_id,
                     myPubkeyHex: myPubkeyHex),
                 since: houseBadgeStore.lastEntered(familyId: familyId, room: room))
-            badges[room] = new
-            badges[.livingRoom, default: 0] += new
         }
         let kitchenSince = houseBadgeStore.lastEntered(familyId: familyId, room: .kitchen)
         badges[.kitchen] = HouseBadges.countNew(
             events: calendar.events.filter { $0.created_by != myPubkeyHex }, since: kitchenSince)
-        badges[.frontDoor] = 0
-        badges[.utilityRoom] = 0
-        badges[.gameRoom] = 0
         houseBadges = badges
     }
 
@@ -1189,8 +1182,7 @@ public final class AppModel: ObservableObject {
         refreshHouseBadges()
     }
 
-    /// The Kitchen shows the calendar.
-    func sawKitchen() {
+    func sawCalendar() {
         sawHouseRoom(.kitchen, through: calendar.events.map { max($0.created_at, $0.updated_at) }.max())
     }
 
@@ -1753,7 +1745,7 @@ public final class AppModel: ObservableObject {
         if let householdStep { parallelSteps.append(householdStep) }
         parallelSteps.append(announcementsStep)
         parallelSteps.append(RefreshStepWork(name: "People & permissions", idempotent: true) { await self.people.loadFamilyPermissions() })
-        parallelSteps.append(RefreshStepWork(name: "Photo wall", idempotent: true) { await self.photoWall.refreshPhotoPosts() })
+        parallelSteps.append(RefreshStepWork(name: "Photos", idempotent: true) { await self.photoWall.refreshPhotoPosts() })
         if !inNeighborhoodView {
             parallelSteps.append(RefreshStepWork(name: "Neighborhoods", idempotent: true) { await self.loadNeighborhoods() })
             parallelSteps.append(RefreshStepWork(name: "Family id", idempotent: true) { await self.giveFamilyItsId() })
@@ -1916,9 +1908,8 @@ public final class AppModel: ObservableObject {
             configWarning = "Could not load family configuration; showing all apps. \(FriendlyError.message(for: error))"
             RefreshStepContext.record(error: error, message: nil)
         }
-        // Keep the selected tab valid under the new visibility.
-        // The House reads `familyConfig` through FeatureRegistry's
-        // House helpers, so this assignment also re-gates its rooms.
+        // Keep the selected feature valid under the new visibility.
+        // The tabs follow `familyConfig` by themselves (`shownTab`).
         if !visibleFeatures.contains(where: { $0.id == selectedFeatureId }) {
             selectedFeatureId = visibleFeatures.first?.id ?? FeatureRegistry.peopleId
         }
@@ -2044,7 +2035,7 @@ public final class AppModel: ObservableObject {
         if let read = await reread("chores", client, { try await $0.getChores() }) {
             choreChart.take(read)
         }
-        if let read = await reread("house settings", client, { try await $0.fetchFamilyConfig() }) {
+        if let read = await reread("family settings", client, { try await $0.fetchFamilyConfig() }) {
             houseCan = read.can
         }
         if let read = await reread("remote invites", client, { try await $0.getRemoteAdd() }) {
@@ -2074,12 +2065,11 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    /// This person is out of the group: its room closes wherever it
-    /// is open. One navigation path, owned by the family model.
+    /// This person is out of the group: its chat closes wherever it is
+    /// open, which is in the family's tabs.
     func closeGroup(_ groupId: String) {
-        chatPath.removeAll { $0 == .group(groupId) }
         let closed = destination(.group(groupId))
-        (home ?? self).housePath.removeAll { $0 == closed }
+        (home ?? self).closeScreens { $0 == closed }
     }
 
     func nextStamp() -> UInt64 {

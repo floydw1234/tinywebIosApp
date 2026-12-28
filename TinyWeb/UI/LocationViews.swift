@@ -13,7 +13,7 @@ struct LocationSharingSection: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Location sharing").font(.title3).bold()
-                Text("Share where you are with this family so you can see each other on the family map in the kitchen. You choose here, on your phone, for each family separately — no one else can turn this on for you.")
+                Text("Share where you are with this family so you can see each other on the family map. You choose here, on your phone, for each family separately — no one else can turn this on for you.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Picker("Share my location", selection: modeBinding) {
                     ForEach(LocationSharingMode.allCases, id: \.self) { mode in
@@ -57,11 +57,11 @@ struct LocationSharingSection: View {
     }
 }
 
-/// Bedroom: the room person's location card, shown only when
+/// A person's location, on top of the chat with them, shown only when
 /// they are sharing. Where they are (a place name resolved on
 /// THIS phone, else the coordinates) plus how fresh it is.
 /// Tapping opens the shared family map centered on them.
-struct BedroomLocationCard: View {
+struct PersonLocationCard: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
     @State private var placeLabel: String?
@@ -71,10 +71,9 @@ struct BedroomLocationCard: View {
     }
 
     var body: some View {
-        // Gated with the kitchen map card on `location`: this card
-        // is the family map's other entry point from the House, so
-        // leaving it would keep the map reachable when the family
-        // has location off.
+        // Gated on `location` like the map in More: this card is the
+        // other way to the family map, so leaving it would keep the map
+        // reachable when the family has location off.
         if let location, FeatureRegistry.isFamilyMapVisible(
             config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
             NavigationLink(value: HouseDestination.familyMap(centeredOn: partnerHex)) {
@@ -83,7 +82,6 @@ struct BedroomLocationCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(placeLabel ?? Locations.coordinateText(latitude: location.latitude, longitude: location.longitude))
                             .font(.subheadline).bold()
-                            .lineLimit(1)
                         Text(Locations.freshnessText(updatedAt: location.updated_at))
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -96,8 +94,6 @@ struct BedroomLocationCard: View {
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
             }
             .buttonStyle(.plain)
-            .padding(.horizontal)
-            .padding(.top, 6)
             .task(id: location.updated_at) { await resolvePlace(for: location) }
         }
     }
@@ -118,41 +114,10 @@ struct BedroomLocationCard: View {
     }
 }
 
-/// Kitchen: the one shared family map card. Opens the full map
-/// with a pin for every sharing member.
-struct KitchenFamilyMapCard: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        NavigationLink(value: HouseDestination.familyMap(centeredOn: nil)) {
-            HStack(spacing: 12) {
-                Image(systemName: "map").font(.title3)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Family map").font(.subheadline).bold()
-                    Text(model.location.locations.isEmpty
-                         ? "No one is sharing a location right now."
-                         : "\(model.location.locations.count) sharing now")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal)
-        .padding(.top, 10)
-    }
-}
-
 /// The shared family map: one pin per sharing member (name +
 /// freshness). Tapping a pin shows who it is; the button there
-/// leads back to that person's room. Opened centered on one
-/// person from their bedroom card, or fitting everyone from
-/// the kitchen.
+/// leads to the chat with them. Opened centered on one person from
+/// their chat, or fitting everyone from More.
 struct FamilyMapView: View {
     @ObservedObject var model: AppModel
     let centeredOnHex: String?
@@ -208,16 +173,14 @@ struct FamilyMapView: View {
                 Text(Locations.freshnessText(updatedAt: pin.updatedAt))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            // Hidden with the bedrooms: the map must not become a
-            // back door into a bedroom the family config turned off;
-            // your own pin never offers your own room.
-            if pin.memberHex != model.myPubkeyHex,
-               FeatureRegistry.isBedroomsVisible(
-                config: model.familyConfig, isEnrolled: model.hasEnrolledFamily) {
+            // Only where there are chats with people: the map must not
+            // become a back door into what the family config turned off,
+            // and there is no chat with yourself.
+            if pin.memberHex != model.myPubkeyHex, model.showsBedroomRooms {
                 Button {
-                    model.housePath.append(.bedroom(pin.memberHex))
+                    model.openChat(with: pin.memberHex)
                 } label: {
-                    Label("Room", systemImage: "door.left.hand.open")
+                    Label("Message", systemImage: "bubble.left")
                 }
                 .buttonStyle(.glassProminent)
             }

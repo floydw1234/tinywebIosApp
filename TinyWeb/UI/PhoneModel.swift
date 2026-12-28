@@ -40,6 +40,11 @@ public final class PhoneModel: ObservableObject {
     private var wasInBackground = false
     /// Where notifications go; nil shows none and asks for none.
     var noticeCenter: (any NoticeCenter)?
+    /// The family on screen has been read at least once (`launch`).
+    var isReady = false
+    /// A tapped notification that waits for that: the family it is
+    /// about, which may be none.
+    private var noticeToOpen: String??
     /// Injectable for tests.
     var noticeDefaults: UserDefaults = .standard
     /// Injectable for tests.
@@ -146,7 +151,7 @@ public final class PhoneModel: ObservableObject {
             return
         }
         guard !record.isClan else {
-            model.showError("That neighborhood entry is no longer used. Open it from the home screen.")
+            model.showError("That neighborhood entry is no longer used. Open it from More.")
             return
         }
         let leaving = model
@@ -157,6 +162,26 @@ public final class PhoneModel: ObservableObject {
         leaving.leaveScreen()
         showActiveFamily()
         await model.reload()
+    }
+
+    /// The person tapped a notification: its family comes on screen,
+    /// where the news is. iOS's own push names no family, so that one
+    /// opens the family on screen. One that started the app waits until
+    /// the family is ready (`launch`).
+    func openNotice(familyId: String?) async {
+        guard isReady else { return noticeToOpen = .some(familyId) }
+        if let familyId { await switchFamily(id: familyId) }
+        guard familyId == nil || model.familyId == familyId else { return }
+        await model.showWhatIsNew()
+    }
+
+    /// The app started.
+    func launch() async {
+        await model.bootstrap()
+        isReady = true
+        guard let familyId = noticeToOpen else { return }
+        noticeToOpen = nil
+        await openNotice(familyId: familyId)
     }
 
     /// Forgets one family on this phone: its record (keys and TLS

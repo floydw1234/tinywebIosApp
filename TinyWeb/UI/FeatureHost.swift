@@ -26,8 +26,7 @@ public enum FeatureRegistry {
     public static let eventsId = "events"
     public static let settingsId = "settings"
     /// Box app ids with no baked-in feature of their own. They gate
-    /// sections inside House rooms instead (see the House helpers
-    /// below).
+    /// a tab or a screen instead (see below).
     public static let locationId = "location"
     public static let photosId = "photos"
 
@@ -89,10 +88,26 @@ public enum FeatureRegistry {
         return enabled.contains(appId.lowercased())
     }
 
-    // MARK: House rooms
+    // MARK: The tabs and what is in them
 
-    /// Bedrooms ride with chat: shown under the same rule as the
-    /// living room, with people following chat as in `isVisible`.
+    /// Chats, Photos and Calendar each go with the app they show.
+    ///
+    /// Deliberately ungated: TV & games and More always show for an
+    /// enrolled phone, because the box has no app ids for games, the
+    /// TV, joining or this phone's own settings — there is nothing to
+    /// gate them on. That is a choice, not an omission. `files`
+    /// likewise has no tab of its own, so it gates nothing here.
+    public static func isTabVisible(_ tab: AppTab, config: FamilyConfig, isEnrolled: Bool) -> Bool {
+        switch tab {
+        case .chats: return isLivingRoomVisible(config: config, isEnrolled: isEnrolled)
+        case .photos: return isPhotoWallVisible(config: config, isEnrolled: isEnrolled)
+        case .calendar: return isKitchenVisible(config: config, isEnrolled: isEnrolled)
+        case .games, .more: return isEnrolled
+        }
+    }
+
+    /// People in Chats: shown under the same rule as the groups
+    /// there, with people following chat as in `isVisible`.
     public static func isBedroomsVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
         isVisible(featureId: chatId, config: config, isEnrolled: isEnrolled)
     }
@@ -105,37 +120,13 @@ public enum FeatureRegistry {
         isVisible(featureId: eventsId, config: config, isEnrolled: isEnrolled)
     }
 
-    /// The family map card inside the kitchen (and the map link
-    /// on a bedroom's location card, the map's other House entry).
+    /// The family map in More (and where someone is, in the chat with
+    /// them, the other way to the map).
     public static func isFamilyMapVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
         isBoxAppEnabled(locationId, config: config, isEnrolled: isEnrolled)
     }
 
-    /// The photo wall section inside the living room only; the
-    /// bulletin chat itself is gated by the living-room card.
     public static func isPhotoWallVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
         isBoxAppEnabled(photosId, config: config, isEnrolled: isEnrolled)
-    }
-
-    /// Whether a House room shows on the house home screen.
-    ///
-    /// Deliberately ungated: the Game Room, the Front Door and the
-    /// Utility Room always show for an enrolled phone, because the
-    /// box has no app ids for games, joining or this phone's own
-    /// settings — there is nothing to gate them on. The Watch entry
-    /// inside the Living Room is ungated for the same reason. That
-    /// is a choice, not an omission. `files` likewise has no House
-    /// room of its own today, so it gates nothing here.
-    public static func isHouseRoomVisible(
-        _ room: HouseRoomID, config: FamilyConfig, isEnrolled: Bool
-    ) -> Bool {
-        switch room {
-        case .bedroom, .livingRoom, .group:
-            return isLivingRoomVisible(config: config, isEnrolled: isEnrolled)
-        case .kitchen:
-            return isKitchenVisible(config: config, isEnrolled: isEnrolled)
-        case .gameRoom, .frontDoor, .utilityRoom:
-            return isEnrolled
-        }
     }
 }

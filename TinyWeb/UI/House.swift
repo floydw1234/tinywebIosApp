@@ -1,18 +1,18 @@
 import Foundation
 
-/// One room in the House. Bedrooms are per person (member pubkey
-/// hex); the other four rooms are fixed. The house maps attention,
-/// never bodies: a room is a place in the app, not a claim about
-/// where a person physically is.
+/// What a count of new things is kept for, on this phone. Home was
+/// drawn as a house once, and these are its rooms: phones have times
+/// stored under them, so they keep their names, or everything old would
+/// be new again. Nobody sees them. What people see is `AppTab`.
 public enum HouseRoomID: Hashable, Equatable {
+    /// Where counting started for this family (`ensureInitialized`).
     case livingRoom
-    case kitchen
+    case kitchen // the calendar
     case gameRoom
-    case frontDoor
+    case frontDoor // who asks to join, and invites from neighborhoods
     case utilityRoom
-    case bedroom(String) // member pubkey hex
-    /// One group's chat inside the living room, which counts them all.
-    case group(String) // group id hex
+    case bedroom(String) // the chat with one person, member pubkey hex
+    case group(String) // one group's chat, group id hex
 
     /// Stable fragment used in the last-entered storage key.
     public var storageKey: String {
@@ -26,40 +26,39 @@ public enum HouseRoomID: Hashable, Equatable {
         case .group(let groupId): return "group-\(groupId)"
         }
     }
-
-    public var title: String {
-        switch self {
-        case .livingRoom: return "Living Room"
-        case .kitchen: return "Kitchen"
-        case .gameRoom: return "Game Room"
-        case .frontDoor: return "Front Door"
-        case .utilityRoom: return "Utility Room"
-        case .bedroom: return "Bedroom"
-        case .group: return "Group Chat"
-        }
-    }
 }
 
-/// Programmatic navigation destinations inside the House.
+/// The screens that open on top of a tab. A tab's own first screen is
+/// not one of them (see `AppTab`).
 public enum HouseDestination: Hashable {
-    case livingRoom
-    case kitchen
-    case gameRoom
-    case gameMatch(String) // game id hex
-    case frontDoor
-    case utilityRoom
-    case bedroom(String) // member pubkey hex
+    case chat(String) // with one person, member pubkey hex
     case group(String) // group id hex (any group, bulletin included)
+    case photo(String) // photo blob id hex
+    case gameMatch(String) // game id hex
     case familyMap(centeredOn: String?) // member pubkey hex, if any
-    case photo(String) // wall photo blob id hex
-    case photoWall
-    case street
+    case addSomeone
+    case settings
+    /// The family's neighborhoods: the ones it is in, invites, and
+    /// starting one.
     case neighborhoodList
     case neighborhood(String) // NeighborhoodMembership.hoodBaseURLString
-    /// A room opened inside a neighborhood (hood base URL + room):
-    /// the route itself says whose room it is. Built by
+    // Only inside a neighborhood. At home these are tabs.
+    case photoWall
+    case events
+    case street
+    case memberFamilies
+    /// A screen opened inside a neighborhood (hood base URL + screen):
+    /// the route itself says whose it is. Built by
     /// `AppModel.destination(_:)`.
     indirect case inNeighborhood(String, HouseDestination)
+
+    /// The neighborhood this screen belongs to, if any.
+    var neighborhoodBase: String? {
+        switch self {
+        case .neighborhood(let base), .inNeighborhood(let base, _): return base
+        default: return nil
+        }
+    }
 }
 
 /// Per-family last-entered bookkeeping for room badges, kept on
@@ -175,7 +174,7 @@ public final class AnnouncementDismissStore {
     }
 }
 
-/// Which announcement to show on the house home screen: the newest
+/// Which announcement to show on top of Chats: the newest
 /// whose time is not up and that was not closed on this phone.
 public enum HouseAnnouncements {
     public static func bannerCandidate(
@@ -199,8 +198,8 @@ public enum HouseBadges {
         return timestamps.filter { TimeInterval($0) > cutoff }.count
     }
 
-    /// Kitchen badge: events created or changed (the later of
-    /// `created_at` / `updated_at`) since the kitchen was entered.
+    /// Calendar badge: events created or changed (the later of
+    /// `created_at` / `updated_at`) since the calendar was seen.
     public static func countNew(events: [NodeEvent], since lastEntered: Date?) -> Int {
         countNew(timestamps: events.map { max($0.created_at, $0.updated_at) }, since: lastEntered)
     }
@@ -247,7 +246,7 @@ public enum HousePresence {
     }
 }
 
-/// One bedroom door on the house view.
+/// One person in the family.
 public struct BedroomDoor: Identifiable, Equatable {
     public var pubkeyHex: String
     public var name: String
@@ -270,7 +269,7 @@ public struct BedroomDoor: Identifiable, Equatable {
     }
 }
 
-/// Everything the house view needs, derived from loaded data.
+/// Who and which groups there are to chat with, from loaded data.
 public struct HouseLayout: Equatable {
     public var bedrooms: [BedroomDoor]
     public var bulletin: NodeGroup?
@@ -306,28 +305,18 @@ public enum NeighborhoodPolicy {
     public static func showsGameRoom(isClan: Bool) -> Bool { !isClan }
     public static func showsBulletin(isClan: Bool) -> Bool { true }
 
-    /// What the bulletin reads as on screen. At home it is the
-    /// Living Room's family bulletin; in the neighborhood it is
-    /// the Bulletin Board — a shared board, not a room from the
-    /// house (Williams live test, Dec 15).
+    /// What the one chat everybody is in is called on screen. The box
+    /// gives it a name of its own, which differs between versions, so
+    /// that name is never shown. A neighborhood's is the Group chat
+    /// (William, Dec 26).
     public static func bulletinTitle(isClan: Bool) -> String {
-        isClan ? "Bulletin Board" : "Living Room"
+        isClan ? "Group chat" : "Family chat"
     }
-
-    /// The neighborhood's one shared chat, inside the Bulletin Board.
-    /// The box may still call it by the board's name.
-    public static let groupChatTitle = "Group Chat"
 
     public static func title(of group: NodeGroup, isClan: Bool) -> String {
-        isClan && group.isBulletin ? groupChatTitle : group.name
+        group.isBulletin ? bulletinTitle(isClan: isClan) : group.name
     }
 
-    /// Membership management (invite, remove, withdraw,
-    /// dissolve/forget) lives at the Front Door — join + founder
-    /// inbox + membership — never on the home screen. The home
-    /// screen only shows the read-only member list
-    /// (`NeighborhoodMembersViewState` for `.neighborhoodHome`).
-    public static func showsMembershipAtFrontDoor(isClan: Bool) -> Bool { isClan }
     public static func showsMessages(isClan: Bool) -> Bool { true }
     public static func showsPhotoWall(isClan: Bool) -> Bool { true }
     public static func showsEvents(isClan: Bool) -> Bool { true }
@@ -345,12 +334,10 @@ public enum NeighborhoodPolicy {
     }
 }
 
-/// Pure mapping from loaded family data to the house layout.
+/// Pure mapping from loaded family data to `HouseLayout`.
 /// Kept free of views and storage so it is unit-testable.
 public enum HouseViewModel {
-    /// Doors are built for the other members of the household:
-    /// you never see your own room in your own house; your room
-    /// exists in everyone else's house. Doors are in name order
+    /// The other members of the household, never yourself, in name order
     /// (pubkey breaks ties). Presence comes only from that
     /// person's conversation summary — the last direct-message
     /// activity we know of.
@@ -386,8 +373,8 @@ public enum HouseViewModel {
     }
 
     /// The bulletin: the group the box marks as this dataset's
-    /// own (`bulletin: true`) — the family's Living Room chat or
-    /// the neighborhood's Bulletin Board. The box creates it and
+    /// own (`bulletin: true`) — the family chat or the
+    /// neighborhood's. The box creates it and
     /// keeps its members in step with the family or roster, so
     /// the phone never guesses from member sets: a hand-made
     /// group is never promoted to bulletin. Nil until the box

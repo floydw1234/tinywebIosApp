@@ -1,12 +1,80 @@
 import SwiftUI
 
+/// Calendar: the family's events and its chores.
+struct CalendarView: View {
+    @ObservedObject var model: AppModel
+    @State private var page = Page.events
+
+    private enum Page { case events, chores }
+
+    private var choresTitle: String {
+        let waiting = model.choreChart.chores.filter(model.choreChart.needsMyConfirming).count
+        return waiting > 0 ? "Chores (\(waiting))" : "Chores"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Show", selection: $page) {
+                Text("Events").tag(Page.events)
+                Text(choresTitle).tag(Page.chores)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            switch page {
+            case .events:
+                EventsView(model: model, embedded: true, title: AppTab.calendar.title)
+                    .marksCalendarSeen(model)
+            case .chores:
+                chores
+            }
+        }
+        .background(AppBackground())
+    }
+
+    private var chores: some View {
+        VStack(spacing: 0) {
+            ErrorBanner(model: model)
+            ScrollView { ChoreChartCard(model: model) }
+                .refreshable { await model.choreChart.loadChores() }
+        }
+        .navigationTitle(AppTab.calendar.title)
+        .task { await model.choreChart.loadChores() }
+    }
+}
+
+extension View {
+    /// The events in this view have been seen while it is on screen, and
+    /// those that arrive meanwhile too. A tab behind another one is not
+    /// on screen, though it goes on following the model.
+    func marksCalendarSeen(_ model: AppModel) -> some View {
+        modifier(MarksCalendarSeen(model: model))
+    }
+}
+
+private struct MarksCalendarSeen: ViewModifier {
+    @ObservedObject var model: AppModel
+    @State private var isOnScreen = false
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                isOnScreen = true
+                model.sawCalendar()
+            }
+            .onDisappear { isOnScreen = false }
+            .onChange(of: model.calendar.events) { if isOnScreen { model.sawCalendar() } }
+    }
+}
+
 /// Events feature (id `events`): next-30-days list, times shown
 /// in each event's own timezone.
 struct EventsView: View {
     @ObservedObject var model: AppModel
-    /// True when hosted inside another navigation stack (the
-    /// Kitchen); the list itself is unchanged.
+    /// True when hosted inside another navigation stack; the list
+    /// itself is unchanged.
     var embedded: Bool = false
+    var title = "Events"
     @State private var showNewEvent = false
 
     private var sortedEvents: [NodeEvent] {
@@ -97,7 +165,7 @@ struct EventsView: View {
                 }
             }
         }
-        .navigationTitle("Events")
+        .navigationTitle(title)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showNewEvent = true } label: {

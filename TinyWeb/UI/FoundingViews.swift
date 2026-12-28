@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Front Door (home founder)
+// MARK: - At home (founder)
 
 struct FoundNeighborhoodCard: View {
     @ObservedObject var model: AppModel
@@ -49,8 +49,7 @@ struct FoundNeighborhoodCard: View {
     }
 }
 
-/// Invites a family into one neighborhood, at its own door and at the
-/// family's.
+/// Invites a family into one neighborhood.
 struct NeighborhoodInviteCard: View {
     @ObservedObject var hood: NeighborhoodModel
     @State private var targetURL = ""
@@ -65,7 +64,7 @@ struct NeighborhoodInviteCard: View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
                 Text(title).font(.title3).bold()
-                Text("Enter their box address. That is the only thing we ask for: the invite goes to their Front Door, and their family answers from their own box.")
+                Text("Enter their box address. That is the only thing we ask for: the invite shows in their app under More, and their family answers from their own box.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 TextField("Their box URL", text: $targetURL)
                     .textInputAutocapitalization(.never)
@@ -93,21 +92,6 @@ struct NeighborhoodInviteCard: View {
     }
 }
 
-/// The invite card for one neighborhood, once that neighborhood says
-/// this person may invite families to it. The invite gate's single
-/// owner is `NeighborhoodMembersViewState.make` (via
-/// `hood.membersViewState(for: .frontDoor).canInvite`); this view
-/// reads that gate and does not re-implement it.
-struct NeighborhoodInviteIfAllowed: View {
-    @ObservedObject var hood: NeighborhoodModel
-
-    var body: some View {
-        if hood.membersViewState(for: .frontDoor).canInvite {
-            NeighborhoodInviteCard(hood: hood)
-        }
-    }
-}
-
 struct FrontDoorInboxCard: View {
     @ObservedObject var model: AppModel
     let viewModel: FrontDoorInboxViewModel
@@ -115,8 +99,8 @@ struct FrontDoorInboxCard: View {
     var body: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Founder inbox").font(.title3).bold()
-                Text("Pending neighborhood joins for your family.")
+                Text("Neighborhood invites").font(.title3).bold()
+                Text("Neighborhoods that asked your family, and families you invited.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let err = model.frontDoor.frontDoorInboxError {
                     Text(err).font(.footnote).foregroundStyle(.red)
@@ -185,7 +169,7 @@ struct FrontDoorInboxCard: View {
 
 /// Read-only member list for the neighborhood home: who is in the
 /// neighborhood, and nothing to manage. Invite, remove and withdraw
-/// live at the Front Door (`NeighborhoodMembersCard`); the gates are owned by
+/// have their own screen (`NeighborhoodMembersCard`); the gates are owned by
 /// `NeighborhoodMembersViewState`, not by this view.
 struct NeighborhoodMemberListCard: View {
     @ObservedObject var hood: NeighborhoodModel
@@ -217,7 +201,7 @@ struct NeighborhoodMemberListCard: View {
     }
 }
 
-/// Member-family management at the Front Door: the same member
+/// Member-family management, on its own screen: the same member
 /// list, plus invite, remove and withdraw wired to the existing
 /// `NeighborhoodModel` actions. Which controls appear comes from
 /// `NeighborhoodMembersViewState` for the `.frontDoor` surface — no

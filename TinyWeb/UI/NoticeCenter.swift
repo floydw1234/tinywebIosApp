@@ -24,8 +24,9 @@ protocol NoticeCenter: AnyObject {
 final class SystemNoticeCenter: NSObject, NoticeCenter, UNUserNotificationCenterDelegate {
     nonisolated private static let familyKey = "tw_family"
     private var center: UNUserNotificationCenter { .current() }
-    /// The person tapped one of this family's notifications.
-    var onTap: ((String) async -> Void)?
+    /// The person tapped a notification: one of this family's, or with
+    /// nil one that says only that there is something.
+    var onTap: ((String?) async -> Void)?
 
     /// The push that says something happened; it is not a call.
     static func isNotice(_ userInfo: [AnyHashable: Any]) -> Bool {
@@ -82,7 +83,7 @@ final class SystemNoticeCenter: NSObject, NoticeCenter, UNUserNotificationCenter
     ) {
         let familyId = response.notification.request.content.userInfo[Self.familyKey] as? String
         Task { @MainActor in
-            if let familyId { await self.onTap?(familyId) }
+            await self.onTap?(familyId)
             completionHandler()
         }
     }
@@ -99,7 +100,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        notices.onTap = { [weak self] familyId in await self?.phone.switchFamily(id: familyId) }
+        notices.onTap = { [weak self] familyId in await self?.phone.openNotice(familyId: familyId) }
         UNUserNotificationCenter.current().delegate = notices
         phone.noticeCenter = notices
         application.registerForRemoteNotifications()

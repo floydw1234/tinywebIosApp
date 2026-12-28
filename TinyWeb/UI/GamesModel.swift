@@ -3,18 +3,19 @@ import Foundation
 import Security
 import os
 
-/// What the game room needs from the family it belongs to.
+/// What the games need from the family they belong to.
 @MainActor
 protocol GamesHost: FeatureHost {
     var isOnScreen: Bool { get }
-    var housePath: [HouseDestination] { get set }
+    var shownTab: AppTab { get }
+    func go(to screens: [HouseDestination], in wanted: AppTab)
     var errorMessage: String? { get set }
     var lobby: LobbyModel { get }
 }
 
 extension AppModel: GamesHost {}
 
-/// The game room of one family: its tables, the open match and its
+/// The games of one family: those being played, the open match and its
 /// chat, and everything this phone sends for them.
 @MainActor
 public final class GamesModel: ObservableObject, FeatureModel {
@@ -27,10 +28,6 @@ public final class GamesModel: ObservableObject, FeatureModel {
     var featureHost: (any FeatureHost)? { host }
 
     private var isOnScreen: Bool { host?.isOnScreen ?? false }
-    private var housePath: [HouseDestination] {
-        get { host?.housePath ?? [] }
-        set { host?.housePath = newValue }
-    }
 
     // MARK: The tables
 
@@ -74,11 +71,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
     /// finish record exists yet, the winner's phone posts it —
     /// one rule, so the two phones never race to close the game.
     private func maybePostGameFinish() async {
-        switch housePath.last {
-        case .gameRoom, .gameMatch(_): break
-        default: return
-        }
-        guard let me = myPubkeyHex,
+        guard host?.shownTab == .games, let me = myPubkeyHex,
               let game = games.first(where: { $0.gameIdHex == openGameIdHex }),
               !game.finished, !game.gap,
               let client = signedClient
@@ -190,7 +183,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
                        == Set([me.lowercased(), opponent.pubkey.lowercased()])
            }) {
             openGameIdHex = existing.gameIdHex
-            housePath = [.gameRoom, .gameMatch(existing.gameIdHex)]
+            host?.go(to: [.gameMatch(existing.gameIdHex)], in: .games)
             startGamePolling()
             return
         }
@@ -203,7 +196,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
                 players: [identity.member.publicKey, try TinyWebHex.decode(opponent.pubkey)])
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             openGameIdHex = gameId.twHex
-            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            host?.go(to: [.gameMatch(gameId.twHex)], in: .games)
             startGamePolling()
             await refreshGames()
         } catch { surfaceSetOutError(error, gameName: gameKindTitle(gameKind)) }
@@ -447,7 +440,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
                 players: players)
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             openGameIdHex = gameId.twHex
-            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            host?.go(to: [.gameMatch(gameId.twHex)], in: .games)
             startGamePolling()
             await refreshGames()
         } catch { surfaceSetOutError(error, gameName: "Drawing Telephone") }
@@ -499,7 +492,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
                 players: players)
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             openGameIdHex = gameId.twHex
-            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            host?.go(to: [.gameMatch(gameId.twHex)], in: .games)
             startGamePolling()
             await refreshGames()
         } catch { surfaceSetOutError(error, gameName: gameKindTitle(kind)) }
@@ -558,7 +551,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
                 players: players)
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             openGameIdHex = gameId.twHex
-            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            host?.go(to: [.gameMatch(gameId.twHex)], in: .games)
             startGamePolling()
             await refreshGames()
         } catch { surfaceSetOutError(error, gameName: "Trivia night") }
@@ -599,7 +592,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
                 players: players)
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             openGameIdHex = gameId.twHex
-            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            host?.go(to: [.gameMatch(gameId.twHex)], in: .games)
             startGamePolling()
             await refreshGames()
         } catch { surfaceSetOutError(error, gameName: gameKindTitle(Yahtzee.gameKind)) }
@@ -640,7 +633,7 @@ public final class GamesModel: ObservableObject, FeatureModel {
                 players: players, payload: Data(bracketKind.utf8))
             try await client.submitContent(Games.buildRecordEnvelope(record: record, identity: identity))
             openGameIdHex = gameId.twHex
-            housePath = [.gameRoom, .gameMatch(gameId.twHex)]
+            host?.go(to: [.gameMatch(gameId.twHex)], in: .games)
             startGamePolling()
             await refreshGames()
         } catch { surfaceSetOutError(error, gameName: "Tournament") }

@@ -22,6 +22,10 @@ struct GameRoomView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                // The family has one TV; a neighborhood has none.
+                if NeighborhoodPolicy.showsWatchTV(isClan: model.isClanFamily) {
+                    TVCardView(model: model)
+                }
                 tableSection
                 shelfSection
                 groupEventsSection
@@ -34,7 +38,7 @@ struct GameRoomView: View {
         // wherever the shelf was tapped.
         .safeAreaInset(edge: .top) { ErrorBanner(model: model) }
         .background(AppBackground())
-        .navigationTitle("Game Room")
+        .navigationTitle(AppTab.games.title)
         // The picker opens over the room. Inline below the shelf it
         // rendered off-screen and a tile tap looked dead (Dec 17).
         .sheet(isPresented: pickerShown) {

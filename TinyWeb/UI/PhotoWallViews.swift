@@ -123,7 +123,7 @@ struct PhotoCommentComposer: View {
     }
 }
 
-/// The photo wall: a feed of post cards, newest first.
+/// Photos: a feed of post cards, newest first.
 struct PhotoWallFeedView: View {
     @ObservedObject var model: AppModel
     @State private var showPhotoPicker = false
@@ -131,6 +131,7 @@ struct PhotoWallFeedView: View {
     @State private var pendingImageData: Data?
     @State private var showCaptionSheet = false
     @State private var captionDraft = ""
+    @State private var isOnScreen = false
 
     var body: some View {
         ScrollView {
@@ -144,7 +145,7 @@ struct PhotoWallFeedView: View {
                         Text("Photos couldn't load: \(wallError)")
                             .font(.subheadline).foregroundStyle(.red)
                     } else {
-                        Text("No photos on the wall yet.")
+                        Text("No photos yet. Add the first one with the plus.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
@@ -154,14 +155,20 @@ struct PhotoWallFeedView: View {
             }
             .padding()
         }
+        .safeAreaInset(edge: .top) { ErrorBanner(model: model) }
         .background(AppBackground())
-        .navigationTitle("Photo Wall")
+        .navigationTitle(AppTab.photos.title)
         .task {
             await model.photoWall.refreshPhotoPosts()
             model.photoWall.markPhotoWallSeen()
         }
-        // One that arrives while the wall is open has been seen too.
-        .onChange(of: model.photoWall.wallPosts) { model.photoWall.markPhotoWallSeen() }
+        .onAppear { isOnScreen = true }
+        .onDisappear { isOnScreen = false }
+        // One that arrives while the feed is on screen has been seen
+        // too, but not while its tab is behind another one.
+        .onChange(of: model.photoWall.wallPosts) {
+            if isOnScreen { model.photoWall.markPhotoWallSeen() }
+        }
         .refreshable { await model.photoWall.refreshPhotoPosts() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -239,7 +246,7 @@ struct PhotoWallFeedView: View {
     }
 }
 
-/// One post on the wall: poster + time header, the photo
+/// One post in the feed: poster + time header, the photo
 /// (tapping opens the detail view), the caption, then the
 /// comment thread and composer.
 struct PhotoPostCard: View {

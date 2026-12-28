@@ -73,8 +73,7 @@ struct OutgoingMessage: Identifiable {
 protocol MessagesHost: FeatureHost {
     func userName(forPubkeyHex hex: String) -> String
     var groupSessions: GroupSessionManager { get }
-    var housePath: [HouseDestination] { get set }
-    var chatPath: [ChatDestination] { get set }
+    func openChat(with pubkeyHex: String)
     func closeGroup(_ groupId: String)
     func sawHouseRoom(_ room: HouseRoomID, through newest: UInt64?)
     var groupCalls: GroupCallsModel { get }
@@ -149,10 +148,9 @@ public final class MessagesModel: ObservableObject, FeatureModel {
     // MARK: One person
 
     public func selectPerson(_ user: NodeUser) async {
-        // You cannot open your own room.
+        // There is no chat with yourself.
         guard user.pubkey != myPubkeyHex else { return }
-        host?.housePath = [.bedroom(user.pubkey)]
-        host?.chatPath = [.direct(user.pubkey)]
+        host?.openChat(with: user.pubkey)
         await loadDirectThread(partnerHex: user.pubkey)
     }
 

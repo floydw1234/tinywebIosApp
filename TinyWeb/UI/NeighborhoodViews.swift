@@ -1,35 +1,41 @@
 import SwiftUI
 
-/// Pick a neighborhood when the family belongs to more than one.
+/// The family's neighborhoods: the ones it is in, invites that wait, and
+/// starting one.
 struct NeighborhoodListView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         ZStack {
             AppBackground()
-            List(model.activeFamilyNeighborhoodMemberships) { membership in
-                NavigationLink(value: HouseDestination.neighborhood(membership.hoodBaseURLString)) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(membership.displayLabel).font(.headline)
-                            Text(membership.hoodBaseURLString)
-                                .font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 16) {
+                    ErrorBanner(model: model)
+                    ForEach(model.activeFamilyNeighborhoodMemberships) { membership in
+                        NavigationLink(value: HouseDestination.neighborhood(membership.hoodBaseURLString)) {
+                            GlassCard { NeighborhoodLabel(model: model, membership: membership) }
                         }
-                        Spacer()
-                        if let hood = model.neighborhoodModel(hoodBaseURLString: membership.hoodBaseURLString) {
-                            NeighborhoodActionDot(model: hood)
-                        }
+                        .buttonStyle(.plain)
+                    }
+                    if model.frontDoor.frontDoorInboxViewModel.showsInbox {
+                        FrontDoorInboxCard(
+                            model: model, viewModel: model.frontDoor.frontDoorInboxViewModel)
+                    }
+                    if model.houseCan.may(.representFamily), !model.hasNeighborhoodMembership {
+                        FoundNeighborhoodCard(model: model)
                     }
                 }
+                .padding()
             }
-            .scrollContentBackground(.hidden)
         }
         .navigationTitle("Neighborhoods")
+        // Again when the box's answer about this person arrives or changes.
+        .task(id: model.houseCan) { await model.frontDoor.loadFrontDoor() }
     }
 }
 
-/// Neighborhood rooms, on the neighborhood's own model. Opening and
-/// closing this screen changes nothing at home.
+/// A neighborhood's first screen, on the neighborhood's own model.
+/// Opening and closing it changes nothing at home.
 struct NeighborhoodHomeView: View {
     @ObservedObject var model: AppModel
     @State private var showIntercom = false
@@ -41,42 +47,29 @@ struct NeighborhoodHomeView: View {
                 VStack(spacing: 16) {
                     ErrorBanner(model: model)
                     if let banner = model.intercom.houseAnnouncementBanner {
-                        AnnouncementBanner(
-                            announcement: banner,
-                            authorName: model.userName(forPubkeyHex: banner.member_pubkey),
-                            onDismiss: { model.intercom.dismissHouseAnnouncement(banner) }
-                        )
+                        FamilyAnnouncementBanner(model: model, announcement: banner)
                     }
                     if FeatureRegistry.isLivingRoomVisible(
                         config: model.roomVisibilityConfig, isEnrolled: model.hasEnrolledFamily) {
-                        neighborhoodRoomCard(
-                            destination: .livingRoom,
-                            title: "Bulletin Board", systemImage: "pin",
-                            subtitle: "Shared with the whole neighborhood")
+                        chats
+                    }
+                    if FeatureRegistry.isPhotoWallVisible(
+                        config: model.roomVisibilityConfig, isEnrolled: model.hasEnrolledFamily) {
+                        card("Photos", systemImage: "photo.on.rectangle", to: .photoWall,
+                             new: model.photoWall.unseenPhotoCount)
                     }
                     if FeatureRegistry.isKitchenVisible(
                         config: model.roomVisibilityConfig, isEnrolled: model.hasEnrolledFamily) {
-                        neighborhoodRoomCard(
-                            destination: .kitchen, needsAction: model.needsAction(in: .kitchen),
-                            title: "Events", systemImage: "calendar",
-                            subtitle: "Neighborhood calendar")
+                        card("Events", systemImage: "calendar", to: .events,
+                             waits: model.needsAction(in: .kitchen))
                     }
-                    neighborhoodRoomCard(
-                        destination: .street,
-                        title: "Street", systemImage: "house.and.flag",
-                        subtitle: "Step out — every family a house")
-                    // Read-only: who is in the neighborhood.
-                    // Management (invite, remove, withdraw,
-                    // dissolve) lives at the Front Door, below.
+                    card("Visits", systemImage: "hand.wave", to: .street)
+                    // Read-only: who is in the neighborhood. Inviting,
+                    // removing and withdrawing have their own screen.
                     if let hood = model.hood {
                         NeighborhoodMemberListCard(hood: hood)
                     }
-                    HStack(spacing: 12) {
-                        neighborhoodRoomCard(
-                            destination: .frontDoor,
-                            title: "Front Door", systemImage: "door.left.hand.open",
-                            subtitle: "Invites and membership")
-                    }
+                    card("Invites and membership", systemImage: "envelope", to: .memberFamilies)
                 }
                 .padding()
             }
@@ -90,7 +83,7 @@ struct NeighborhoodHomeView: View {
                         model.intercom.intercomNotice = nil
                         showIntercom = true
                     } label: {
-                        Label("Intercom", systemImage: "megaphone.fill")
+                        Label("Announcement", systemImage: "megaphone.fill")
                     }
                 }
             }
@@ -102,26 +95,59 @@ struct NeighborhoodHomeView: View {
             await model.refreshAll()
             model.refreshHouseBadges()
         }
+        // Also on the way back from a screen.
+        .onAppear { if !model.users.isEmpty { Task { await model.refreshNews() } } }
     }
 
-    private func neighborhoodRoomCard(
-        destination: HouseDestination, needsAction: Bool = false,
-        title: String, systemImage: String, subtitle: String
+    /// The neighborhood's chat, and any other group it has.
+    @ViewBuilder
+    private var chats: some View {
+        ForEach(model.chatRows) { row in
+            card(row.name, systemImage: "bubble.left.and.bubble.right", to: row.destination, new: row.unread)
+        }
+        if model.houseLayout.bulletin == nil {
+            Text("The neighborhood's box sets up its chat. It will appear here once the box has it ready.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private func card(
+        _ title: String, systemImage: String, to screen: HouseDestination,
+        new: Int = 0, waits: Bool = false
     ) -> some View {
-        NavigationLink(value: model.destination(destination)) {
+        NavigationLink(value: model.destination(screen)) {
             HStack(spacing: 12) {
                 Image(systemName: systemImage).font(.title2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                ActionDot(shown: needsAction)
+                Text(title).font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ActionDot(shown: waits)
+                RoomBadge(count: new)
                 Image(systemName: "chevron.right").foregroundStyle(.secondary)
             }
             .padding()
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Which families are in a neighborhood: inviting, removing and
+/// withdrawing.
+struct MemberFamiliesView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var hood: NeighborhoodModel
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            ScrollView {
+                VStack(spacing: 16) {
+                    ErrorBanner(model: model)
+                    NeighborhoodMembersCard(hood: hood)
+                }
+                .padding()
+            }
+        }
+        .navigationTitle("Membership")
     }
 }

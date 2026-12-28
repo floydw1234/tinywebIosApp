@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Native Swift TinyWeb app. Before enrollment the gate fills
-/// the screen; an enrolled phone sees the House.
+/// the screen; an enrolled phone sees the tabs.
 @main
 struct TinyWebApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -9,14 +9,14 @@ struct TinyWebApp: App {
     var body: some Scene {
         WindowGroup {
             AppShell(phone: delegate.phone)
-                .task { await delegate.phone.model.bootstrap() }
+                .task { await delegate.phone.launch() }
         }
     }
 }
 
-/// Shell: joining is a gate, not a room. Before enrollment (and
+/// Shell: joining is a gate, not a tab. Before enrollment (and
 /// while waiting to be let in) the gate fills the screen; only
-/// an enrolled phone sees the House.
+/// an enrolled phone sees the tabs.
 struct AppShell: View {
     @ObservedObject var phone: PhoneModel
     @Environment(\.scenePhase) private var scenePhase
@@ -44,7 +44,7 @@ struct FamilyShell: View {
     var body: some View {
         Group {
             // shim-familystore-fatal-visible: an unreadable persisted
-            // family store blocks the whole app — no gate, house, or
+            // family store blocks the whole app — no gate, tab, or
             // overlay is reachable on an assumed-empty store.
             if let storeFatalMessage = model.storeFatalMessage {
                 StoreFatalView(
@@ -57,7 +57,7 @@ struct FamilyShell: View {
                     EnrollmentGateView(model: model)
                 case .house:
                     ZStack {
-                        HouseView(model: model)
+                        HomeView(model: model)
                         CallOverlayView(model: phone.callModel ?? model)
                         GroupCallOverlayView(model: model)
                     }

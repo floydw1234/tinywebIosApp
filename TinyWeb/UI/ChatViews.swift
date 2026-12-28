@@ -1,84 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// Messages feature (id `chat`): Direct + Groups conversation list.
-struct ChatView: View {
-    @ObservedObject var model: AppModel
-    @State private var showNewGroup = false
-
-    var body: some View {
-        NavigationStack(path: $model.chatPath) {
-        ZStack {
-            AppBackground()
-            VStack(spacing: 0) {
-                ErrorBanner(model: model).padding(.top, 8)
-                if model.messages.conversations.isEmpty && model.messages.groups.isEmpty {
-                    ContentUnavailableView(
-                        "No Conversations", systemImage: "bubble.left.and.bubble.right.slash",
-                        description: Text("Message someone from People, or create a group.")
-                    )
-                } else {
-                    List {
-                        Section("Direct") {
-                            ForEach(model.messages.conversations, id: \.partnerPubkeyHex) { summary in
-                                NavigationLink(value: ChatDestination.direct(summary.partnerPubkeyHex)) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(model.userName(forPubkeyHex: summary.partnerPubkeyHex))
-                                        Text("Encrypted message · \(AppModel.formatTime(summary.lastMessageTimestamp))")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                        Section("Groups") {
-                            ForEach(model.messages.groups, id: \.group_id) { group in
-                                NavigationLink(value: ChatDestination.group(group.group_id)) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(NeighborhoodPolicy.title(of: group, isClan: model.isClanFamily))
-                                        Text("\(group.members.count) members")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .scrollContentBackground(.hidden)
-                }
-            }
-        }
-        .navigationTitle("Messages")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { showNewGroup = true } label: {
-                    Label("New group", systemImage: "person.3.badge.plus")
-                }
-            }
-        }
-        .sheet(isPresented: $showNewGroup) { NewGroupSheet(model: model) }
-        .refreshable { await model.messages.loadConversations(); await model.messages.loadGroups() }
-        .task {
-            if model.messages.conversations.isEmpty { await model.messages.loadConversations() }
-            if model.messages.groups.isEmpty { await model.messages.loadGroups() }
-        }
-        .navigationDestination(for: ChatDestination.self) { destination in
-            switch destination {
-            case .direct(let partnerHex):
-                DirectThreadView(model: model, partnerHex: partnerHex)
-            case .group(let groupId):
-                if let group = model.messages.groups.first(where: { $0.group_id == groupId }) {
-                    GroupThreadView(model: model, group: group)
-                } else {
-                    ContentUnavailableView(
-                        "Group Unavailable", systemImage: "person.3.slash",
-                        description: Text("Pull to refresh the group list.")
-                    )
-                }
-            }
-        }
-        }
-    }
-}
-
 struct DirectThreadView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
@@ -98,10 +20,14 @@ struct DirectThreadView: View {
     var body: some View {
         VStack(spacing: 0) {
             ErrorBanner(model: model).padding(.top, 8)
+            PersonLocationCard(model: model, partnerHex: partnerHex)
+                .padding(.horizontal)
+                .padding(.top, 6)
+            MissedCallBanner(model: model, partnerHex: partnerHex)
             if thread.isEmpty {
                 ContentUnavailableView(
-                    "No Messages", systemImage: "bubble.left.slash",
-                    description: Text("Send the first encrypted message.")
+                    "No Messages Yet", systemImage: "bubble.left",
+                    description: Text("Write the first one below.")
                 )
             } else {
                 GeometryReader { container in
@@ -209,6 +135,9 @@ struct DirectThreadView: View {
         }
         .background(AppBackground())
         .navigationTitle(model.userName(forPubkeyHex: partnerHex))
+        .navigationBarTitleDisplayMode(.inline)
+        // The keyboard and the messages need the room.
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -496,9 +425,8 @@ struct GroupThreadView: View {
     var body: some View {
         VStack(spacing: 0) {
             ErrorBanner(model: model).padding(.top, 8)
-            // No voice lobby in the living room (William,
-            // Nov 20, 2026): the banner lives in the game
-            // room and on the match screen only.
+            // No voice chat here (William, Nov 20, 2026): it lives
+            // with the games only.
             if thread.isEmpty {
                 switch model.messages.groupThreadLoad(for: group.group_id) {
                 case .loading:
@@ -517,8 +445,8 @@ struct GroupThreadView: View {
                     }
                 case .loaded:
                     ContentUnavailableView(
-                        "No Group Messages", systemImage: "person.3.slash",
-                        description: Text("Send the first group message.")
+                        "No Messages Yet", systemImage: "bubble.left.and.bubble.right",
+                        description: Text("Write the first one below.")
                     )
                 }
             } else {
@@ -642,6 +570,8 @@ struct GroupThreadView: View {
         }
         .background(AppBackground())
         .navigationTitle(NeighborhoodPolicy.title(of: currentGroup, isClan: model.isClanFamily))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showGroupMembers = true } label: {
@@ -716,7 +646,7 @@ struct GroupMembersView: View {
                     // and refuses hand edits; say so instead.
                     Section {
                         Text(model.isClanFamily
-                             ? "Everyone in the neighborhood is on this board. It follows the neighborhood's families, so nobody is added or removed by hand."
+                             ? "Everyone in the neighborhood is in this chat. It follows the neighborhood's families, so nobody is added or removed by hand."
                              : "Everyone in the family is in this chat. It follows who is in the family, so nobody is added or removed by hand.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }

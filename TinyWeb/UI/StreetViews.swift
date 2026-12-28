@@ -1,12 +1,8 @@
 import SwiftUI
 
-/// The Street: stepping out of the neighborhood's front door.
-/// Every member family is a house. Visiting one comes later: until
-/// then each house has a button that only says so, and nothing here
-/// knocks. The one shared Bulletin Board, with its Photo Wall, is on
-/// the neighborhood's page.
-/// Liquid Glass, rooms metaphor, no new tabs — same language as
-/// HouseViews.
+/// Visits between the families of a neighborhood. Visiting one comes
+/// later: until then each family has a button that only says so, and
+/// nothing here asks to be let in.
 struct StreetView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var hood: NeighborhoodModel
@@ -27,13 +23,13 @@ struct StreetView: View {
                         Text(notice).font(.footnote).foregroundStyle(.tint)
                     }
                     if !hood.hostPendingVisits.isEmpty {
-                        Text("Knocks at your door").font(.headline)
+                        Text("Asking to visit you").font(.headline)
                         ForEach(hood.hostPendingVisits) { visit in
                             hostPendingCard(visit)
                         }
                     }
                     if hood.streetHouses.isEmpty {
-                        Text("No houses on this street yet. When another family joins the neighborhood, their house will appear here.")
+                        Text("No other families yet. When one joins the neighborhood, it will appear here.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     } else {
                         ForEach(hood.streetHouses) { house in
@@ -45,7 +41,7 @@ struct StreetView: View {
             }
             .refreshable { await hood.loadNeighborhoodMembers() }
         }
-        .navigationTitle(hood.neighborhoodName ?? "Street")
+        .navigationTitle("Visits")
         .task { await hood.loadNeighborhoodMembers() }
         .alert(Self.visitsLater, isPresented: $showVisitsLater) {
             Button("OK", role: .cancel) {}
@@ -78,7 +74,7 @@ struct StreetView: View {
 
     private func streetHouseCard(_ house: StreetHouse) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "house.fill").font(.title2)
+            Image(systemName: "person.3.fill").font(.title2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(house.householdName).font(.headline)
                 HStack(spacing: 6) {
@@ -86,7 +82,7 @@ struct StreetView: View {
                         Text("Founding family").font(.caption).foregroundStyle(.secondary)
                     }
                     if house.isYours {
-                        Text("Your house").font(.caption).bold()
+                        Text("Your family").font(.caption).bold()
                     }
                 }
             }
