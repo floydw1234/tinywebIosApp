@@ -96,6 +96,31 @@ public enum Calls {
         )
     }
 
+    /// Whether the box returned this signal as `from` signed it, to me:
+    /// who is calling, what is in it and that the phone is theirs all
+    /// rest on signatures. With no record there is nothing to check,
+    /// which only a box that never sent one is believed on.
+    static func isGenuine(
+        _ signal: NodeCallSignal, to me: TinyWebIdentity, boxVouches: Bool, now: UInt64
+    ) -> Bool {
+        guard let hex = signal.record else { return !boxVouches }
+        guard let bytes = try? TinyWebHex.decode(hex),
+              let record = try? CallSignal(decoding: bytes), verify(record),
+              record.toMemberPubkey == me.member.publicKey,
+              record.toDevicePubkey == me.device.publicKey,
+              record.callId.twHex == signal.call_id.lowercased(),
+              record.kind == signal.kind,
+              record.fromMemberPubkey.twHex == signal.from_member_pubkey.lowercased(),
+              record.fromDevicePubkey.twHex == signal.from_device_pubkey.lowercased(),
+              record.mediaFingerprint == signal.media_fingerprint,
+              record.payload == signal.payload,
+              record.createdAt == signal.created_at,
+              let voucher = signal.from_voucher
+        else { return false }
+        return voucher.standing(
+            member: record.fromMemberPubkey, device: record.fromDevicePubkey, now: now) != .refused
+    }
+
     // MARK: DTLS fingerprint
 
     /// The `a=fingerprint:` value from an SDP (first one wins;

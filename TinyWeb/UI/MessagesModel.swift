@@ -71,6 +71,7 @@ struct OutgoingMessage: Identifiable {
 /// What messages need from the family or neighborhood they belong to.
 @MainActor
 protocol MessagesHost: FeatureHost {
+    func userName(forPubkeyHex hex: String) -> String
     var groupSessions: GroupSessionManager { get }
     var housePath: [HouseDestination] { get set }
     var chatPath: [ChatDestination] { get set }
@@ -345,6 +346,8 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             }
             guard let sealed else { return }
             let sent = try await host.groupSessions.submitGroupText(using: client, group: group, sealed: sealed)
+            let news = host.groupSessions.takeReaderNews()
+                .words(me: myPubkeyHex, name: host.userName(forPubkeyHex:))
             let warnings = sent.shareWarnings + sent.metadataWarnings
             if !warnings.isEmpty {
                 for warning in warnings {
@@ -352,6 +355,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
                 }
                 host.warningMessage = "Your message was sent, but it may not reach everyone yet."
             }
+            if let news { host.warningMessage = news }
         }
     }
 

@@ -56,6 +56,8 @@ public struct GroupSessionStoreFile: Codable, Equatable {
     public var sessions: [String: StoredGroupSession] = [:]
     public var groupState: [String: GroupMembershipState] = [:]
     public var plaintextCache: [String: String] = [:]
+    /// Nil until this phone first gave out a key.
+    public var readers: KnownReaders?
 
     public init() {}
 }
@@ -115,6 +117,7 @@ public final class GroupSessionManager {
     /// What the state file holds, once `lockStore` has read it.
     private var storeFile = GroupSessionStoreFile()
     private var isLoaded = false
+    private var readerNews = KnownReaders.News()
 
     /// - Parameters:
     ///   - identityProvider: supplies the enrolled member+device
@@ -643,6 +646,9 @@ public final class GroupSessionManager {
         let sessionIdHex = message.sessionId.twHex
         let senderHex = message.header.senderPubkey.twHex
         let cacheKey = "\(sessionIdHex):\(senderHex):\(message.messageIndex)"
+        guard Messaging.isSignedBySender(message) else {
+            return GroupDecryptResult(error: "not signed by the member it names as its sender")
+        }
 
         lockStore()
         if let cached = storeFile.plaintextCache[cacheKey] {
@@ -654,6 +660,10 @@ public final class GroupSessionManager {
             return GroupDecryptResult(error: "no session key held for session \(TinyWebHex.short(sessionIdHex)) — the share has not been received yet")
         }
         lock.unlock()
+        // The key says whose session it is; the message must be theirs.
+        guard session.senderMember.lowercased() == senderHex else {
+            return GroupDecryptResult(error: "sent under another member's session")
+        }
 
         let index = message.messageIndex
         let groupId = message.header.groupId ?? (try? TinyWebHex.decode(session.groupId)) ?? Data()
@@ -744,9 +754,11 @@ public final class GroupSessionManager {
         let recipients = try await client.getGroupShareRecipients(
             groupId: groupIdHex, senderDeviceHex: identity.device.publicKey.twHex
         )
+        let devices = try meet(
+            recipients.devices, inGroup: groupIdHex, me: identity.member.publicKey.twHex)
         let started = try startSession(
             groupIdHex: groupIdHex,
-            devices: recipients.devices,
+            devices: devices,
             metadataParents: recipients.metadata_parents,
             boxReaderPubkeys: recipients.box_reader_pubkeys
         )
@@ -759,11 +771,49 @@ public final class GroupSessionManager {
             }
         }
         // As on the page: if every attempted share failed, fail loudly.
-        let attempted = recipients.devices.count + recipients.box_reader_pubkeys.count
+        let attempted = devices.count + recipients.box_reader_pubkeys.count
         if attempted > 0 && warnings.count == attempted {
             throw GroupSessionError.malformed("Could not hand out the group key to any device: \(warnings.joined(separator: "; "))")
         }
         return (started.sessionId, warnings)
+    }
+
+    /// The phones of the box's list that get the key (`KnownReaders`).
+    private func meet(
+        _ listed: [ShareRecipientDevice], inGroup groupId: String, me: String
+    ) throws -> [ShareRecipientDevice] {
+        lockStore(); defer { lock.unlock() }
+        var readers = storeFile.readers ?? KnownReaders()
+        let met = readers.meet(
+            listed, inGroup: groupId, me: me, now: UInt64(Date().timeIntervalSince1970))
+        storeFile.readers = readers
+        try persistLocked()
+        readerNews.add(met.news)
+        return met.devices
+    }
+
+    /// Who new got a chat's key since this was last asked.
+    public func takeReaderNews() -> KnownReaders.News {
+        lock.lock(); defer { lock.unlock() }
+        defer { readerNews = KnownReaders.News() }
+        return readerNews
+    }
+
+    /// The call signals this phone may act on (`Calls.isGenuine`).
+    func genuine(_ signals: [NodeCallSignal]) -> [NodeCallSignal] {
+        guard let me = try? identity(), !signals.isEmpty else { return [] }
+        lockStore()
+        var readers = storeFile.readers ?? KnownReaders()
+        if !readers.boxVouches, signals.contains(where: { $0.record != nil }) {
+            readers.boxVouches = true
+            storeFile.readers = readers
+            try? persistLocked()
+        }
+        lock.unlock()
+        let now = UInt64(Date().timeIntervalSince1970)
+        return signals.filter {
+            Calls.isGenuine($0, to: me, boxVouches: readers.boxVouches, now: now)
+        }
     }
 
     /// Full group send, in one go.

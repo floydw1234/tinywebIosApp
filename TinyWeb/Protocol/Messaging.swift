@@ -179,14 +179,28 @@ public enum Messaging {
         )
     }
 
+    /// True when the member a message names as its sender signed it. The
+    /// box checks this when a message is sent; only this check keeps the
+    /// box itself from putting words in someone's mouth, since anyone can
+    /// encrypt to a member.
+    public static func isSignedBySender(_ message: Message) -> Bool {
+        guard message.header.senderPubkey.count == 32, message.signature.count == 64,
+              let digest = try? Digests.messageDigest(
+                header: message.header, ciphertext: message.payloadCiphertext)
+        else { return false }
+        return SodiumKit.verifyDetached(
+            signature: message.signature, message: digest, publicKey: message.header.senderPubkey)
+    }
+
     /// Decrypts a 1:1 message's text, mirroring `decryptMessageText`:
     /// finds our wrap by converted pubkey in header order; returns
-    /// nil (never throws) when the payload is not for us or fails.
+    /// nil (never throws) when the payload is not for us or fails, or
+    /// its sender did not sign it.
     /// Session (group) messages return nil here — use GroupSession.
     /// `copy` is the message's key locked for us when we are not in the
     /// chat; it stands in for a wrap among the recipients'.
     public static func decryptText(of message: Message, copy: KeyWrap? = nil, ourKeyPair: TWSignKeyPair) -> String? {
-        guard message.sessionId.isEmpty else { return nil }
+        guard message.sessionId.isEmpty, isSignedBySender(message) else { return nil }
         var payload = message.encryptedPayload
         var recipients = message.header.recipientsPubkey
         if let copy {

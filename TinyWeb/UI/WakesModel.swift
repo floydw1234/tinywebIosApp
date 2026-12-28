@@ -155,9 +155,9 @@ final class WakesModel: CallFeature {
             now: UInt64(Date().timeIntervalSince1970))
         let signals: [NodeCallSignal]
         do {
-            signals = try await withWakeTimeout {
+            signals = genuine(try await withWakeTimeout {
                 try await client.getCallSignals(since: wakeSince)
-            }
+            })
         } catch {
             VoIPPushManager.log.error("Wake signal fetch failed: fetched 0 signals, 0 invites; \(error.localizedDescription, privacy: .public)")
             Logger.calls.error("Wake signal fetch failed: \(error.localizedDescription, privacy: .public)")

@@ -206,12 +206,19 @@ public struct NodeCallSignal: Codable, Equatable {
     public var media_fingerprint: String
     public var payload: String
     public var created_at: UInt64
+    /// Hex of the `CallSignal` as the caller's phone signed it, and what
+    /// shows that phone is the caller's; nil from an older box.
+    public var record: String?
+    public var from_voucher: PhoneVoucher?
 
     public init(
         call_id: String, kind: String, from_member_pubkey: String,
         from_device_pubkey: String, media_fingerprint: String = "",
-        payload: String = "", created_at: UInt64 = 0
+        payload: String = "", created_at: UInt64 = 0,
+        record: String? = nil, from_voucher: PhoneVoucher? = nil
     ) {
+        self.record = record
+        self.from_voucher = from_voucher
         self.call_id = call_id
         self.kind = kind
         self.from_member_pubkey = from_member_pubkey
@@ -693,6 +700,14 @@ public struct NodeGroup: Codable, Equatable {
 public struct ShareRecipientDevice: Codable, Equatable {
     public var member_pubkey: String
     public var device_pubkey: String
+    /// Shows the phone is that member's; nil from an older box.
+    public var voucher: PhoneVoucher?
+
+    public init(member_pubkey: String, device_pubkey: String, voucher: PhoneVoucher? = nil) {
+        self.member_pubkey = member_pubkey
+        self.device_pubkey = device_pubkey
+        self.voucher = voucher
+    }
 }
 
 public struct ShareRecipientSet: Codable, Equatable {

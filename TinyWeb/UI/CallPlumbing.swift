@@ -10,6 +10,7 @@ extension Logger {
 /// What every kind of call needs from the family it belongs to.
 @MainActor
 protocol CallHost: FeatureHost {
+    var groupSessions: GroupSessionManager { get }
     var errorMessage: String? { get set }
     var voIPPushManager: VoIPPushManager { get }
     var isInAnyCall: Bool { get }
@@ -44,6 +45,16 @@ extension CallFeature {
 
     func userName(forPubkeyHex hex: String) -> String {
         callHost?.userName(forPubkeyHex: hex) ?? TinyWebHex.short(hex)
+    }
+
+    /// The signals that are what their caller signed; the others are
+    /// dropped here, before anything rings or connects.
+    func genuine(_ signals: [NodeCallSignal]) -> [NodeCallSignal] {
+        let kept = callHost?.groupSessions.genuine(signals) ?? []
+        if kept.count < signals.count {
+            Logger.calls.error("Dropped \(signals.count - kept.count, privacy: .public) call signals their caller did not sign")
+        }
+        return kept
     }
 
     func devices(forMemberHex memberHex: String) async -> [String] {

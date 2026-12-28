@@ -128,8 +128,8 @@ public final class CallsModel: ObservableObject, CallFeature {
     public func pollCallSignalsOnce() async {
         guard let client = signedClient else { return }
         do {
-            let signals = try await client.getCallSignals(
-                since: Calls.pollSince(forCursor: callCursor))
+            let signals = genuine(try await client.getCallSignals(
+                since: Calls.pollSince(forCursor: callCursor)))
             for signal in signals {
                 if signal.created_at > callCursor { callCursor = signal.created_at }
                 guard handledCallSignals.markIfNew(signal) else { continue }
