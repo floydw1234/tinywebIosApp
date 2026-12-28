@@ -33,7 +33,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
     /// come back without killing the joins it started.
     public static let parentInviteLifetime: TimeInterval = 10 * 60
 
-    /// Invite this parent is showing (Front Door): one current
+    /// Invite this parent is showing (Add someone): one current
     /// invite per family, kept while it is fresh. Leaving the
     /// card does not discard it; only aging past
     /// `parentInviteLifetime` rotates it. The QR payload built
@@ -179,7 +179,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
 
     // MARK: Showing the invite
 
-    /// Shows the family's current invite on the Front Door card
+    /// Shows the family's current invite on the Add someone card
     /// and starts watching for the person who scans it. The
     /// payload encodes this family's node base URL. A still-fresh
     /// invite (in memory or persisted) is reused, so leaving and
@@ -288,7 +288,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
     }
 
     /// Who is asking to join with the invite kept on this phone, for
-    /// the action dot, without opening the Front Door.
+    /// the action dot, without opening Add someone.
     func checkForJoiners() async {
         restorePersistedParentInvite()
         guard let createdAt = parentInviteCreatedAt,

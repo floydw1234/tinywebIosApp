@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Founder card on the Front Door: remote-add switch, create
-/// form, one-time words, and the waiting card. The Front Door loads
+/// Founder card under Add someone: remote-add switch, create
+/// form, one-time words, and the waiting card. That screen loads
 /// it, and shows it to whoever the box says may invite.
 struct RemoteInviteFounderCard: View {
     @ObservedObject var model: AppModel
@@ -211,7 +211,7 @@ private struct ShareSheet: UIViewControllerRepresentable {
 }
 
 /// The way in for someone who was sent a link: at the start gate, and
-/// at the Front Door of a phone already in a family.
+/// in Settings on a phone already in a family.
 struct JoinWithLinkCard: View {
     @ObservedObject var model: AppModel
 

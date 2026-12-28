@@ -67,16 +67,16 @@ public final class LobbyModel: ObservableObject, CallFeature {
     /// Step into the standing voice lobby — not a call.
     public func joinGameRoomLobby() async {
         guard host?.isInAnyCall != true else {
-            errorMessage = "Finish your call before joining the game-room lobby."
+            errorMessage = "Finish your call before joining the talk."
             return
         }
         if isInGameRoomLobby { return }
         if gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants {
-            errorMessage = "The voice lobby is full — it holds up to \(GameRoomLobby.maxOccupants) people."
+            errorMessage = "The talk is full. It holds up to \(GameRoomLobby.maxOccupants) people."
             return
         }
         guard await requestMediaPermission(.audio) else {
-            errorMessage = "Microphone permission is needed for the voice lobby."
+            errorMessage = "Microphone permission is needed to talk."
             return
         }
         do {
@@ -88,9 +88,9 @@ public final class LobbyModel: ObservableObject, CallFeature {
         } catch is CancellationError {
             // A call began first.
         } catch LobbySessionError.audioBusy {
-            errorMessage = "Finish your call before joining the game-room lobby."
+            errorMessage = "Finish your call before joining the talk."
         } catch LobbySessionError.audioFailed {
-            errorMessage = "Your phone's sound didn't start, so you're not in the voice lobby. Try again."
+            errorMessage = "Your phone's sound didn't start, so nobody can hear you. Try again."
         } catch {
             Self.lobbyLog.error("Lobby join failed: \(error.localizedDescription, privacy: .public)")
             surface(error)

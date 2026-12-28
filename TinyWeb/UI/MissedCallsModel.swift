@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import os
 
-/// Calls nobody picked up: the mark in a person's room, and the voice
+/// Calls nobody picked up: the mark in the chat with that person, and the voice
 /// note a caller can leave there.
 @MainActor
 public final class MissedCallsModel: ObservableObject, FeatureModel {
@@ -32,7 +32,7 @@ public final class MissedCallsModel: ObservableObject, FeatureModel {
     }
 
     /// Fetches the missed-call notes addressed to me (newest
-    /// first). Failures are silent: the room banner simply
+    /// first). Failures are silent: the banner in the chat simply
     /// shows the plain local missed-call note, with no voice
     /// attachment.
     public func refreshMissedNotes() async {
@@ -45,7 +45,7 @@ public final class MissedCallsModel: ObservableObject, FeatureModel {
     }
 
     /// The voice note attached to the missed call showing in
-    /// this person's room, if the caller left one around the
+    /// the chat with this person, if the caller left one around the
     /// time of the miss. Matched by caller and time: the
     /// caller posts the note seconds after the call ends,
     /// while my missed mark lands when the ring times out or
@@ -92,7 +92,7 @@ public final class MissedCallsModel: ObservableObject, FeatureModel {
                 identity: identity
             )
             try await client.submitContent(bytes)
-            Logger.calls.info("Voice note left in a room (call \(String(offer.callIdHex.prefix(8)), privacy: .public))")
+            Logger.calls.info("Voice note left (call \(String(offer.callIdHex.prefix(8)), privacy: .public))")
         }
     }
 

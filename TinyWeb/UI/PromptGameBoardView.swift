@@ -86,7 +86,7 @@ struct PromptGameBoardView: View {
             Text("Turn \(pg.turn + 1) of \(pg.prompts.count) — \(iPerform ? "you are" : "\(name(ofSeat: performer)) is") \(isPictionary ? "drawing" : "acting")")
                 .font(.caption).foregroundStyle(.secondary)
             if iPerform, let prompt = pg.currentPrompt {
-                Text(isPictionary ? "Your word:" : "Your prompt — act it out on the lobby video:")
+                Text(isPictionary ? "Your word:" : "Your prompt. Act it out on the video:")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Text(prompt).font(.title2).fontWeight(.bold)
                 if isPictionary {
@@ -123,7 +123,7 @@ struct PromptGameBoardView: View {
                 if isPictionary {
                     drawingSection(pg)
                 } else {
-                    Text("Watch \(name(ofSeat: performer)) on the lobby video and guess what they're acting out.")
+                    Text("Watch \(name(ofSeat: performer)) on the video and guess what they're acting out.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 HStack {

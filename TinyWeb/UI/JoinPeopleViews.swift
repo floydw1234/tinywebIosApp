@@ -294,25 +294,6 @@ struct ApproveJoinCard: View {
                     Text(bluetoothMessage)
                         .font(.subheadline).foregroundStyle(.red)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("What the radio sees")
-                        .font(.caption).bold().foregroundStyle(.secondary)
-                    Text(model.lettingIn.presenceScanner.bluetoothState.plainLabel)
-                        .font(.caption).foregroundStyle(.secondary)
-                    if model.lettingIn.presenceScanner.recentEvents.isEmpty {
-                        Text("Nothing yet")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        ForEach(model.lettingIn.presenceScanner.recentEvents) { event in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text(event.timeText)
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text(event.text)
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
                 if model.lettingIn.nearbyJoiners.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView()
@@ -346,6 +327,8 @@ struct ApproveJoinCard: View {
                     Label(joinApprovalStatus, systemImage: "checkmark.circle.fill")
                         .font(.subheadline)
                 }
+                DisclosureGroup("Can't find them?") { nearbyDetails }
+                    .font(.subheadline)
             }
         }
         .onAppear {
@@ -357,6 +340,25 @@ struct ApproveJoinCard: View {
             model.lettingIn.stopParentInvite()
             model.lettingIn.stopNearbyPresenceScan()
         }
+    }
+
+    private var nearbyDetails: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("What this phone sees nearby").bold()
+            Text(model.lettingIn.presenceScanner.bluetoothState.plainLabel)
+            if model.lettingIn.presenceScanner.recentEvents.isEmpty {
+                Text("Nothing yet")
+            } else {
+                ForEach(model.lettingIn.presenceScanner.recentEvents) { event in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(event.timeText)
+                        Text(event.text)
+                    }
+                }
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

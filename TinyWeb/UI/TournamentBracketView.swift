@@ -43,7 +43,7 @@ struct TournamentBracketView: View {
                 }
             }
         } else {
-            Text("This cup's bracket did not survive the trip — the games themselves are all still on the table.")
+            Text("This tournament's bracket could not be read. The games themselves are all still there.")
                 .font(.subheadline).foregroundStyle(.secondary)
         }
     }

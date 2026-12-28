@@ -365,7 +365,7 @@ public final class CallsModel: ObservableObject, CallFeature {
         }
     }
 
-    /// Knock to call: from a person's room or your chat with them.
+    /// Calls someone: from their own screen or your chat with them.
     public func startCall(partnerHex: String, media: CallMedia) async {
         // Claim synchronously: the phase stays `.idle` across the
         // permission and device lookups below, so a double-tap in
@@ -663,7 +663,7 @@ public final class CallsModel: ObservableObject, CallFeature {
             guard let self, !Task.isCancelled else { return }
             if case .outgoing(let id, _, _) = self.callPhase, id == callIdHex {
                 await self.sendSignalToPeer(kind: "end")
-                // They never picked up: note in their room.
+                // They never picked up: note in the chat with them.
                 self.host?.missedCalls.markMissedCall(from: partnerHex)
                 self.teardownCall(reason: "timeout")
             }
@@ -697,7 +697,7 @@ public final class CallsModel: ObservableObject, CallFeature {
     private func teardownCall(reason: String = "ended", endedReason: String? = nil) {
         // An outgoing call that never connected (they did not
         // pick up, declined, or hung up while it rang) offers a
-        // voice note for their room. Captured here, before the
+        // voice note for that chat. Captured here, before the
         // per-call state below is cleared.
         if case .outgoing(let endedId, let partner, _) = callPhase, !callConnected,
            reason == "timeout" || reason == "declined" || reason == "remote ended" {
@@ -950,7 +950,7 @@ public final class CallsModel: ObservableObject, CallFeature {
                 }
             }
             if case .outgoing = callPhase {
-                // They declined: note in their room.
+                // They declined: note in the chat with them.
                 if let partner = callPhase.partnerHex { host?.missedCalls.markMissedCall(from: partner) }
                 teardownCall(reason: "declined")
             } else if callPhase.isActive {

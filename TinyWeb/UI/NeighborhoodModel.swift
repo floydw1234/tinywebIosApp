@@ -103,7 +103,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                 myHouseholdFounderPubkey: host?.familyFounderPubkeyHex),
                try await host?.familyDoor?.askIfLeft(
                 membership,
-                notice: "Your family is no longer in that neighborhood. You can start a new neighborhood or join one again from the Front Door.") == true {
+                notice: "Your family is no longer in that neighborhood. You can start a new neighborhood or join one again from Settings.") == true {
                 return
             }
             neighborhoodMembers = reply.members.isEmpty
@@ -340,7 +340,7 @@ public final class NeighborhoodModel: ObservableObject, NeighborhoodSigning {
                     return
                 }
             }
-            foundingNotice = "Invite sent to \(target). Delivered to their Front Door inbox. They can accept or decline there."
+            foundingNotice = "Invite sent to \(target). They can say yes or no in their app."
             // The sent list is on the family's door.
             await host?.familyDoor?.loadFrontDoorInbox()
             await loadNeighborhoodMembers()

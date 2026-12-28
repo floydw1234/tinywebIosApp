@@ -17,7 +17,7 @@ public struct VoiceNoteOffer: Identifiable, Equatable {
 
 /// Plays one fetched voice-note blob at a time. Playback uses
 /// the app's own audio session activation — it only ever runs
-/// outside a call (in a person's room), so it never fights the
+/// outside a call (in the chat with a person), so it never fights the
 /// system call layer, which owns activation during calls.
 public final class VoiceNotePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published public private(set) var playingCallId: String?
@@ -172,7 +172,7 @@ struct VoiceNoteOfferSheet: View {
         VStack(spacing: 16) {
             Text("They didn't pick up")
                 .font(.headline)
-            Text("Leave a voice note for \(model.userName(forPubkeyHex: offer.partnerHex))? It lands in their room, with the missed call.")
+            Text("Leave a voice note for \(model.userName(forPubkeyHex: offer.partnerHex))? It goes in your chat, with the missed call.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

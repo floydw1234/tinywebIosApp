@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// House announcements: sending them, and the one on the home screen.
+/// Announcements: sending them, and the one on top of Chats.
 @MainActor
 public final class IntercomModel: ObservableObject, FeatureModel {
     weak var featureHost: (any FeatureHost)?

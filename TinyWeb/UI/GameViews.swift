@@ -1,11 +1,10 @@
 import AVKit
 import SwiftUI
 
-/// The game room: a table with the family's games on it, a
-/// standing voice lobby (device presence + lobby signals,
-/// never a call), and — one push deeper — the checkers board
-/// with its own table talk. Playing, typing, and talking all
-/// happen in this one room.
+/// TV & games: what the family is watching, the games being
+/// played, starting a new one, and talking while playing (device
+/// presence + lobby signals, never a call). One push deeper is the
+/// board, with a chat of its own.
 struct GameRoomView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -29,17 +28,17 @@ struct GameRoomView: View {
                 tableSection
                 shelfSection
                 groupEventsSection
-                trophySection
                 lobbySection
+                trophySection
             }
             .padding()
         }
         // Pinned above the scroll, so a set-out error is seen from
-        // wherever the shelf was tapped.
+        // wherever a game was tapped.
         .safeAreaInset(edge: .top) { ErrorBanner(model: model) }
         .background(AppBackground())
         .navigationTitle(AppTab.games.title)
-        // The picker opens over the room. Inline below the shelf it
+        // The picker opens over the screen. Inline below the games it
         // rendered off-screen and a tile tap looked dead (Dec 17).
         .sheet(isPresented: pickerShown) {
             NavigationStack {
@@ -105,13 +104,13 @@ struct GameRoomView: View {
 
     private var tableSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("On the table").font(.title3).bold()
+            Text("Your games").font(.title3).bold()
             // Finished games put themselves away (William,
-            // Nov 20, 2026): the table holds only games still
-            // being played; finished ones live on the shelf.
+            // Nov 20, 2026): only games still being played stand
+            // here; finished ones count under Wins.
             let onTable = model.gameRoom.games.filter { !$0.finished }
             if onTable.isEmpty {
-                Text("No games on the table right now. Set one out and someone will wander over.")
+                Text("No games going right now. Start one below.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             ForEach(onTable, id: \.gameIdHex) { game in
@@ -121,11 +120,11 @@ struct GameRoomView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(gameKindTitle(game.gameKind))
-                                    .font(.headline).lineLimit(1)
+                                    .font(.headline)
                                 ActionDot(shown: game.waits(forMemberHex: model.myPubkeyHex))
                             }
                             Text(playerNames(game))
-                                .font(.subheadline).lineLimit(1)
+                                .font(.subheadline)
                             Text(gameStatusText(model: model, game: game))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -165,8 +164,8 @@ struct GameRoomView: View {
 
     private var shelfSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Game shelf").font(.title3).bold()
-            Text("Tap one to set it out")
+            Text("Start a game").font(.title3).bold()
+            Text("Tap one to pick who plays")
                 .font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: shelfColumns), spacing: 10) {
                 ForEach(shelfTiles, id: \.kind) { tile in
@@ -183,7 +182,7 @@ struct GameRoomView: View {
                     .buttonStyle(.plain)
                 }
             }
-            // Charades stays off the shelf while the lobby is
+            // Charades stays off this list while the talk is
             // voice-only (William, Nov 20, 2026) — it needs
             // a camera. The game itself stays in the code.
         }
@@ -206,7 +205,7 @@ struct GameRoomView: View {
 
     private var groupEventsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Group events").font(.title3).bold()
+            Text("For the whole family").font(.title3).bold()
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { groupEventTiles }
                 VStack(spacing: 10) { groupEventTiles }
@@ -279,7 +278,7 @@ struct GameRoomView: View {
     /// With nobody else in the family there is no one to pick;
     /// say so instead of showing an empty list.
     private var noOpponentsNote: some View {
-        Text("Nobody else is in the family yet. Invite someone from the Front Door, then set a game out together.")
+        Text("Nobody else is in the family yet. Add someone from More, then start a game together.")
             .font(.callout)
             .foregroundStyle(.secondary)
     }
@@ -287,7 +286,7 @@ struct GameRoomView: View {
     private var pickerSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             if pickingTournamentKind {
-                Text("What is the cup played at?").font(.headline)
+                Text("Which game is the tournament?").font(.headline)
                 ForEach(["checkers", "chess", "connectfour", "dominoes", "backgammon", "battleship", "crazyeights"], id: \.self) { kind in
                     Button {
                         tournamentBracketKind = kind
@@ -301,7 +300,7 @@ struct GameRoomView: View {
                 Button("Cancel") { pickingTournamentKind = false }
             } else if let kind = pickingFor {
                 if kind == "tournament" {
-                    Text("Who's in the cup? Pick at least one other player — seeds go in pick order.").font(.headline)
+                    Text("Who's playing in the tournament? Pick at least one other player.").font(.headline)
                     ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
                         Button {
                             if tournamentPicks.contains(user.pubkey) {
@@ -325,7 +324,7 @@ struct GameRoomView: View {
                         tournamentPicks = []
                         Task { await model.gameRoom.setOutTournament(bracketKind: tournamentBracketKind, opponents: chosen) }
                     } label: {
-                        Label("Start the cup", systemImage: "trophy")
+                        Label("Start the tournament", systemImage: "trophy")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent)
@@ -363,7 +362,7 @@ struct GameRoomView: View {
                     .disabled(triviaPicks.isEmpty)
                     Button("Cancel") { pickingFor = nil; triviaPicks = [] }
                 } else if kind == "yahtzee" {
-                    Text("Who's rolling? Pick at least one other player — up to six can sit at the table.").font(.headline)
+                    Text("Who's rolling? Pick at least one other player — up to six can play.").font(.headline)
                     ForEach(model.users.filter { $0.pubkey != model.myPubkeyHex }, id: \.pubkey) { user in
                         Button {
                             if yahtzeePicks.contains(user.pubkey) {
@@ -498,7 +497,7 @@ struct GameRoomView: View {
     }
 
 
-    /// The trophy shelf: wins counted from the folded
+    /// Wins, counted from the folded
     /// history — no records of its own, the games are the
     /// truth. Telephone books crown nobody.
     private var trophySection: some View {
@@ -506,7 +505,7 @@ struct GameRoomView: View {
         return Group {
             if !finished.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Trophy shelf").font(.title3).bold()
+                    Text("Wins").font(.title3).bold()
                     if let leader = cupLeader {
                         Label(leader, systemImage: "trophy.fill")
                             .font(.subheadline).fontWeight(.semibold)
@@ -536,7 +535,7 @@ struct GameRoomView: View {
         guard let best = totals.max(by: { $0.value < $1.value }), best.value > 0 else {
             return nil
         }
-        return "\(model.userName(forPubkeyHex: best.key)) leads the family cup — \(best.value) wins"
+        return "\(model.userName(forPubkeyHex: best.key)) has the most wins: \(best.value)"
     }
 
     private var trophyLines: [(kind: String, text: String)] {
@@ -564,7 +563,7 @@ struct GameRoomView: View {
                     }
                     let loser = others.first.map {
                         model.userName(forPubkeyHex: $0)
-                    } ?? "the table"
+                    } ?? "the others"
                     return "\(gameKindTitle(g.gameKind)) — \(model.userName(forPubkeyHex: w)) beat \(loser)"
                 }
                 return "\(gameKindTitle(g.gameKind)) — a draw"
@@ -576,9 +575,8 @@ struct GameRoomView: View {
     }
 }
 
-/// Full trophy shelf: standings and recent results, one tap
-/// down from the compact card in the Game Room. Content is the
-/// existing rendering, moved unchanged from the room.
+/// Every win: standings and recent results, one tap down from the
+/// compact card in TV & games.
 struct TrophyShelfDetailView: View {
     let leader: String?
     let trophyLines: [(kind: String, text: String)]
@@ -608,11 +606,11 @@ struct TrophyShelfDetailView: View {
             .padding()
         }
         .background(AppBackground())
-        .navigationTitle("Trophy shelf")
+        .navigationTitle("Wins")
     }
 }
 
-/// The game-room voice lobby on the room and match screens.
+/// Talking while playing, on the TV & games and match screens.
 struct GameRoomVoiceLobbySection: View {
     @ObservedObject var model: AppModel
     @AppStorage private var hasJoinedLobbyOnce: Bool
@@ -626,9 +624,9 @@ struct GameRoomVoiceLobbySection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Voice lobby").font(.title3).bold()
+            Text("Talk while you play").font(.title3).bold()
             if !hasJoinedLobbyOnce {
-                Text("Step in and talk while you play — a standing room, not a call. It never rings anyone.")
+                Text("Join, and talk with whoever else has joined. It isn't a call, so it never rings anyone.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !model.lobby.gameRoomLobbyOccupants.isEmpty {
@@ -644,7 +642,7 @@ struct GameRoomVoiceLobbySection: View {
                         Image(systemName: "person.3.fill")
                             .foregroundStyle(model.lobby.isGameRoomLobbyLive ? .green : .secondary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(model.lobby.isGameRoomLobbyLive ? "Someone is in the lobby" : "Quiet right now")
+                            Text(model.lobby.isGameRoomLobbyLive ? "Someone is here" : "Nobody is here right now")
                                 .font(.subheadline).bold()
                             if full {
                                 Text("Full — \(GameRoomLobby.maxOccupants) people max")
@@ -676,7 +674,7 @@ struct GameRoomVoiceLobbySection: View {
         let names = model.lobby.gameRoomLobbyOccupants.map {
             model.userName(forPubkeyHex: $0.member_pubkey)
         }
-        return "In the lobby: \(names.joined(separator: ", "))"
+        return "Here now: \(names.joined(separator: ", "))"
     }
 }
 
@@ -697,7 +695,7 @@ struct LobbyAudioRoutePicker: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-/// While you are in the lobby, quick mute and leave — no call UI.
+/// While you have joined, quick mute and leave — no call UI.
 struct LobbyBarView: View {
     @ObservedObject var model: AppModel
 
@@ -705,7 +703,7 @@ struct LobbyBarView: View {
         WordsRow {
             HStack(spacing: 8) {
                 Image(systemName: "person.3.fill").foregroundStyle(.green)
-                Text("In the voice lobby").font(.subheadline).bold()
+                Text("You're talking").font(.subheadline).bold()
             }
             LobbyAudioRoutePicker()
                 .frame(width: 30, height: 30)
@@ -772,8 +770,8 @@ func gameStatusText(model: AppModel, game: FoldedGame) -> String {
     return ""
 }
 
-/// The checkers match: the board, the table talk, and the
-/// lobby — one screen, like sitting at the table.
+/// One game: the board, its chat, and talking while playing, on one
+/// screen.
 struct GameMatchView: View {
     @ObservedObject var model: AppModel
     let gameIdHex: String
@@ -826,7 +824,7 @@ struct GameMatchView: View {
                     chatSection(game)
                     lobbySection
                 } else {
-                    Text("This game is not on the box yet — head back to the Game Room and it will catch up.")
+                    Text("This game is not on the box yet. Go back and it will catch up.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -879,7 +877,7 @@ struct GameMatchView: View {
 
     private func chatSection(_ game: FoldedGame) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Talk at the table").font(.title3).bold()
+            Text("Chat").font(.title3).bold()
             if model.gameRoom.gameChatLines.isEmpty {
                 Text("Nothing yet — say good game.")
                     .font(.caption).foregroundStyle(.secondary)

@@ -84,8 +84,8 @@ private struct TVLibraryRow: View {
     }
 }
 
-/// The one living-room TV. Off: put something on. On: what's
-/// playing, who holds the remote, who's on the couch; tap to join.
+/// The family's one TV. Off: put something on. On: what's playing, who
+/// holds the remote, who's watching; tap to join.
 struct TVCardView: View {
     @ObservedObject var model: AppModel
     @State private var showPicker = false
@@ -105,7 +105,7 @@ struct TVCardView: View {
             WordsRow {
                 HStack(spacing: 8) {
                     Image(systemName: "tv").font(.title3)
-                    Text("Living Room TV").font(.headline)
+                    Text("Family TV").font(.headline)
                 }
                 if model.tv.tvIsOn {
                     TimelineView(.periodic(from: Date(), by: 1)) { context in
@@ -143,7 +143,7 @@ struct TVCardView: View {
                                 Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
                                     .font(.caption).foregroundStyle(.secondary)
                                 if !model.tv.couchSeats.isEmpty {
-                                    Text("On the couch: \(model.tv.couchMemberNames().joined(separator: ", "))")
+                                    Text("Watching: \(model.tv.couchMemberNames().joined(separator: ", "))")
                                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                 }
                             }
@@ -207,7 +207,7 @@ struct CouchChatStrip: View {
         VStack(alignment: .leading, spacing: 8) {
             Button { withAnimation { expanded.toggle() } } label: {
                 HStack {
-                    Label("Couch chat", systemImage: "bubble.left.and.bubble.right").font(.subheadline).bold().foregroundStyle(.white)
+                    Label("Chat", systemImage: "bubble.left.and.bubble.right").font(.subheadline).bold().foregroundStyle(.white)
                     Spacer()
                     Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption)
                 }

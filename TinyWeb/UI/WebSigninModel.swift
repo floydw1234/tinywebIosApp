@@ -100,9 +100,9 @@ enum WebSigninWords {
     static func can(_ scope: WebSigninScope) -> String {
         switch scope {
         case .household:
-            "It can do what you do in the Kitchen, the Game Room, the Living Room and on the photo wall: events and answers, chores, house announcements, games and their chat, movies and shows, the TV and couch chat, family photos and their comments."
+            "It can do what you do in the calendar, TV & games and photos: events and answers, chores, announcements, games and their chat, movies and shows, the TV and its chat, family photos and their comments."
         case .livingRoomUploads:
-            "It can add movies and shows to the Living Room."
+            "It can add movies and shows for the TV."
         }
     }
 
@@ -117,8 +117,8 @@ enum WebSigninWords {
 
     static func signedIn(_ request: WebSigninRequest) -> String {
         let can = request.scope == .household
-            ? "use the Kitchen, the Game Room, the Living Room and the photo wall"
-            : "add to the Living Room"
+            ? "use the calendar, TV & games and photos"
+            : "add movies and shows"
         return "\(name(request.label)) is signed in. It can \(can) for 30 days."
     }
 
@@ -126,8 +126,8 @@ enum WebSigninWords {
     /// guessed at.
     static func row(_ pass: WebPassRow, until day: String) -> String {
         switch pass.scope.flatMap(WebSigninScope.init(rawValue:)) {
-        case .household: "Kitchen, Game Room, Living Room and Photos · signed in until \(day)"
-        case .livingRoomUploads: "Living Room uploads · signed in until \(day)"
+        case .household: "Calendar, TV & games and photos · signed in until \(day)"
+        case .livingRoomUploads: "Movies and shows · signed in until \(day)"
         case nil: "Signed in until \(day)"
         }
     }

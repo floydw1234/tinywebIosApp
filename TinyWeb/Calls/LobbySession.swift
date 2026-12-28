@@ -263,7 +263,7 @@ public final class LobbySession {
         Self.log.info("Stepped back into the game-room lobby")
     }
 
-    static let droppedMessage = "You dropped out of the voice lobby. Tap Join to go back in."
+    static let droppedMessage = "You dropped out of the talk. Tap Join to go back in."
 
     private func startHeartbeatLoop() {
         heartbeatTask?.cancel()
@@ -292,7 +292,7 @@ public final class LobbySession {
             if now().timeIntervalSince(lastHeard) >= GameRoomLobby.presenceLifetimeSeconds {
                 drop(Self.droppedMessage)
             } else {
-                onError("Could not keep the lobby presence fresh — check your connection.")
+                onError("The talk may drop. Check your connection.")
             }
         }
     }
@@ -349,7 +349,7 @@ public final class LobbySession {
                 return true
             } catch {
                 Self.log.error("Lobby answer failed: \(error.localizedDescription, privacy: .public)")
-                onError("Could not answer voice from someone in the lobby.")
+                onError("Could not connect to someone in the talk.")
                 return false
             }
         case "answer":
@@ -367,7 +367,7 @@ public final class LobbySession {
                 }
             } catch {
                 Self.log.error("Lobby remote answer failed: \(error.localizedDescription, privacy: .public)")
-                onError("Could not apply voice answer from someone in the lobby — they may be silent until it retries.")
+                onError("Could not connect to someone in the talk. You may not hear them until it tries again.")
                 hangUp(on: peer)
             }
             return true
@@ -402,7 +402,7 @@ public final class LobbySession {
                 guard let self, let voice, self.voices[peer] === voice else { return }
                 // Dead for good: the next poll connects afresh.
                 Self.log.error("Lobby voice failed; connecting again")
-                self.onError("Lobby voice hit a problem — you may not hear everyone.")
+                self.onError("The talk hit a problem. You may not hear everyone.")
                 self.hangUp(on: peer)
             }
         }
@@ -420,7 +420,7 @@ public final class LobbySession {
         } catch {
             Self.log.error("Lobby offer failed: \(error.localizedDescription, privacy: .public)")
             guard voices[peer] === voice else { return }
-            onError("Could not start voice with someone in the lobby.")
+            onError("Could not connect to someone in the talk.")
             hangUp(on: peer)
         }
     }
@@ -443,7 +443,7 @@ public final class LobbySession {
             return true
         } catch {
             Self.log.error("Lobby signal (\(kind, privacy: .public)) submit failed: \(error.localizedDescription, privacy: .public)")
-            onError("Voice signaling to the lobby failed — you may not hear everyone.")
+            onError("The talk hit a problem. You may not hear everyone.")
             return false
         }
     }
