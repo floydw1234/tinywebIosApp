@@ -94,6 +94,21 @@ public enum Digests {
         return sha256(concat(parts))
     }
 
+    // MARK: - TWPHONE (rust devices/proof.rs)
+
+    /// SHA256("TWPHONE\0" || request_digest || device_pubkey ||
+    /// SHA256(dataset)), signed by the phone's own key: says which of
+    /// a person's phones a signed request comes from. `dataset` is
+    /// empty for the family's own box and `/d/<name>` for a
+    /// neighborhood on it.
+    public static func phoneProofDigest(
+        requestDigest: Data, devicePubkey: Data, dataset: String
+    ) -> Data {
+        sha256(concat([
+            Data("TWPHONE\0".utf8), requestDigest, devicePubkey, sha256(Data(dataset.utf8)),
+        ]))
+    }
+
     // MARK: - TWMESSAGE (message.ts)
 
     /// SHA256("TWMESSAGE\0" || u32le(version) || u64le(timestamp) ||

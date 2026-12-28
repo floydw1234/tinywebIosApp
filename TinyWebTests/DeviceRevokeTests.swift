@@ -2,10 +2,9 @@ import XCTest
 @testable import TinyWeb
 
 /// Device revocation (settled founder-only rule, Dec 2 2026):
-/// the founder is the ONLY person who can revoke a member's
-/// device. No self-revocation, no parent/super-user revocation,
-/// and the founder is never a valid target, including by
-/// themself. `loadMyDevices()` still lists my own devices
+/// the founder is the ONLY person who can revoke a device:
+/// anyone's, or another phone of their own (Dec 28 2026), never
+/// the phone in hand. `loadMyDevices()` still lists my own devices
 /// read-only through `GET /devices?member=`; revoking goes
 /// through `AppModel.deviceList.revokeDevice(memberPubkey:device:)`
 /// (`POST /devices/revoke`, founder mode) and reloads. Both
@@ -36,6 +35,8 @@ final class DeviceRevokeTests: XCTestCase {
         var revokeStatus = 200
         var revokeError = "Internal Server Error"
         var revokeResultStatus = "revoked"
+        var backupMadeAt: UInt64?
+        private(set) var backupDeletes: [String] = []
         private(set) var listQueries: [String] = []
         private(set) var householdLoads = 0
         private(set) var revokeBodies: [[String: Any]] = []
@@ -77,7 +78,12 @@ final class DeviceRevokeTests: XCTestCase {
                         $0.pubkey == device ? (pubkey: $0.pubkey, label: $0.label, status: "revoked") : $0
                     }
                 }
-                return (200, Data("{\"status\":\"\(revokeResultStatus)\",\"member_pubkey\":\"\(member)\",\"device_pubkey\":\"\(device)\"}".utf8))
+                let backup = backupMadeAt.map { ",\"backup_key_updated_at\":\($0)" } ?? ""
+                return (200, Data("{\"status\":\"\(revokeResultStatus)\",\"member_pubkey\":\"\(member)\",\"device_pubkey\":\"\(device)\"\(backup)}".utf8))
+            }
+            if path.hasSuffix("/members/backup-key"), request.httpMethod == "DELETE" {
+                backupDeletes.append(request.url?.query ?? "")
+                return (200, Data(#"{"status":"cleared"}"#.utf8))
             }
             if path.hasSuffix("/household/devices") {
                 householdLoads += 1
@@ -270,7 +276,8 @@ final class DeviceRevokeTests: XCTestCase {
             model.householdDevices(forMember: Self.otherMember).first?.status, "active")
     }
 
-    /// The box sends no yes for the founder's own devices.
+    /// A box from before Dec 28 2026 sends no yes for the founder's
+    /// own devices.
     @MainActor
     func testNoYesFromTheBoxMeansNoRevoke() async {
         let box = StubBox()
@@ -278,6 +285,77 @@ final class DeviceRevokeTests: XCTestCase {
         let founder = model.people.familyRoles.first { $0.role == .founder }!
         XCTAssertFalse(founder.may(.revokeDevices))
         XCTAssertTrue(founder.can.isEmpty, "nothing to open for this person")
+    }
+
+    /// A box that knows the person's last backup says so, and the
+    /// founder can have it forgotten; an older box says nothing.
+    @MainActor
+    func testABackupLeftBehindCanBeCleared() async throws {
+        let box = StubBox()
+        let model = await founderModelWithDevices(box: box)
+        let device = model.householdDevices(forMember: Self.otherMember)[0]
+        await model.deviceList.revokeDevice(memberPubkey: Self.otherMember, device: device)
+        XCTAssertNil(model.deviceList.backupLeftBehind)
+
+        box.backupMadeAt = 1_699_000_000
+        await model.deviceList.revokeDevice(memberPubkey: Self.otherMember, device: device)
+        let left = try XCTUnwrap(model.deviceList.backupLeftBehind)
+        XCTAssertEqual(left.madeAt, 1_699_000_000)
+        model.deviceList.dismissBackupLeftBehind()
+        XCTAssertNil(model.deviceList.backupLeftBehind)
+        XCTAssertEqual(box.backupDeletes, [])
+        let cleared = await model.deviceList.clearBackup(left)
+        XCTAssertTrue(cleared)
+        XCTAssertEqual(box.backupDeletes, ["member=\(Self.otherMember)"])
+    }
+
+    // MARK: Which phone a request is from
+
+    private func keyPair(_ byte: UInt8) throws -> TWSignKeyPair {
+        try SodiumKit.signKeyPair(seed: Data(repeating: byte, count: 32))
+    }
+
+    /// The box's own known answers (rust devices/proof.rs).
+    func testPhoneProofDigestMatchesTheBox() throws {
+        let request = Digests.requestDigest(
+            method: "POST", path: "/messages/submit", query: "", timestamp: "1798490000",
+            memberPubkey: Data(repeating: 0x11, count: 32), body: Data("hello".utf8),
+            nonce: Data(0..<16))
+        XCTAssertEqual(request.twHex, "b22655e8fd17198772d19831182704ade095c2dc0d398c6f56f518efc4ad211e")
+        func proof(_ dataset: String) -> String {
+            Digests.phoneProofDigest(
+                requestDigest: request, devicePubkey: Data(repeating: 0x22, count: 32),
+                dataset: dataset).twHex
+        }
+        XCTAssertEqual(proof(""), "8853845e447237e4c6e7bbac674440eec6c99bfa47a49109440ced5c277c36d9")
+        XCTAssertEqual(proof("/d/hood"), "f5ef2a44eea2ed98c65b937c04d9eb85ba6cc9bfaca6eecb0e15b439a84a2da4")
+    }
+
+    /// Every signed request also carries this phone's own signature,
+    /// for the dataset it goes to, however the box is reached.
+    func testSignedRequestsNameThisPhone() throws {
+        let me = try TinyWebIdentity(member: keyPair(1), device: keyPair(2))
+        let bases = [
+            "https://box.test": "", "https://box.test/": "", "https://box.test/api": "",
+            "https://box.test/d/hood": "/d/hood", "https://box.test/api/d/hood/": "/d/hood",
+        ]
+        for (base, dataset) in bases {
+            let client = TinyWebClient(
+                configuration: TinyWebClientConfiguration(
+                    baseURL: URL(string: base), apiKey: ""),
+                identity: me, now: { Date(timeIntervalSince1970: 1_700_000_000) },
+                nonceProvider: { Data(repeating: 7, count: 16) })
+            let headers = try client.signedHeaders(method: "GET", nodePath: "/users", query: "a=b")
+            XCTAssertEqual(headers["X-Device-Pubkey"], me.device.publicKey.twHex)
+            let digest = Digests.phoneProofDigest(
+                requestDigest: Digests.requestDigest(
+                    method: "GET", path: "/users", query: "a=b", timestamp: "1700000000",
+                    memberPubkey: me.member.publicKey, nonce: Data(repeating: 7, count: 16)),
+                devicePubkey: me.device.publicKey, dataset: dataset)
+            XCTAssertTrue(SodiumKit.verifyDetached(
+                signature: try TinyWebHex.decode(XCTUnwrap(headers["X-Device-Signature"])),
+                message: digest, publicKey: me.device.publicKey), base)
+        }
     }
 
     // MARK: Client wire shape

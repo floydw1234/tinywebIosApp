@@ -806,6 +806,10 @@ public struct RevokeDeviceResult: Codable, Equatable {
     public var status: String // revoked | already_revoked
     public var member_pubkey: String
     public var device_pubkey: String
+    /// When this person last made a backup file (unix seconds), which
+    /// can still bring them back on another phone; nil with none, or
+    /// from a box older than this field.
+    public var backup_key_updated_at: UInt64?
 }
 
 // MARK: - Signed HTTP client
@@ -951,7 +955,17 @@ public final class TinyWebClient {
 
     // MARK: Request plumbing
 
-    /// TWREQUEST headers for one request (member key). Exposed for
+    /// The box's dataset that the base address names, as the phone's
+    /// proof signs it: whatever else the address holds (a host, the
+    /// `/api` some have) is how the box is reached, not which dataset.
+    var dataset: String {
+        configuration.baseURL.flatMap(FamilyRecord.hostedDatasetName(forNodeURL:))
+            .map { "/d/\($0)" } ?? ""
+    }
+
+    /// TWREQUEST headers for one request (member key), and this
+    /// phone's own signature over the same request, so the box can
+    /// tell it from the person's other phones. Exposed for
     /// tests and diagnostics; the signature itself is never logged.
     /// Every call generates a fresh 16-byte nonce (see
     /// `generateRequestNonce`), sends it as `X-Nonce` (lowercase
@@ -977,11 +991,17 @@ public final class TinyWebClient {
             nonce: nonce
         )
         let signature = try SodiumKit.signDetached(message: digest, secretKey: identity.member.secretKey)
+        let phoneSignature = try SodiumKit.signDetached(
+            message: Digests.phoneProofDigest(
+                requestDigest: digest, devicePubkey: identity.device.publicKey, dataset: dataset),
+            secretKey: identity.device.secretKey)
         return [
             "X-User-Pubkey": identity.member.publicKey.twHex,
             "X-Signature": signature.twHex,
             "X-Timestamp": timestamp,
             "X-Nonce": nonce.twHex,
+            "X-Device-Pubkey": identity.device.publicKey.twHex,
+            "X-Device-Signature": phoneSignature.twHex,
         ]
     }
 
@@ -1426,11 +1446,12 @@ public extension TinyWebClient {
         ))
     }
 
-    /// DELETE /members/backup-key (signed). Removes the member's
-    /// own registered backup key.
-    func deleteBackupKey() async throws {
+    /// DELETE /members/backup-key (signed). Removes a registered
+    /// backup key: one's own, or, for the founder, `memberHex`'s.
+    func deleteBackupKey(memberHex: String? = nil) async throws {
         _ = try await perform(makeRequest(
-            method: "DELETE", nodePath: "/members/backup-key", signed: true
+            method: "DELETE", nodePath: "/members/backup-key",
+            query: memberHex.map { "member=\($0)" } ?? "", signed: true
         ))
     }
 
@@ -2216,8 +2237,8 @@ public extension TinyWebClient {
         return reply.devices
     }
 
-    /// POST /devices/revoke. Only the founder may revoke, and never
-    /// a founder's own device. The box takes the founder's word from
+    /// POST /devices/revoke. Only the founder may revoke: anyone's
+    /// phone, or another of their own, never the one in hand. The box takes the founder's word from
     /// the body, not from the signed request: this phone's member and
     /// device keys, and the device key's signature over the revocation.
     func revokeDevice(memberPubkey: String, devicePubkey: String) async throws -> RevokeDeviceResult {

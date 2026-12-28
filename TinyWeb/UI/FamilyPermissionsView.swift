@@ -284,6 +284,19 @@ struct MemberPermissionsSheet: View {
             } message: {
                 Text("It will no longer be able to use tinyweb. This cannot be undone from the app.")
             }
+            .alert(
+                "There is still a backup",
+                isPresented: backupLeftBehindBinding,
+                presenting: model.deviceList.backupLeftBehind
+            ) { left in
+                Button("Clear the backup", role: .destructive) {
+                    Task { await model.deviceList.clearBackup(left) }
+                }
+                Button("Keep it", role: .cancel) {}
+            } message: { left in
+                Text(
+                    "A backup file from \(Self.day(left.madeAt)) can still bring \(displayName) back on another phone. Clear it if someone else could have the file and its passphrase.")
+            }
             .confirmationDialog(
                 "Remove \(displayName) from the household?",
                 isPresented: $showRemoveConfirmation,
@@ -378,9 +391,9 @@ struct MemberPermissionsSheet: View {
         }
     }
 
-    /// Device list for this member: every active device gets a
-    /// Revoke action; revoked ones are shown as revoked with no
-    /// action. Shown only when the box says this person may revoke
+    /// Device list for this member: every active device but the
+    /// phone in hand gets a Revoke action; revoked ones are shown as
+    /// revoked with no action. Shown only when the box says this person may revoke
     /// this member's devices.
     @ViewBuilder
     private var devicesSection: some View {
@@ -402,10 +415,13 @@ struct MemberPermissionsSheet: View {
                         if device.status == "revoked" {
                             Text("Revoked")
                                 .font(.caption).foregroundStyle(.secondary)
+                        } else if model.isThisPhone(device) {
+                            Text("This phone")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
-                    if device.status != "revoked" {
+                    if device.status != "revoked", !model.isThisPhone(device) {
                         Button {
                             devicePendingRevoke = device
                         } label: {
@@ -423,6 +439,18 @@ struct MemberPermissionsSheet: View {
     private func deviceLabel(_ device: NodeDevice) -> String {
         let label = device.label.trimmingCharacters(in: .whitespacesAndNewlines)
         return label.isEmpty ? TinyWebHex.short(device.device_pubkey) : label
+    }
+
+    private static func day(_ seconds: UInt64) -> String {
+        Date(timeIntervalSince1970: TimeInterval(seconds))
+            .formatted(date: .abbreviated, time: .omitted)
+    }
+
+    private var backupLeftBehindBinding: Binding<Bool> {
+        Binding(
+            get: { model.deviceList.backupLeftBehind != nil },
+            set: { if !$0 { model.deviceList.dismissBackupLeftBehind() } }
+        )
     }
 
     private var revokeConfirmationBinding: Binding<Bool> {

@@ -20,7 +20,7 @@ public final class DevicesModel: ObservableObject, FeatureModel {
     /// My own devices from `GET /devices?member=`; last good list
     /// is kept on a failed reload so a failure never looks empty.
     /// There is no revoke action here: only the founder can
-    /// revoke a device, and never their own.
+    /// revoke a device, from the person's sheet.
     @Published public private(set) var myDevices: [NodeDevice] = []
     /// Plain-words failure for the Your devices section (a failed
     /// load); nil when the last one worked.
@@ -29,6 +29,15 @@ public final class DevicesModel: ObservableObject, FeatureModel {
     /// (local gating refusal or a box refusal); nil when the
     /// last one worked. Never silent.
     @Published public private(set) var deviceRevokeError: String?
+    /// Whose phone was just revoked while a backup file of theirs can
+    /// still bring them back; nil once answered.
+    @Published public private(set) var backupLeftBehind: BackupLeftBehind?
+
+    public struct BackupLeftBehind: Equatable {
+        public let member: String
+        public let madeAt: UInt64
+    }
+
     /// True while `loadMyDevices()` is in flight.
     @Published public private(set) var isLoadingMyDevices: Bool = false
 
@@ -51,8 +60,7 @@ public final class DevicesModel: ObservableObject, FeatureModel {
         }
     }
 
-    /// Revokes one device of another member (`POST
-    /// /devices/revoke`, founder mode), then reloads so the
+    /// Revokes one device (`POST /devices/revoke`), then reloads so the
     /// screen shows the box's state. The box says whose may be
     /// revoked and by whom, and answers "revoked" or
     /// "already_revoked"; both are success here. A refusal is shown
@@ -64,10 +72,29 @@ public final class DevicesModel: ObservableObject, FeatureModel {
             deviceRevokeError = FriendlyError.message(for: error)
             host?.errorMessage = deviceRevokeError
         }) { client in
-            _ = try await client.revokeDevice(
+            let result = try await client.revokeDevice(
                 memberPubkey: memberPubkey, devicePubkey: device.device_pubkey)
+            backupLeftBehind = result.backup_key_updated_at.map {
+                BackupLeftBehind(member: memberPubkey, madeAt: $0)
+            }
             await host?.loadHouseholdMembers()
             await loadMyDevices()
+        }
+    }
+
+    /// The question about the backup is off the screen.
+    public func dismissBackupLeftBehind() { backupLeftBehind = nil }
+
+    /// Has the box forget the backup, so its file no longer brings
+    /// anyone back.
+    @discardableResult
+    public func clearBackup(_ left: BackupLeftBehind) async -> Bool {
+        deviceRevokeError = nil
+        return await request(failing: { error in
+            deviceRevokeError = FriendlyError.message(for: error)
+            host?.errorMessage = deviceRevokeError
+        }) { client in
+            try await client.deleteBackupKey(memberHex: left.member)
         }
     }
 }
