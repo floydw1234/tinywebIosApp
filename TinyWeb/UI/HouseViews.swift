@@ -232,22 +232,30 @@ struct HouseView: View {
             : "Checkers at the table"
     }
 
+    /// Two half-width cards, or one under the other when a word would
+    /// not fit in half the screen (larger text, a zoomed display).
     private var bottomRow: some View {
-        HStack(spacing: 12) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { bottomCards }
+            VStack(spacing: 16) { bottomCards }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomCards: some View {
+        roomCard(
+            destination: .frontDoor, room: .frontDoor,
+            title: "Front Door", systemImage: "door.left.hand.open",
+            subtitle: "Let someone in"
+        )
+        // No utility room in the neighborhood: household
+        // operations stay home (Dec 3).
+        if NeighborhoodPolicy.showsUtilityRoom(isClan: model.isClanFamily) {
             roomCard(
-                destination: .frontDoor, room: .frontDoor,
-                title: "Front Door", systemImage: "door.left.hand.open",
-                subtitle: "Let someone in"
+                destination: .utilityRoom, room: .utilityRoom,
+                title: "Utility Room", systemImage: "wrench.and.screwdriver",
+                subtitle: "Settings"
             )
-            // No utility room in the neighborhood: household
-            // operations stay home (Dec 3).
-            if NeighborhoodPolicy.showsUtilityRoom(isClan: model.isClanFamily) {
-                roomCard(
-                    destination: .utilityRoom, room: .utilityRoom,
-                    title: "Utility Room", systemImage: "wrench.and.screwdriver",
-                    subtitle: "Settings"
-                )
-            }
         }
     }
 
@@ -258,11 +266,20 @@ struct HouseView: View {
         NavigationLink(value: destination) {
             HStack(spacing: 12) {
                 Image(systemName: systemImage).font(.title2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.headline)
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    // The width a card asks for: its longest word, since
+                    // the text may wrap between words but not inside one.
+                    Text(title.replacingOccurrences(of: " ", with: "\n"))
+                        .font(.headline)
+                        .fixedSize()
+                        .frame(height: 0)
+                        .hidden()
                 }
-                Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption).foregroundStyle(.secondary)
             }
