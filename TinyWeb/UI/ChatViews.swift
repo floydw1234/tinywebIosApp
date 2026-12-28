@@ -1,6 +1,32 @@
 import SwiftUI
 import UIKit
 
+/// The name on top of a chat; tapping it shows more about who is in it.
+/// Set beside `navigationTitle`, which names the way back.
+struct ChatTitle: ToolbarContent {
+    let name: String
+    let hint: String
+    let action: () -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Button(action: action) {
+                HStack(spacing: 4) {
+                    Text(name)
+                        .font(.headline)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                        .multilineTextAlignment(.center)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(hint)
+        }
+    }
+}
+
 struct DirectThreadView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
@@ -20,9 +46,6 @@ struct DirectThreadView: View {
     var body: some View {
         VStack(spacing: 0) {
             ErrorBanner(model: model).padding(.top, 8)
-            PersonLocationCard(model: model, partnerHex: partnerHex)
-                .padding(.horizontal)
-                .padding(.top, 6)
             MissedCallBanner(model: model, partnerHex: partnerHex)
             if thread.isEmpty {
                 ContentUnavailableView(
@@ -139,6 +162,9 @@ struct DirectThreadView: View {
         // The keyboard and the messages need the room.
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
+            ChatTitle(name: model.userName(forPubkeyHex: partnerHex), hint: "Call them, or see where they are") {
+                model.push(.person(partnerHex))
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     Task { await model.calls.startCall(partnerHex: partnerHex, media: .voice) }
@@ -407,6 +433,10 @@ struct GroupThreadView: View {
         model.messages.groups.first(where: { $0.group_id == group.group_id }) ?? group
     }
 
+    private var title: String {
+        NeighborhoodPolicy.title(of: currentGroup, isClan: model.isClanFamily)
+    }
+
     private var thread: [GroupThreadItem] { model.messages.groupThread(for: group.group_id) }
 
     private var textById: [String: String] {
@@ -569,10 +599,11 @@ struct GroupThreadView: View {
             }
         }
         .background(AppBackground())
-        .navigationTitle(NeighborhoodPolicy.title(of: currentGroup, isClan: model.isClanFamily))
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
+            ChatTitle(name: title, hint: "Shows who is in it") { showGroupMembers = true }
             ToolbarItem(placement: .primaryAction) {
                 Button { showGroupMembers = true } label: {
                     Label("\(currentGroup.members.count) members", systemImage: "person.2")
@@ -761,69 +792,6 @@ struct AddGroupMembersView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-struct NewGroupSheet: View {
-    @ObservedObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var selected: Set<String> = []
-
-    private var candidates: [NodeUser] {
-        model.users.filter { $0.pubkey != model.myPubkeyHex }
-    }
-    private var canCreate: Bool {
-        !name.trimmingCharacters(in: .whitespaces).isEmpty && !selected.isEmpty
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Name") {
-                    TextField("Group name", text: $name)
-                }
-                Section("Members") {
-                    if candidates.isEmpty {
-                        Text("No other people yet.").foregroundStyle(.secondary)
-                    }
-                    ForEach(candidates, id: \.pubkey) { user in
-                        Button {
-                            if selected.contains(user.pubkey) {
-                                selected.remove(user.pubkey)
-                            } else { selected.insert(user.pubkey) }
-                        } label: {
-                            HStack {
-                                Text(user.username).foregroundStyle(.primary)
-                                Spacer()
-                                if selected.contains(user.pubkey) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                if let error = model.errorMessage {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                }
-            }
-            .navigationTitle("New Group")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        Task {
-                            await model.messages.createGroup(name: name, memberPubkeys: Array(selected))
-                            if model.errorMessage == nil { dismiss() }
-                        }
-                    }
-                    .disabled(!canCreate)
                 }
             }
         }

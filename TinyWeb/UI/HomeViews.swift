@@ -104,6 +104,8 @@ struct OpenedScreen: View {
                     description: Text("Go back and pull down to load your chats again.")
                 )
             }
+        case .person(let pubkeyHex):
+            PersonView(model: model, pubkeyHex: pubkeyHex)
         case .photo(let blobId):
             PhotoDetailView(model: model, post: model.photoWall.wallPosts.first { $0.blob_id == blobId } ?? NodePhotoPost(blob_id: blobId))
         case .gameMatch(let gameId):

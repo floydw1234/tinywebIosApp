@@ -33,6 +33,7 @@ public enum HouseRoomID: Hashable, Equatable {
 public enum HouseDestination: Hashable {
     case chat(String) // with one person, member pubkey hex
     case group(String) // group id hex (any group, bulletin included)
+    case person(String) // member pubkey hex
     case photo(String) // photo blob id hex
     case gameMatch(String) // game id hex
     case familyMap(centeredOn: String?) // member pubkey hex, if any

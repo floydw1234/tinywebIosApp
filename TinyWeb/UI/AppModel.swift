@@ -392,8 +392,11 @@ public final class AppModel: ObservableObject {
     /// Badge counts by room, recomputed from loaded data; a room
     /// absent here (or at zero) shows no badge.
     @Published public private(set) var houseBadges: [HouseRoomID: Int] = [:]
-    /// Recent messages (direct + group), for what is new in each chat.
+    /// Recent messages (direct + group), for what is new in each chat
+    /// and its newest line.
     @Published public private(set) var houseRecentMessages: [Message] = []
+    /// The newest message of each chat, for the list of chats.
+    @Published public private(set) var chatLines: [HouseRoomID: ChatLine] = [:]
     /// How many of the family's neighborhoods wait for this person.
     @Published public private(set) var neighborhoodsWaiting = 0
 
@@ -1169,6 +1172,10 @@ public final class AppModel: ObservableObject {
         houseBadges = badges
     }
 
+    func tookChatLines(_ lines: [HouseRoomID: ChatLine]) {
+        if lines != chatLines { chatLines = lines }
+    }
+
     /// What is on screen in a room, up to its newest, has been seen.
     /// The newest thing shown counts, not the time on this phone's
     /// clock: something written before that and delivered after it is
@@ -1194,6 +1201,7 @@ public final class AppModel: ObservableObject {
             let fetched = try await client.getRecentMessages(userPubkeyHex: me, limit: 100)
             guard client === signedClient else { return }
             houseRecentMessages = fetched
+            refreshChatLines()
             if quietly { await loadRoomsOfNewSenders() }
             refreshHouseBadges()
         } catch {

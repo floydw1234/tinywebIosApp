@@ -57,7 +57,7 @@ struct LocationSharingSection: View {
     }
 }
 
-/// A person's location, on top of the chat with them, shown only when
+/// A person's location, on their own screen, shown only when
 /// they are sharing. Where they are (a place name resolved on
 /// THIS phone, else the coordinates) plus how fresh it is.
 /// Tapping opens the shared family map centered on them.
@@ -117,7 +117,7 @@ struct PersonLocationCard: View {
 /// The shared family map: one pin per sharing member (name +
 /// freshness). Tapping a pin shows who it is; the button there
 /// leads to the chat with them. Opened centered on one person from
-/// their chat, or fitting everyone from More.
+/// their own screen, or fitting everyone from More.
 struct FamilyMapView: View {
     @ObservedObject var model: AppModel
     let centeredOnHex: String?

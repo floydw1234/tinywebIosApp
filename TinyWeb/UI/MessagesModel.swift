@@ -463,13 +463,17 @@ public final class MessagesModel: ObservableObject, FeatureModel {
 
     // MARK: Groups
 
-    public func createGroup(name: String, memberPubkeys: [String]) async {
+    /// The new group's id, once the box has made it.
+    @discardableResult
+    public func createGroup(name: String, memberPubkeys: [String]) async -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !memberPubkeys.isEmpty else { return }
+        guard !trimmed.isEmpty, !memberPubkeys.isEmpty else { return nil }
+        var made: String?
         await request { client in
-            _ = try await client.createGroup(name: trimmed, members: memberPubkeys)
+            made = try await client.createGroup(name: trimmed, members: memberPubkeys).group_id
             await loadGroups()
         }
+        return made
     }
 
     public func addGroupMember(groupId: String, memberPubkey: String) async {

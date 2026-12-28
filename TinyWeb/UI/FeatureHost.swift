@@ -120,8 +120,8 @@ public enum FeatureRegistry {
         isVisible(featureId: eventsId, config: config, isEnrolled: isEnrolled)
     }
 
-    /// The family map in More (and where someone is, in the chat with
-    /// them, the other way to the map).
+    /// The family map in More (and where someone is on their own
+    /// screen, the other way to the map).
     public static func isFamilyMapVisible(config: FamilyConfig, isEnrolled: Bool) -> Bool {
         isBoxAppEnabled(locationId, config: config, isEnrolled: isEnrolled)
     }

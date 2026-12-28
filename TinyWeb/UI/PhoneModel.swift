@@ -318,6 +318,8 @@ public final class PhoneModel: ObservableObject {
         model.wakes.setAppActive(active)
         for other in models.values where other !== model { other.wakes.setAppActive(active) }
         if active {
+            // Messages read while the phone was locked.
+            model.refreshChatLines()
             if !enrolledFamilies.isEmpty { noticeCenter?.askPermission() }
             noticesSeenOnScreen()
             // What happened elsewhere while no push got through.
