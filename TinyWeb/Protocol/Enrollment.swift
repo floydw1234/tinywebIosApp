@@ -560,7 +560,9 @@ public final class EnrollmentManager {
     /// The family is founded with its id, made and signed here with
     /// the new member key, so it can found or join a neighborhood
     /// at once.
-    public func setupFounder(displayName: String, deviceLabel: String) async throws -> FounderSetupOutcome {
+    public func setupFounder(
+        displayName: String, deviceLabel: String, setupCode: String? = nil
+    ) async throws -> FounderSetupOutcome {
         await ensureBoxTlsFingerprint()
         let member = try SodiumKit.generateSignKeyPair()
         let device = try SodiumKit.generateSignKeyPair()
@@ -576,7 +578,8 @@ public final class EnrollmentManager {
             memberPubkeyHex: member.publicKey.twHex,
             devicePubkeyHex: device.publicKey.twHex,
             deviceCertHex: cert.encoded().twHex,
-            familyId: (idHex: familyId.familyIdHex, createdAt: familyIdAt, signature: familyId.signature)
+            familyId: (idHex: familyId.familyIdHex, createdAt: familyIdAt, signature: familyId.signature),
+            setupCode: setupCode
         )
         try store.saveMemberSeed(member.seed)
         try store.saveDeviceSeed(device.seed)

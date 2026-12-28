@@ -376,4 +376,49 @@ final class SetupTests: XCTestCase {
         XCTAssertNil(try store.loadMemberSeed())
         XCTAssertNil(try store.loadDeviceSeed())
     }
+
+    // MARK: Setup code
+
+    /// A setup QR may carry the code its box shows; anything else none.
+    func testTheSetupCodeRidesInTheSetupQR() throws {
+        let plain = EntryCode.setupString(nodeBase: "https://box.test")
+        XCTAssertNil(EntryCode.setupCode(in: plain))
+        XCTAssertEqual(EntryCode.setupCode(in: plain + "&code=ABCD-EFGH"), "ABCD-EFGH")
+        XCTAssertEqual(try EntryCode.parse(plain + "&code=ABCD-EFGH"), try EntryCode.parse(plain))
+        XCTAssertNil(EntryCode.setupCode(in: "https://elsewhere.test/?code=ABCD-EFGH"))
+    }
+
+    /// The box asks for its code: the name step asks the person, and
+    /// sends what they typed.
+    @MainActor
+    func testABoxThatAsksForItsCodeGetsIt() async throws {
+        var sent: [String?] = []
+        let client = stubClient { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/setup/status") {
+                return (200, Data(#"{"fresh":true,"member_count":0,"needs_setup_code":true}"#.utf8))
+            }
+            if path.hasSuffix("/setup/founder"), let body = request.httpBody,
+               let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                sent.append(fields["setup_code"] as? String)
+                return (403, Data(#"{"error":"That is not this box's setup code. The box shows it when it starts.","code":"setup_code_needed"}"#.utf8))
+            }
+            return (404, Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let model = makeModel(store: InMemoryEnrollmentStore(), client: client)
+        model.joining.handleScannedEntryCode(EntryCode.setupString(nodeBase: "https://box.test"))
+        model.joining.displayNameDraft = "Will"
+        XCTAssertFalse(model.joining.asksForSetupCode)
+        await model.joining.submitScannedEntry()
+        XCTAssertTrue(model.joining.asksForSetupCode)
+        XCTAssertEqual(sent, [], "nothing is tried without it")
+        XCTAssertEqual(model.errorMessage, "Enter the setup code that your family box shows.")
+
+        model.joining.setupCodeDraft = " abcd-efgh "
+        await model.joining.submitScannedEntry()
+        XCTAssertEqual(sent, ["abcd-efgh"])
+        XCTAssertEqual(model.errorMessage, "That is not this box's setup code. The box shows it when it starts.")
+        XCTAssertNotNil(model.joining.entryRoute, "the person can correct it")
+        XCTAssertTrue(model.familyStore.families.isEmpty)
+    }
 }

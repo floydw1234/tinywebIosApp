@@ -207,7 +207,8 @@ public extension EnrollmentManager {
     }
 
     /// Removes our registered backup key (`DELETE
-    /// /members/backup-key`). Files already saved stop working.
+    /// /members/backup-key`). Files already saved no
+    /// longer set up a phone; they still hold the keys.
     func removeBackupKey() async throws {
         let identity = try identity()
         try await client.withIdentity(identity).deleteBackupKey()

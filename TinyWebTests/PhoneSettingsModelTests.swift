@@ -67,13 +67,19 @@ final class PhoneSettingsModelTests: XCTestCase {
         XCTAssertEqual(model.backup.backupKeyError, "Choose a passphrase for your backup file.")
         XCTAssertTrue(box.sent.isEmpty)
 
-        await model.backup.createBackupKey(passphrase: "open sesame")
+        for short in ["a", "eleven char", "horse            "] {
+            await model.backup.createBackupKey(passphrase: short)
+            XCTAssertEqual(
+                model.backup.backupKeyError,
+                "Use at least twelve characters. A few words you will remember work well.", short)
+        }
+        await model.backup.createBackupKey(passphrase: "open sesame please")
         XCTAssertNil(model.backup.backupKeyError)
         XCTAssertEqual(box.sent.map(\.what), ["POST /members/backup-key"])
         XCTAssertTrue(model.backup.backupFileSavePending)
         let data = try XCTUnwrap(model.backup.pendingBackupFileData)
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(model.backup.pendingBackupFileURL)), data)
-        let keys = try TinyWebBackupFile.decoded(from: data).decrypt(passphrase: "open sesame")
+        let keys = try TinyWebBackupFile.decoded(from: data).decrypt(passphrase: "open sesame please")
         XCTAssertEqual(keys.member.publicKey.twHex, model.myPubkeyHex)
 
         box.answer("/members/backup-key", #"{"backup_pubkey":"\#(other)","updated_at":5}"#)
@@ -88,7 +94,7 @@ final class PhoneSettingsModelTests: XCTestCase {
     func testLeavingTheScreenForgetsAnUnsavedBackupFile() async throws {
         let box = PretendBox()
         let model = try await box.phone().model
-        await model.backup.createBackupKey(passphrase: "open sesame")
+        await model.backup.createBackupKey(passphrase: "open sesame please")
         let url = try XCTUnwrap(model.backup.pendingBackupFileURL)
         model.leaveScreen()
         XCTAssertFalse(model.backup.backupFileSavePending)

@@ -118,6 +118,16 @@ struct NameCard: View {
                         get: { model.joining.displayNameDraft },
                         set: { model.joining.displayNameDraft = $0 }))
                     .textFieldStyle(.roundedBorder)
+                if model.joining.asksForSetupCode {
+                    TextField("Setup code", text: Binding(
+                            get: { model.joining.setupCodeDraft },
+                            set: { model.joining.setupCodeDraft = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                    Text("Your family box shows this code when it starts.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button {
                     Task { await model.joining.submitScannedEntry() }
                 } label: {

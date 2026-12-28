@@ -58,7 +58,7 @@ struct BackupKeyCard: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Backup files you already saved will stop working. You can make a new backup key any time.")
+            Text("Backup files you already saved can no longer set up a phone. They still hold your keys, so delete every copy. You can make a new backup key any time.")
         }
     }
 
@@ -92,7 +92,7 @@ struct BackupKeyCard: View {
         }
         .buttonStyle(.glass)
         .disabled(model.backup.isBackupKeyBusy)
-        Text("Replacing makes a fresh backup key. Your old backup file stops working — save the new file when asked.")
+        Text("Replacing makes a fresh backup key. Your old backup file can no longer set up a phone, but it still holds your keys, so delete every copy. Save the new file when asked.")
             .font(.caption).foregroundStyle(.secondary)
         if status.may(.clear) {
             Button(role: .destructive) {
@@ -168,7 +168,7 @@ private struct CreateBackupSheet: View {
                     } header: {
                         Text("Lock your backup file")
                     } footer: {
-                        Text("Pick something you will remember. There is no way to open the file without it.")
+                        Text("Use at least twelve characters, like a few words you will remember. There is no way to open the file without it.")
                     }
                     if let localError {
                         Text(localError).foregroundStyle(.red)

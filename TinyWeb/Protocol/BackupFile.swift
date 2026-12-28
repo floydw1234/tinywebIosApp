@@ -40,6 +40,11 @@ public enum BackupFileError: Error, Equatable {
 }
 
 public struct TinyWebBackupFile: Codable, Equatable {
+    /// A file holds the member's own key and can be tried offline for as
+    /// long as someone likes, so only the passphrase's length protects
+    /// it. Files made with a shorter one still open.
+    public static let minimumPassphrase = 12
+
     public static let kindValue = "tinyweb-backup"
     public static let currentVersion = 1
     public static let kdfAlgorithm = "PBKDF2-HMAC-SHA256"

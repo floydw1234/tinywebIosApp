@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# It only reads the code it tests.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test (TinyWeb)

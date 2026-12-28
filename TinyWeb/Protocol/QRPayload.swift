@@ -80,6 +80,15 @@ public enum EntryCode {
         "\(scheme)://\(versionHost)/setup?node=\(encoded(nodeBase))"
     }
 
+    /// The setup code a setup QR may carry beside the address: what a
+    /// new box shows whoever set it up, and asks the founding phone for.
+    public static func setupCode(in raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (try? parse(trimmed)) != nil else { return nil }
+        return URLComponents(string: trimmed)?.queryItems?
+            .first { $0.name == "code" }?.value.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     public static func inviteString(nodeBase: String, inviteId: String) -> String {
         "\(scheme)://\(versionHost)/invite?node=\(encoded(nodeBase))&inv=\(encoded(inviteId))"
     }

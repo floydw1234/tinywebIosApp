@@ -353,12 +353,12 @@ public final class PresenceScanner: NSObject, ObservableObject {
         var matched: PendingJoiner?
         if let identity {
             Self.log.info(
-                "Presence identity read peripheral=\(peripheralId.uuidString, privacy: .public) name=\(identity.displayName, privacy: .public)")
+                "Presence identity read peripheral=\(peripheralId.uuidString, privacy: .public) name=\(identity.displayName, privacy: .private)")
             matched = Presence.matchPending(
                 token: identity.token, pending: watchedPending, inviteId: watchedInviteId)
             if let matched {
                 Self.log.info(
-                    "Presence identity matched peripheral=\(peripheralId.uuidString, privacy: .public) pending=\(matched.displayName, privacy: .public)")
+                    "Presence identity matched peripheral=\(peripheralId.uuidString, privacy: .public) pending=\(matched.displayName, privacy: .private)")
                 recordTrailEvent("Found who this is")
                 verifiedIds.insert(peripheralId)
                 if let index = discoveries.firstIndex(where: { $0.id == peripheralId }) {

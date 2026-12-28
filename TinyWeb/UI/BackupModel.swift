@@ -76,9 +76,13 @@ public final class BackupModel: ObservableObject, FeatureModel {
     /// file + passphrase can become this member, so the save step
     /// is required, never skippable in copy.
     public func createBackupKey(passphrase: String) async {
-        let trimmed = passphrase
-        guard !trimmed.isEmpty else {
+        guard !passphrase.isEmpty else {
             backupKeyError = "Choose a passphrase for your backup file."
+            return
+        }
+        guard passphrase.trimmingCharacters(in: .whitespacesAndNewlines).count
+                >= TinyWebBackupFile.minimumPassphrase else {
+            backupKeyError = "Use at least twelve characters. A few words you will remember work well."
             return
         }
         guard let manager = host?.currentEnrollmentManager() else {
@@ -93,7 +97,7 @@ public final class BackupModel: ObservableObject, FeatureModel {
             let file = try TinyWebBackupFile.make(
                 member: identity.member,
                 backup: backup,
-                passphrase: trimmed,
+                passphrase: passphrase,
                 createdAt: UInt64(Date().timeIntervalSince1970)
             )
             let data = try file.encoded()
@@ -127,7 +131,7 @@ public final class BackupModel: ObservableObject, FeatureModel {
     }
 
     /// Removes the registered backup key (DELETE). Saved backup
-    /// files stop working. Failures are plain, never swallowed.
+    /// files can no longer set up a phone. Failures are plain, never swallowed.
     public func removeBackupKey() async {
         guard let manager = host?.currentEnrollmentManager() else {
             backupKeyError = FriendlyError.notConnected

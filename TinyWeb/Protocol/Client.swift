@@ -655,10 +655,14 @@ public struct EnrollPresenceChallengeResult: Codable, Equatable {
 public struct SetupStatus: Codable, Equatable {
     public var fresh: Bool
     public var member_count: Int
+    /// The box asks its founder for the code it shows; nil from an
+    /// older one, which asks for nothing.
+    public var needs_setup_code: Bool?
 
-    public init(fresh: Bool, member_count: Int) {
+    public init(fresh: Bool, member_count: Int, needs_setup_code: Bool? = nil) {
         self.fresh = fresh
         self.member_count = member_count
+        self.needs_setup_code = needs_setup_code
     }
 }
 
@@ -1253,7 +1257,8 @@ public extension TinyWebClient {
     /// as malformed); when a caller passes a value it is sent
     /// exactly as before. `familyId` is the family's id, made and
     /// signed by the new founder's member key, so the family is
-    /// founded with it; nil leaves the three fields out.
+    /// founded with it; nil leaves the three fields out. `setupCode`
+    /// is what the person read off a box that asks for one.
     func setupFounder(
         displayName: String,
         deviceLabel: String,
@@ -1261,7 +1266,8 @@ public extension TinyWebClient {
         devicePubkeyHex: String,
         deviceCertHex: String,
         recoveryPubkeyHex: String? = nil,
-        familyId: (idHex: String, createdAt: UInt64, signature: String)? = nil
+        familyId: (idHex: String, createdAt: UInt64, signature: String)? = nil,
+        setupCode: String? = nil
     ) async throws -> FounderSetupResult {
         var fields: [String: Any] = [
             "display_name": displayName,
@@ -1272,6 +1278,9 @@ public extension TinyWebClient {
         ]
         if let recoveryPubkeyHex {
             fields["recovery_pubkey"] = recoveryPubkeyHex
+        }
+        if let setupCode {
+            fields["setup_code"] = setupCode
         }
         if let familyId {
             fields["family_id"] = familyId.idHex

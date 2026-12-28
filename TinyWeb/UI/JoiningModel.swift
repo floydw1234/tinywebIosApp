@@ -46,6 +46,10 @@ public final class JoiningModel: ObservableObject, FeatureModel {
     // First-scan entry (no codes typed anywhere)
     /// Where the code the person just scanned leads, if anywhere.
     @Published public private(set) var entryRoute: EntryRoute?
+    /// The code a new box shows, from its QR or typed; empty until then.
+    @Published public var setupCodeDraft: String = ""
+    /// The box being set up asks for its code, and the QR had none.
+    @Published public private(set) var asksForSetupCode = false
     /// Short message for a code that could not be used.
     @Published public private(set) var scanMessage: String?
     /// Message from the last Settings scan (a bad code), shown
@@ -145,6 +149,22 @@ public final class JoiningModel: ObservableObject, FeatureModel {
         }
     }
 
+    /// Founds the box `manager` talks to. One that asks for its setup
+    /// code gets what was scanned or typed; with nothing to give it, the
+    /// name step asks for it instead of trying.
+    private func found(with manager: EnrollmentManager, name: String, label: String) async throws {
+        let code = setupCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An answer that never came is the founding call's to report.
+        let status = try? await manager.setupStatus()
+        asksForSetupCode = status?.needs_setup_code == true
+        guard !asksForSetupCode || !code.isEmpty else {
+            throw TinyWebClientError.node(
+                status: 403, message: "Enter the setup code that your family box shows.")
+        }
+        _ = try await manager.setupFounder(
+            displayName: name, deviceLabel: label, setupCode: code.isEmpty ? nil : code)
+    }
+
     // MARK: First-scan entry
 
     /// Routes one scanned code. A good code is remembered for
@@ -153,6 +173,8 @@ public final class JoiningModel: ObservableObject, FeatureModel {
         scanMessage = nil
         do {
             entryRoute = try EntryCode.parse(raw)
+            setupCodeDraft = EntryCode.setupCode(in: raw) ?? ""
+            asksForSetupCode = false
         } catch let error as EntryCodeError {
             entryRoute = nil
             scanMessage = error.plainMessage
@@ -165,6 +187,8 @@ public final class JoiningModel: ObservableObject, FeatureModel {
     /// Forgets the scanned code and goes back to the scan button.
     public func clearEntryRoute() {
         entryRoute = nil
+        setupCodeDraft = ""
+        asksForSetupCode = false
         scanMessage = nil
     }
 
@@ -224,9 +248,7 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                 do {
                     let savedManager = host.currentEnrollmentManager().managerForFamily(
                         store: host.familyStore.store(for: record.id), nodeURL: primaryURL)
-                    _ = try await savedManager.setupFounder(
-                        displayName: name, deviceLabel: label
-                    )
+                    try await found(with: savedManager, name: name, label: label)
                 } catch {
                     // Founding failed: the staged record goes
                     // too, so a failure stores nothing.
@@ -288,9 +310,7 @@ public final class JoiningModel: ObservableObject, FeatureModel {
                 do {
                     let savedManager = host.currentEnrollmentManager().managerForFamily(
                         store: host.familyStore.store(for: record.id), nodeURL: nodeURL)
-                    _ = try await savedManager.setupFounder(
-                        displayName: name, deviceLabel: label
-                    )
+                    try await found(with: savedManager, name: name, label: label)
                 } catch {
                     // Founding failed: the staged record goes too, so
                     // a failure stores nothing — the throwaway

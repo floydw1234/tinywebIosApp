@@ -206,12 +206,12 @@ public final class LettingInModel: ObservableObject, FeatureModel {
         if let inviteId = parentInviteId, let createdAt = parentInviteCreatedAt,
            isParentInviteFresh(createdAt: createdAt, now: now) {
             Self.presenceLog.info(
-                "Presence reusing fresh parent invite id=\(inviteId, privacy: .public)")
+                "Presence reusing fresh parent invite id=\(inviteId, privacy: .private)")
             persistParentInvite(id: inviteId, createdAt: createdAt)
         } else {
             let inviteId = EntryCode.makeInviteId()
             Self.presenceLog.info(
-                "Presence minting new parent invite id=\(inviteId, privacy: .public)")
+                "Presence minting new parent invite id=\(inviteId, privacy: .private)")
             parentInviteId = inviteId
             parentInviteCreatedAt = now
             persistParentInvite(id: inviteId, createdAt: now)
@@ -261,7 +261,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
             let (found, can) = try await host.currentEnrollmentManager().lookupPendingJoins(inviteId: inviteId)
             approvalsCan = can
             Self.presenceLog.info(
-                "Presence pending lookup for invite id=\(inviteId, privacy: .public) found=\(found.count)")
+                "Presence pending lookup for invite id=\(inviteId, privacy: .private) found=\(found.count)")
             // Each refresh is authoritative for this invite:
             // joiners the box no longer lists (expired, approved
             // elsewhere, abandoned) are pruned, not kept forever.
@@ -300,7 +300,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
     /// over GATT from a nearby phone can be matched to it.
     public func rememberPendingJoiner(_ pending: PendingJoiner) {
         Self.presenceLog.info(
-            "Presence remembering pending joiner name=\(pending.displayName, privacy: .public) device=\(pending.deviceLabel, privacy: .public) watched=\(self.knownPendingJoiners.count + 1)")
+            "Presence remembering pending joiner name=\(pending.displayName, privacy: .private) device=\(pending.deviceLabel, privacy: .private) watched=\(self.knownPendingJoiners.count + 1)")
         knownPendingJoiners.removeAll { $0.approvalKey == pending.approvalKey }
         knownPendingJoiners.append(pending)
         presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
@@ -338,7 +338,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
     /// Parent side: scan while the approve screen is open.
     public func startNearbyPresenceScan() {
         Self.presenceLog.info(
-            "Presence parent scan starting watched=\(self.knownPendingJoiners.count) invite=\(self.parentInviteId ?? "none", privacy: .public)")
+            "Presence parent scan starting watched=\(self.knownPendingJoiners.count) invite=\(self.parentInviteId ?? "none", privacy: .private)")
         presenceScanner.updateWatchedPending(knownPendingJoiners, inviteId: parentInviteId)
         presenceScanner.startScanning()
     }
@@ -438,7 +438,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
             return
         }
         Self.presenceLog.info(
-            "Presence approve started name=\(nearby.pending.displayName, privacy: .public) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
+            "Presence approve started name=\(nearby.pending.displayName, privacy: .private) peripheral=\(nearby.peripheralId.uuidString, privacy: .public)")
         isPresenceApproving = true
         approvingJoinerCode = nearby.pending.approvalKey
         joinApprovalErrors[nearby.pending.approvalKey] = nil
@@ -452,7 +452,7 @@ public final class LettingInModel: ObservableObject, FeatureModel {
         } catch {
             guard isStaleChallengeError(error) else {
                 Self.presenceLog.error(
-                    "Presence approve failed name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    "Presence approve failed name=\(nearby.pending.displayName, privacy: .private): \(error.localizedDescription, privacy: .public)")
                 joinApprovalErrors[nearby.pending.approvalKey] = plainPresenceFailure(error)
                 host?.askAgainIfRefused(error)
                 return
@@ -463,14 +463,14 @@ public final class LettingInModel: ObservableObject, FeatureModel {
                     nearby, role: role, fledglingSponsorMemberPubkey: fledglingSponsorMemberPubkey)
             } catch {
                 Self.presenceLog.error(
-                    "Presence approve failed after retry name=\(nearby.pending.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    "Presence approve failed after retry name=\(nearby.pending.displayName, privacy: .private): \(error.localizedDescription, privacy: .public)")
                 joinApprovalErrors[nearby.pending.approvalKey] = plainPresenceFailure(error)
                 host?.askAgainIfRefused(error)
                 return
             }
         }
         Self.presenceLog.info(
-            "Presence approve succeeded name=\(nearby.pending.displayName, privacy: .public)")
+            "Presence approve succeeded name=\(nearby.pending.displayName, privacy: .private)")
         joinApprovalErrors[nearby.pending.approvalKey] = nil
         // Approval does not consume the invite: another family
         // member may still join with the same showing.
