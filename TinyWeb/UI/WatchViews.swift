@@ -91,13 +91,22 @@ struct TVCardView: View {
     @State private var showPicker = false
     @State private var showPlayer = false
     @State private var posterData: Data?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The poster beside the words, or above them at large text.
+    private var posterLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "tv").font(.title3)
-                Text("Living Room TV").font(.headline)
-                Spacer()
+            WordsRow {
+                HStack(spacing: 8) {
+                    Image(systemName: "tv").font(.title3)
+                    Text("Living Room TV").font(.headline)
+                }
                 if model.tv.tvIsOn {
                     TimelineView(.periodic(from: Date(), by: 1)) { context in
                         Text(model.tv.tvIsStandingBy(now: context.date) ? "Standing by" : (model.tv.tvState?.status == "playing" ? "Playing" : "Paused"))
@@ -107,7 +116,7 @@ struct TVCardView: View {
             }
             if model.tv.tvIsOn, let state = model.tv.tvState {
                 Button { showPlayer = true } label: {
-                    HStack(spacing: 12) {
+                    posterLayout {
                         RoundedRectangle(cornerRadius: 10)
                             .fill(Color.secondary.opacity(0.15))
                             .frame(width: 96, height: 54)
@@ -119,26 +128,28 @@ struct TVCardView: View {
                                 }
                             }
                             .clipShape(RoundedRectangle(cornerRadius: 10))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(model.tv.tvItem?.title ?? "On TV").font(.subheadline).bold().lineLimit(2)
-                            TimelineView(.periodic(from: Date(), by: 1)) { context in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    if let standby = model.tv.tvStandingByText(now: context.date) {
-                                        Text(standby).font(.caption).bold().foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(model.tv.tvItem?.title ?? "On TV").font(.subheadline).bold().lineLimit(2)
+                                TimelineView(.periodic(from: Date(), by: 1)) { context in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        if let standby = model.tv.tvStandingByText(now: context.date) {
+                                            Text(standby).font(.caption).bold().foregroundStyle(.secondary)
+                                        }
+                                        Text(formatTVPosition(model.tv.tvDisplayPosition(now: context.date)))
+                                            .font(.caption).foregroundStyle(.secondary)
                                     }
-                                    Text(formatTVPosition(model.tv.tvDisplayPosition(now: context.date)))
-                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if !model.tv.couchSeats.isEmpty {
+                                    Text("On the couch: \(model.tv.couchMemberNames().joined(separator: ", "))")
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                 }
                             }
-                            Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if !model.tv.couchSeats.isEmpty {
-                                Text("On the couch: \(model.tv.couchMemberNames().joined(separator: ", "))")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .buttonStyle(.plain)
@@ -183,6 +194,14 @@ struct CouchChatStrip: View {
     @State private var expanded = true
     @State private var draft = ""
     @State private var sending = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// A name beside its line, or above it at large text.
+    private var lineLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 6))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -201,7 +220,7 @@ struct CouchChatStrip: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(model.tv.couchChatLines) { line in
-                                HStack(alignment: .top, spacing: 6) {
+                                lineLayout {
                                     Text(model.userName(forPubkeyHex: line.member_pubkey)).font(.caption).bold().foregroundStyle(.white)
                                     Text(TV.chatDisplayText(kind: line.kind, text: line.text,
                                                             senderName: model.userName(forPubkeyHex: line.member_pubkey)))
@@ -392,6 +411,8 @@ private struct TVGestureSurface: UIViewRepresentable {
 struct TVPlayerView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var systemTextSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var player: AVPlayer?
     @State private var errorText: String?
     @State private var didSeek = false
@@ -424,23 +445,26 @@ struct TVPlayerView: View {
     private var item: NodeWatchItem? { model.tv.tvItem }
     private var runtimeSeconds: Double { Double(max(item?.runtime_seconds ?? 3600, 1)) }
     private var isStandingBy: Bool { model.tv.tvIsStandingBy() }
+    private var textSize: DynamicTypeSize {
+        LargeText.playerWords(at: systemTextSize, isShort: verticalSizeClass == .compact)
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             playerArea
             gestureLayer
-            chromeOverlay
+            chromeOverlay.dynamicTypeSize(textSize)
             if chrome.isLocked { lockedOverlay }
             if let skipFlash { skipFlashOverlay(skipFlash) }
-            if let levelIndicator { levelOverlay(levelIndicator) }
+            if let levelIndicator { levelOverlay(levelIndicator).dynamicTypeSize(textSize) }
             if showUnlockedLabel {
                 Text("Gestures unlocked")
                     .font(.caption).bold().foregroundStyle(.white)
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .glassEffect(.regular, in: Capsule())
             }
-            if chrome.isChatOpen { chatOverlay }
+            if chrome.isChatOpen { chatOverlay.dynamicTypeSize(textSize) }
         }
         .task { await setUp() }
         .task { await pollLoop() }
@@ -610,14 +634,17 @@ struct TVPlayerView: View {
     @ViewBuilder
     private var chromeOverlay: some View {
         if chrome.isChromeVisible, !chrome.isLocked {
+            // Too little height never pushes a button off the screen:
+            // the priorities say who gives way, the couch row first.
             VStack(spacing: 0) {
-                topBar
+                topBar.layoutPriority(2)
                 if let request = model.tv.pendingRemoteRequest {
                     pendingBanner(request)
                         .padding(.horizontal, 14).padding(.top, 8)
+                        .layoutPriority(2)
                 }
                 Spacer()
-                bottomChrome
+                bottomChrome.layoutPriority(1)
             }
             .transition(.opacity)
             .simultaneousGesture(TapGesture().onEnded { noteInteraction() })
@@ -631,12 +658,14 @@ struct TVPlayerView: View {
                 dismiss()
             } label: {
                 Image(systemName: "xmark").font(.body).bold()
+                    .dynamicTypeSize(...LargeText.insideFixedShape)
                     .frame(width: 36, height: 36)
                     .glassEffect(.regular, in: Circle())
             }
             .buttonStyle(.plain)
             VStack(alignment: .leading, spacing: 1) {
-                Text(item?.title ?? "On TV").font(.subheadline).bold().foregroundStyle(.white).lineLimit(1)
+                Text(item?.title ?? "On TV").font(.subheadline).bold().foregroundStyle(.white)
+                    .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
                 if let item, item.kind == "episode" {
                     Text("\(item.show_title) · S\(item.season) · E\(item.episode)")
                         .font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
@@ -656,6 +685,7 @@ struct TVPlayerView: View {
                 withAnimation { chrome.isChatOpen.toggle() }
             } label: {
                 Image(systemName: "bubble.left.and.bubble.right").font(.body)
+                    .dynamicTypeSize(...LargeText.insideFixedShape)
                     .frame(width: 36, height: 36)
                     .glassEffect(.regular, in: Circle())
             }
@@ -664,6 +694,7 @@ struct TVPlayerView: View {
                 chrome.setLocked(true)
             } label: {
                 Image(systemName: "lock.open").font(.body)
+                    .dynamicTypeSize(...LargeText.insideFixedShape)
                     .frame(width: 36, height: 36)
                     .glassEffect(.regular, in: Circle())
             }
@@ -678,10 +709,9 @@ struct TVPlayerView: View {
     }
 
     private func pendingBanner(_ request: NodeCouchChatLine) -> some View {
-        HStack(spacing: 8) {
+        WordsRow {
             Text("\(model.userName(forPubkeyHex: request.member_pubkey)) asked for the remote")
                 .font(.caption).foregroundStyle(.white)
-            Spacer()
             Button("Pass") {
                 noteInteraction()
                 Task { await model.tv.passTVRemote(toMemberHex: request.member_pubkey) }
@@ -709,7 +739,13 @@ struct TVPlayerView: View {
                 }
                 seekRow(state: state)
                 transportRow(state: state)
-                couchRow(state: state)
+                if !model.tv.couchSeats.isEmpty {
+                    ViewThatFits(in: .vertical) {
+                        couchRow(state: state)
+                        Color.clear.frame(height: 0)
+                    }
+                    .layoutPriority(-1)
+                }
             }
         }
         .padding(14)
@@ -717,10 +753,10 @@ struct TVPlayerView: View {
     }
 
     private var standbyRow: some View {
-        HStack(spacing: 10) {
+        WordsRow(spacing: 10) {
             Text(model.tv.tvStandingByText() ?? "Standing by")
-                .font(.subheadline).bold().foregroundStyle(.white).lineLimit(2)
-            Spacer()
+                .font(.subheadline).bold().foregroundStyle(.white)
+                .lineLimit(textSize.isAccessibilitySize ? 3 : 2)
             if model.tv.iHoldTVRemote {
                 Button {
                     noteInteraction()
@@ -752,82 +788,85 @@ struct TVPlayerView: View {
                     Spacer()
                 }
             }
-            HStack(spacing: 10) {
-                Text(formatTVPosition(UInt64(max(seekValue, 0))))
-                    .font(.caption).foregroundStyle(.white).monospacedDigit()
-                    .frame(width: 52, alignment: .leading)
-                ZStack {
-                    // Buffered range behind the capsule slider.
-                    GeometryReader { geo in
-                        Capsule().fill(Color.white.opacity(0.18))
-                            .frame(height: 6)
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.4))
-                                    .frame(width: geo.size.width * CGFloat(min(max(bufferedSeconds / runtimeSeconds, 0), 1)), height: 6)
-                            }
-                            .frame(maxHeight: .infinity, alignment: .center)
-                    }
-                    .frame(height: 6)
-                    Slider(value: $seekValue, in: 0...runtimeSeconds, onEditingChanged: { editing in
-                        noteInteraction()
-                        isSeeking = editing
-                        if !editing {
-                            player?.seek(to: CMTime(seconds: seekValue, preferredTimescale: 600))
-                            Task { await model.tv.seekTV(to: UInt64(seekValue)) }
-                        }
-                    })
-                    .tint(.white)
-                    .disabled(!model.tv.iHoldTVRemote)
+            // Beside the slider, or under it once the digits are wide.
+            if textSize.isAccessibilitySize {
+                seekSlider
+                HStack {
+                    elapsedTime
+                    Spacer()
+                    remainingTime
                 }
-                Text("-\(formatTVPosition(UInt64(max(runtimeSeconds - seekValue, 0))))")
-                    .font(.caption).foregroundStyle(.white).monospacedDigit()
-                    .frame(width: 52, alignment: .trailing)
+            } else {
+                HStack(spacing: 10) {
+                    elapsedTime.frame(minWidth: 52, alignment: .leading)
+                    seekSlider
+                    remainingTime.frame(minWidth: 52, alignment: .trailing)
+                }
             }
+        }
+    }
+
+    private var elapsedTime: some View {
+        seekTime(formatTVPosition(UInt64(max(seekValue, 0))))
+    }
+
+    private var remainingTime: some View {
+        seekTime("-\(formatTVPosition(UInt64(max(runtimeSeconds - seekValue, 0))))")
+    }
+
+    private func seekTime(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.white).monospacedDigit()
+            .lineLimit(1).fixedSize()
+    }
+
+    private var seekSlider: some View {
+        ZStack {
+            // Buffered range behind the capsule slider.
+            GeometryReader { geo in
+                Capsule().fill(Color.white.opacity(0.18))
+                    .frame(height: 6)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.4))
+                            .frame(width: geo.size.width * CGFloat(min(max(bufferedSeconds / runtimeSeconds, 0), 1)), height: 6)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .center)
+            }
+            .frame(height: 6)
+            Slider(value: $seekValue, in: 0...runtimeSeconds, onEditingChanged: { editing in
+                noteInteraction()
+                isSeeking = editing
+                if !editing {
+                    player?.seek(to: CMTime(seconds: seekValue, preferredTimescale: 600))
+                    Task { await model.tv.seekTV(to: UInt64(seekValue)) }
+                }
+            })
+            .tint(.white)
+            .disabled(!model.tv.iHoldTVRemote)
         }
     }
 
     @ViewBuilder
     private func transportRow(state: NodeTVState) -> some View {
         if model.tv.iHoldTVRemote {
-            HStack(spacing: 18) {
-                Button {
-                    noteInteraction()
-                    skipBy(delta: -10, flashForward: false)
-                } label: { Image(systemName: "gobackward.10").font(.title2) }
-                Button {
-                    noteInteraction()
-                    let playing = state.status != "playing"
-                    Task { await model.tv.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tv.tvLivePosition()), 0))) }
-                } label: {
-                    Image(systemName: state.status == "playing" ? "pause.fill" : "play.fill").font(.title)
-                        .frame(width: 52, height: 52)
-                        .glassEffect(.regular, in: Circle())
+            let play = playButtons(state: state)
+            let more = moreButtons(state: state)
+            // One row while it fits. Then the play buttons keep a row of
+            // their own and the others go under them.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 18) { play; Spacer(); more }
+                HStack(spacing: 12) { play; Spacer(minLength: 0); more }
+                VStack(spacing: 10) {
+                    HStack(spacing: 20) { play }
+                    WrappingRow(alignment: .center, spacing: 18, lineSpacing: 10) { more }
                 }
-                Button {
-                    noteInteraction()
-                    skipBy(delta: 30, flashForward: true)
-                } label: { Image(systemName: "goforward.30").font(.title2) }
-                Spacer()
-                speedMenu(state: state)
-                trackMenus
-                Button {
-                    noteInteraction()
-                    showPicker = true
-                } label: { Image(systemName: "rectangle.stack").font(.title3) }
-                .accessibilityLabel("Change what's on")
-                Menu {
-                    Button("Change what's on") { showPicker = true }
-                    Button("Turn TV off", role: .destructive) {
-                        Task { await model.tv.turnOffTV(); dismiss() }
-                    }
-                } label: { Image(systemName: "ellipsis.circle").font(.title3) }
+                .frame(maxWidth: .infinity)
             }
             .foregroundStyle(.white)
+            .dynamicTypeSize(...LargeText.playerControls)
         } else {
-            HStack(spacing: 10) {
+            WordsRow(spacing: 10) {
                 Text("Remote: \(model.userName(forPubkeyHex: state.remote_member_pubkey))")
                     .font(.caption).foregroundStyle(.white.opacity(0.85))
-                Spacer()
                 if state.may(.takeRemote) {
                     Button {
                         noteInteraction()
@@ -855,34 +894,69 @@ struct TVPlayerView: View {
         }
     }
 
+    @ViewBuilder
+    private func playButtons(state: NodeTVState) -> some View {
+        Button {
+            noteInteraction()
+            skipBy(delta: -10, flashForward: false)
+        } label: { Image(systemName: "gobackward.10").font(.title2) }
+        Button {
+            noteInteraction()
+            let playing = state.status != "playing"
+            Task { await model.tv.setTVPlaying(playing, positionSeconds: UInt64(max(player?.currentTime().seconds ?? Double(model.tv.tvLivePosition()), 0))) }
+        } label: {
+            Image(systemName: state.status == "playing" ? "pause.fill" : "play.fill").font(.title)
+                .frame(width: 52, height: 52)
+                .glassEffect(.regular, in: Circle())
+        }
+        Button {
+            noteInteraction()
+            skipBy(delta: 30, flashForward: true)
+        } label: { Image(systemName: "goforward.30").font(.title2) }
+    }
+
+    @ViewBuilder
+    private func moreButtons(state: NodeTVState) -> some View {
+        speedMenu(state: state)
+        trackMenus
+        Button {
+            noteInteraction()
+            showPicker = true
+        } label: { Image(systemName: "rectangle.stack").font(.title3) }
+        .accessibilityLabel("Change what's on")
+        Menu {
+            Button("Change what's on") { showPicker = true }
+            Button("Turn TV off", role: .destructive) {
+                Task { await model.tv.turnOffTV(); dismiss() }
+            }
+        } label: { Image(systemName: "ellipsis.circle").font(.title3) }
+    }
+
     /// Compact couch row inside the chrome: names, holder badged,
     /// Pass remote per seated member for the holder.
-    @ViewBuilder
     private func couchRow(state: NodeTVState) -> some View {
-        if !model.tv.couchSeats.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(model.tv.couchSeats) { seat in
-                        HStack(spacing: 5) {
-                            Text(model.userName(forPubkeyHex: seat.member_pubkey))
-                                .font(.caption).foregroundStyle(.white)
-                            if seat.member_pubkey == state.remote_member_pubkey {
-                                Image(systemName: "crown.fill")
-                                    .font(.caption2).foregroundStyle(.white.opacity(0.7))
-                                    .accessibilityLabel("holds the remote")
-                                Text("remote").font(.caption2).foregroundStyle(.white.opacity(0.6))
-                            }
-                            if model.tv.iHoldTVRemote && seat.member_pubkey != model.myPubkeyHex {
-                                Button("Pass") {
-                                    noteInteraction()
-                                    Task { await model.tv.passTVRemote(toMemberHex: seat.member_pubkey) }
-                                }
-                                .font(.caption2).bold()
-                            }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(model.tv.couchSeats) { seat in
+                    HStack(spacing: 5) {
+                        Text(model.userName(forPubkeyHex: seat.member_pubkey))
+                            .font(.caption).foregroundStyle(.white)
+                        if seat.member_pubkey == state.remote_member_pubkey {
+                            Image(systemName: "crown.fill")
+                                .font(.caption2).foregroundStyle(.white.opacity(0.7))
+                                .accessibilityLabel("holds the remote")
+                            Text("remote").font(.caption2).foregroundStyle(.white.opacity(0.6))
                         }
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .glassEffect(.regular, in: Capsule())
+                        if model.tv.iHoldTVRemote && seat.member_pubkey != model.myPubkeyHex {
+                            Button("Pass") {
+                                noteInteraction()
+                                Task { await model.tv.passTVRemote(toMemberHex: seat.member_pubkey) }
+                            }
+                            .font(.caption2).bold()
+                        }
                     }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .glassEffect(.regular, in: Capsule())
                 }
             }
         }
@@ -906,6 +980,7 @@ struct TVPlayerView: View {
                 Spacer()
                 Image(systemName: "lock.fill")
                     .font(.caption).foregroundStyle(.white)
+                    .dynamicTypeSize(...LargeText.insideFixedShape)
                     .frame(width: 30, height: 30)
                     .glassEffect(.regular, in: Circle())
             }
@@ -923,6 +998,7 @@ struct TVPlayerView: View {
                 Text(flash.text).font(.caption).bold()
             }
             .foregroundStyle(.white)
+            .dynamicTypeSize(...LargeText.insideFixedShape)
             .frame(width: 84, height: 84)
             .glassEffect(.regular, in: Circle())
             if !flash.forward { Spacer() }
@@ -984,6 +1060,7 @@ struct TVPlayerView: View {
             }
         } label: {
             Text("\(formatPlaybackRate(current))×").font(.subheadline).bold()
+                .lineLimit(1).fixedSize()
         }
         .accessibilityLabel("Playback speed")
     }
