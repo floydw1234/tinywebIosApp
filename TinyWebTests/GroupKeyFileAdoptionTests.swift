@@ -20,7 +20,8 @@ final class GroupKeyFileAdoptionTests: XCTestCase {
     private func owner(_ id: String, member: String, device: String) -> GroupKeyFileOwner {
         GroupKeyFileOwner(
             memberHex: member, deviceHex: device,
-            stateFileURL: directory.appendingPathComponent("keys-\(id).json"))
+            stateFileURL: directory.appendingPathComponent("keys-\(id).json"),
+            fileKey: GroupSessionFile.key(deviceSeed: Data(device.utf8)))
     }
 
     private func session(
@@ -49,7 +50,7 @@ final class GroupKeyFileAdoptionTests: XCTestCase {
     }
 
     private func read(_ url: URL) throws -> GroupSessionStoreFile {
-        try JSONDecoder().decode(GroupSessionStoreFile.self, from: Data(contentsOf: url))
+        try XCTUnwrap(GroupSessionFile.read(url, keys: [ay.fileKey, bee.fileKey])).state
     }
 
     /// Both families wrote into the shared file (launches with
@@ -139,6 +140,17 @@ final class GroupKeyFileAdoptionTests: XCTestCase {
         XCTAssertEqual(try read(base), shared)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ay.stateFileURL.path))
         XCTAssertEqual(try Data(contentsOf: bee.stateFileURL), Data("not json".utf8))
+    }
+
+    /// The unbound file as this build leaves it: sealed by whichever
+    /// family was made first, whoever is on screen now. Each family's
+    /// own file ends up sealed for that family alone.
+    func testASealedFileIsAdoptedWhoeverSealedIt() throws {
+        let shared = file([session("recv", group: "g")], cache: ["recv:ff01:0": "hi"])
+        try GroupSessionFile.write(shared, to: base, key: bee.fileKey)
+        XCTAssertTrue(try GroupKeyFileAdoption.adopt(unboundFile: base, owners: [ay, bee]))
+        XCTAssertEqual(try GroupSessionFile.read(ay.stateFileURL, keys: [ay.fileKey])?.state, shared)
+        XCTAssertThrowsError(try GroupSessionFile.read(ay.stateFileURL, keys: [bee.fileKey]))
     }
 
     func testNoFamiliesLeavesTheFileAlone() throws {

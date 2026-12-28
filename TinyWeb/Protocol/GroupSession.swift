@@ -100,10 +100,9 @@ public struct GroupDecryptResult: Equatable {
 /// is returned.
 ///
 /// Storage: seeds stay in the Keychain (via the identity
-/// provider); this machine's JSON state file (chain keys, skipped
-/// keys, sent keys, group state, plaintext display cache) lives
-/// in the app documents directory — chain/root keys in it are
-/// sensitive, exactly as in the page's localStorage stores.
+/// provider); this machine's state (chain keys, skipped keys, sent
+/// keys, group state, plaintext display cache) lives in the app
+/// documents directory, sealed (`GroupSessionFile`).
 public final class GroupSessionManager {
     public static let maxMessageGap: UInt64 = 1000
     public static let stateFileName = "tinyweb-group-sessions-v1.json"
@@ -113,7 +112,9 @@ public final class GroupSessionManager {
     /// file bound to its family by id).
     let stateFileURL: URL
     private let lock = NSLock()
-    private var storeFile: GroupSessionStoreFile
+    /// What the state file holds, once `lockStore` has read it.
+    private var storeFile = GroupSessionStoreFile()
+    private var isLoaded = false
 
     /// - Parameters:
     ///   - identityProvider: supplies the enrolled member+device
@@ -126,7 +127,6 @@ public final class GroupSessionManager {
     ) {
         self.identityProvider = identityProvider
         self.stateFileURL = stateFileURL ?? GroupSessionManager.defaultStateFileURL()
-        self.storeFile = GroupSessionManager.loadStoreFile(from: self.stateFileURL)
     }
 
     public static func defaultStateFileURL() -> URL {
@@ -134,16 +134,42 @@ public final class GroupSessionManager {
         return documents.appendingPathComponent(stateFileName)
     }
 
-    private static func loadStoreFile(from url: URL) -> GroupSessionStoreFile {
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(GroupSessionStoreFile.self, from: data)
-        else { return GroupSessionStoreFile() }
-        return decoded
+    /// Takes the lock, with the state read from its file. A file
+    /// that cannot be read yet (the phone has not been unlocked
+    /// since it started) is tried again next time, and nothing is
+    /// written over it until then.
+    private func lockStore() {
+        lock.lock()
+        if !isLoaded { isLoaded = (try? loadLocked()) != nil }
+    }
+
+    private func loadLocked() throws {
+        let key = try? fileKey()
+        do {
+            let found = try GroupSessionFile.read(stateFileURL, keys: key.map { [$0] } ?? [])
+            storeFile = found?.state ?? GroupSessionStoreFile()
+            if let found, !found.sealed, let key {
+                try? GroupSessionFile.write(found.state, to: stateFileURL, key: key)
+            }
+        } catch GroupSessionFile.Failure.unreadable where key != nil {
+            // Never written by this phone's key, or damaged: chats
+            // start over, and the file is kept beside the new one.
+            let aside = stateFileURL.appendingPathExtension("unreadable")
+            try? FileManager.default.removeItem(at: aside)
+            try FileManager.default.moveItem(at: stateFileURL, to: aside)
+            storeFile = GroupSessionStoreFile()
+        }
+    }
+
+    private func fileKey() throws -> Data {
+        try GroupSessionFile.key(deviceSeed: identity().device.seed)
     }
 
     private func persistLocked() throws {
-        let data = try JSONEncoder().encode(storeFile)
-        try data.write(to: stateFileURL, options: [.atomic])
+        guard isLoaded else {
+            throw GroupSessionError.malformed("group chat state could not be read yet")
+        }
+        try GroupSessionFile.write(storeFile, to: stateFileURL, key: fileKey())
     }
 
     private func identity() throws -> TinyWebIdentity {
@@ -284,7 +310,7 @@ public final class GroupSessionManager {
         let sessionId = try SodiumKit.randomBytes(count: 16)
         let sessionIdHex = sessionId.twHex
 
-        lock.lock()
+        lockStore()
         defer { lock.unlock() }
         storeFile.sessions[sessionIdHex] = StoredGroupSession(
             sessionId: sessionIdHex,
@@ -347,7 +373,7 @@ public final class GroupSessionManager {
     /// The current own session for a group, starting one (via
     /// `start`, which fetches the node's distribution) if none.
     public func currentOwnSessionId(groupIdHex: String) -> String? {
-        lock.lock(); defer { lock.unlock() }
+        lockStore(); defer { lock.unlock() }
         guard let sessionId = storeFile.groupState[groupIdHex]?.ownSessionId,
               storeFile.sessions[sessionId]?.direction == "own" else { return nil }
         return sessionId
@@ -355,18 +381,20 @@ public final class GroupSessionManager {
 
     /// Clears all local group-session state (enrollment reset):
     /// sessions, group state and the plaintext cache, in memory
-    /// and the state file.
+    /// and the state file. Needs no keys: they may be gone already.
     public func resetAllState() throws {
         lock.lock(); defer { lock.unlock() }
+        if FileManager.default.fileExists(atPath: stateFileURL.path) {
+            try FileManager.default.removeItem(at: stateFileURL)
+        }
         storeFile = GroupSessionStoreFile()
-        try? FileManager.default.removeItem(at: stateFileURL)
-        try persistLocked()
+        isLoaded = true
     }
 
     /// Drops our own session for a group so the next send rotates
     /// (`markGroupSessionStale`).
     public func markGroupSessionStale(groupIdHex: String) {
-        lock.lock(); defer { lock.unlock() }
+        lockStore(); defer { lock.unlock() }
         if let own = storeFile.groupState[groupIdHex]?.ownSessionId {
             storeFile.sessions.removeValue(forKey: own)
             storeFile.groupState[groupIdHex]?.ownSessionId = nil
@@ -385,7 +413,7 @@ public final class GroupSessionManager {
     @discardableResult
     public func noteGroupMembers(groupIdHex: String, membersHex: [String]) -> Bool {
         let membersKey = membersHex.sorted().joined(separator: ",")
-        lock.lock()
+        lockStore()
         let previous = storeFile.groupState[groupIdHex]?.membersKey
         var groupState = storeFile.groupState[groupIdHex] ?? GroupMembershipState()
         groupState.membersKey = membersKey
@@ -410,7 +438,7 @@ public final class GroupSessionManager {
         let share = try GroupKeyShare(decoding: envelope.payloadCiphertext)
         guard share.recipientDevicePubkey == identity.device.publicKey else { return false }
         let sessionIdHex = share.sessionId.twHex
-        lock.lock()
+        lockStore()
         let alreadyHeld = storeFile.sessions[sessionIdHex] != nil
         lock.unlock()
         if alreadyHeld { return false }
@@ -426,7 +454,7 @@ public final class GroupSessionManager {
             ephemeralPubkey: envelope.ephemeralPubkey,
             ourKeyPair: identity.device
         )
-        lock.lock(); defer { lock.unlock() }
+        lockStore(); defer { lock.unlock() }
         storeFile.sessions[sessionIdHex] = StoredGroupSession(
             sessionId: sessionIdHex,
             groupId: share.groupId.twHex,
@@ -493,7 +521,7 @@ public final class GroupSessionManager {
         guard let sessionIdHex = currentOwnSessionId(groupIdHex: groupIdHex) else {
             throw GroupSessionError.sessionMissing("Sender session state is missing; start a session first.")
         }
-        lock.lock()
+        lockStore()
         guard var session = storeFile.sessions[sessionIdHex], session.direction == "own" else {
             lock.unlock()
             throw GroupSessionError.sessionMissing("Sender session state is missing; cannot encrypt the group message.")
@@ -552,7 +580,7 @@ public final class GroupSessionManager {
         // Metadata records for non-member parents (page: emitted
         // alongside the send; failures are warnings, see caller).
         var metadataEnvelopes: [Data] = []
-        lock.lock()
+        lockStore()
         let parents = storeFile.groupState[groupIdHex]?.metadataParents ?? []
         lock.unlock()
         for parentHex in parents {
@@ -616,7 +644,7 @@ public final class GroupSessionManager {
         let senderHex = message.header.senderPubkey.twHex
         let cacheKey = "\(sessionIdHex):\(senderHex):\(message.messageIndex)"
 
-        lock.lock()
+        lockStore()
         if let cached = storeFile.plaintextCache[cacheKey] {
             lock.unlock()
             return GroupDecryptResult(text: cached)
@@ -643,7 +671,7 @@ public final class GroupSessionManager {
                     ciphertext: ciphertext, key: messageKey, nonce: nonce, additionalData: aad
                 )
                 let text = try GroupMessage(decoding: plaintext).text
-                lock.lock()
+                lockStore()
                 storeFile.plaintextCache[cacheKey] = text
                 try? persistLocked()
                 lock.unlock()
@@ -661,14 +689,14 @@ public final class GroupSessionManager {
             return tryOpen(messageKey: sentKey)
         }
 
-        lock.lock()
+        lockStore()
         var working = storeFile.sessions[sessionIdHex] ?? session
         if let skippedHex = working.skipped[String(index)],
            let skippedKey = try? TinyWebHex.decode(skippedHex) {
             lock.unlock()
             let result = tryOpen(messageKey: skippedKey)
             if result.text != nil {
-                lock.lock()
+                lockStore()
                 storeFile.sessions[sessionIdHex]?.skipped.removeValue(forKey: String(index))
                 try? persistLocked()
                 lock.unlock()

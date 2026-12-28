@@ -6,11 +6,14 @@ public struct GroupKeyFileOwner: Equatable {
     public var memberHex: String
     public var deviceHex: String
     public var stateFileURL: URL
+    /// What this family's file is sealed with.
+    public var fileKey: Data
 
-    public init(memberHex: String, deviceHex: String, stateFileURL: URL) {
+    public init(memberHex: String, deviceHex: String, stateFileURL: URL, fileKey: Data) {
         self.memberHex = memberHex.lowercased()
         self.deviceHex = deviceHex.lowercased()
         self.stateFileURL = stateFileURL
+        self.fileKey = fileKey
     }
 }
 
@@ -36,25 +39,22 @@ public enum GroupKeyFileAdoption {
     @discardableResult
     public static func adopt(unboundFile: URL, owners: [GroupKeyFileOwner]) throws -> Bool {
         guard !owners.isEmpty,
-              FileManager.default.fileExists(atPath: unboundFile.path) else { return false }
-        let unbound = try read(unboundFile)
+              let unbound = try GroupSessionFile.read(unboundFile, keys: owners.map(\.fileKey))?.state
+        else { return false }
         // Read everything before writing anything: an unreadable
         // family file must stop this, never be taken as empty.
         let merged = try owners.map { owner in
-            let own = FileManager.default.fileExists(atPath: owner.stateFileURL.path)
-                ? try read(owner.stateFileURL) : GroupSessionStoreFile()
+            let own = try GroupSessionFile.read(owner.stateFileURL, keys: [owner.fileKey])?.state
+                ?? GroupSessionStoreFile()
             return merge(unbound: unbound, into: own, for: owner, among: owners)
         }
         for (owner, file) in zip(owners, merged) {
-            try JSONEncoder().encode(file).write(to: owner.stateFileURL, options: [.atomic])
-            guard try read(owner.stateFileURL) == file else { throw Failure.readBackMismatch }
+            try GroupSessionFile.write(file, to: owner.stateFileURL, key: owner.fileKey)
+            guard try GroupSessionFile.read(owner.stateFileURL, keys: [owner.fileKey])?.state == file
+            else { throw Failure.readBackMismatch }
         }
         try FileManager.default.removeItem(at: unboundFile)
         return true
-    }
-
-    private static func read(_ url: URL) throws -> GroupSessionStoreFile {
-        try JSONDecoder().decode(GroupSessionStoreFile.self, from: Data(contentsOf: url))
     }
 
     static func merge(

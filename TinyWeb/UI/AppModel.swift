@@ -1460,9 +1460,12 @@ public final class AppModel: ObservableObject {
                 try GroupKeyFileAdoption.adopt(
                     unboundFile: groupStateBaseFile,
                     owners: familyStore.families.map {
-                        GroupKeyFileOwner(
+                        guard let seed = try familyStore.store(for: $0.id).loadDeviceSeed()
+                        else { throw EnrollmentError.keysNotLoaded }
+                        return GroupKeyFileOwner(
                             memberHex: $0.meta.memberPubkey, deviceHex: $0.meta.devicePubkey,
-                            stateFileURL: groupStateFile(for: $0.id))
+                            stateFileURL: groupStateFile(for: $0.id),
+                            fileKey: GroupSessionFile.key(deviceSeed: seed))
                     })
             } catch {
                 Self.groupLog.error(
