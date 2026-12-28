@@ -85,12 +85,14 @@ public enum PushWake {
     /// True when a later signal in the same list resolves the
     /// invite at `index` (answered, declined, or ended). List
     /// order is the box's order (oldest first); a resolving
-    /// signal also counts when its timestamp is not older.
+    /// signal also counts when its timestamp is not older. Only the
+    /// caller's own: nobody else can keep their call from ringing.
     private static func isResolved(
         invite: NodeCallSignal, index: Int, in signals: [NodeCallSignal]
     ) -> Bool {
         for (otherIndex, other) in signals.enumerated() {
             guard other.call_id == invite.call_id,
+                  other.from_member_pubkey == invite.from_member_pubkey,
                   resolvingKinds.contains(other.kind) else { continue }
             if otherIndex > index || other.created_at > invite.created_at {
                 return true

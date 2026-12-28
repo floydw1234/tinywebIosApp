@@ -215,6 +215,17 @@ final class PushWakeTests: XCTestCase {
         )
     }
 
+    func testOnlyTheCallerCanTakeTheirCallBack() {
+        for kind in ["accept", "decline", "end"] {
+            for (who, rings) in [("aa", false), ("zz", true)] {
+                let decision = PushWake.decide(
+                    signals: [invite(), followUp(kind: kind, fromMember: who)],
+                    users: [], now: 1_700_000_010, ringingCallId: nil)
+                XCTAssertEqual(decision != .reportPlaceholder, rings, "\(kind) from \(who)")
+            }
+        }
+    }
+
     func testWakeWithStaleInviteReportsPlaceholder() {
         let stale = invite(createdAt: 1_700_000_000 - 3600)
         XCTAssertEqual(

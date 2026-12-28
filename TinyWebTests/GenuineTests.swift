@@ -186,6 +186,9 @@ final class GenuineTests: XCTestCase {
         }
         XCTAssertTrue(genuine(real))
         XCTAssertFalse(genuine(try signal(from: mom, to: stranger)), "meant for someone else")
+        // Android calls one phone of a person; the box shows it to all.
+        let myOtherPhone = TinyWebIdentity(member: me.member, device: stranger.device)
+        XCTAssertTrue(genuine(try signal(from: mom, to: myOtherPhone)), "rings all my phones")
 
         var changed = real; changed.payload = "another SDP"
         var renamed = try signal(from: stranger, to: me); renamed.from_member_pubkey = real.from_member_pubkey

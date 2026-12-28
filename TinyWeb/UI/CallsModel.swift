@@ -70,11 +70,12 @@ public final class CallsModel: ObservableObject, CallFeature {
     private var pendingOfferSDP: String?
     private var pendingOfferFingerprint: String?
     private var pendingOfferFromDeviceHex: String?
-    private var queuedCandidates: [String] = []
+    private(set) var queuedCandidates: [String] = []
     /// Local candidates gathered before the call was addressed
     /// (peer/call id not set yet); flushed as soon as it is.
     private var queuedLocalCandidates: [String] = []
-    /// Remote candidates that arrived before their invite,
+    /// Remote candidates that arrived before their invite, by call and
+    /// sender (`earlyKey`), so that nobody else's are taken for theirs,
     /// with sender device + arrival second so stale entries can
     /// expire (ring window) and per-call entries can be capped
     /// instead of growing for the life of the process.
@@ -727,7 +728,9 @@ public final class CallsModel: ObservableObject, CallFeature {
         pendingOfferFromDeviceHex = nil
         queuedCandidates = []
         queuedLocalCandidates = []
-        if let endedCallId { earlyRemoteCandidates.removeValue(forKey: endedCallId) }
+        if let endedCallId {
+            earlyRemoteCandidates = earlyRemoteCandidates.filter { !$0.key.hasPrefix(endedCallId) }
+        }
         localCandidatesSent = 0
         remoteCandidatesReceived = 0
         answeringCallIdHex = nil
@@ -748,6 +751,26 @@ public final class CallsModel: ObservableObject, CallFeature {
             Logger.calls.info("Calls ended (\(reason, privacy: .public)) call \(String(endedCallId.prefix(8)), privacy: .public)")
             Logger.calls.info("Calls state cleared for call \(String(endedCallId.prefix(8)), privacy: .public)")
         }
+    }
+
+    private static func earlyKey(_ signal: NodeCallSignal) -> String {
+        signal.call_id + "/" + signal.from_member_pubkey.lowercased()
+    }
+
+    /// For everything but an invite: it belongs to this call and comes
+    /// from the person in it, and once one of their phones has answered,
+    /// from that phone. Knowing the call's id is not enough, or someone
+    /// else could answer in their place; and their other phone, still
+    /// ringing, must not end the call that this one took.
+    private func isFromPeer(_ signal: NodeCallSignal) -> Bool {
+        guard activeCallIdHex == signal.call_id, let partner = callPhase.partnerHex else { return false }
+        guard signal.from_member_pubkey.lowercased() == partner.lowercased(),
+              acceptedPeerDeviceHex.map({ $0 == signal.from_device_pubkey.lowercased() }) ?? true
+        else {
+            Logger.calls.error("Call signal \(signal.kind, privacy: .public) for call \(String(signal.call_id.prefix(8)), privacy: .public) is not from the phone or person in it and was dropped")
+            return false
+        }
+        return true
     }
 
     /// Handles one polled signal. Busy calls auto-decline new
@@ -807,7 +830,7 @@ public final class CallsModel: ObservableObject, CallFeature {
             callConnected = false
             localCandidatesSent = 0
             remoteCandidatesReceived = 0
-            queuedCandidates = (earlyRemoteCandidates.removeValue(forKey: signal.call_id) ?? [])
+            queuedCandidates = (earlyRemoteCandidates.removeValue(forKey: Self.earlyKey(signal)) ?? [])
                 .filter { $0.fromDevice.lowercased() == signal.from_device_pubkey.lowercased() }
                 .map(\.payload)
             if !queuedCandidates.isEmpty {
@@ -834,8 +857,7 @@ public final class CallsModel: ObservableObject, CallFeature {
             // A restart offer for the active call, whenever it
             // arrives: apply it and answer with "accept" as
             // usual, keeping the same call id.
-            guard let active = activeCallIdHex, active == signal.call_id,
-                  callPhase.isActive else {
+            guard isFromPeer(signal), callPhase.isActive else {
                 Logger.calls.error("Restart offer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived with no matching active call")
                 return
             }
@@ -873,8 +895,7 @@ public final class CallsModel: ObservableObject, CallFeature {
                 return false
             }()
             let isRestartAnswer = isReconnecting || restartMachine.isReconnecting
-            guard let active = activeCallIdHex, active == signal.call_id,
-                  isOutgoingAnswer || isRestartAnswer else {
+            guard isFromPeer(signal), isOutgoingAnswer || isRestartAnswer else {
                 Logger.calls.error("Remote answer for call \(String(signal.call_id.prefix(8)), privacy: .public) arrived but no outgoing call is waiting for it")
                 return
             }
@@ -912,7 +933,7 @@ public final class CallsModel: ObservableObject, CallFeature {
                 teardownCall(reason: "connect failed")
             }
         case "decline":
-            guard let active = activeCallIdHex, active == signal.call_id else { return }
+            guard isFromPeer(signal) else { return }
             if case .outgoing = callPhase, !invitedPeerDeviceHexes.isEmpty {
                 // Multi-device outgoing: one device declining
                 // (or auto-declining as busy) ends nothing while
@@ -936,7 +957,7 @@ public final class CallsModel: ObservableObject, CallFeature {
                 teardownCall(reason: "declined")
             }
         case "end":
-            guard let active = activeCallIdHex, active == signal.call_id else { return }
+            guard isFromPeer(signal) else { return }
             let wasRingingIncoming: Bool
             if case .incoming = callPhase { wasRingingIncoming = true } else { wasRingingIncoming = false }
             let partner = callPhase.partnerHex
@@ -964,7 +985,7 @@ public final class CallsModel: ObservableObject, CallFeature {
                 earlyRemoteCandidates = earlyRemoteCandidates.mapValues { entries in
                     entries.filter { $0.createdAt >= cutoff }
                 }.filter { !$0.value.isEmpty }
-                var entries = earlyRemoteCandidates[signal.call_id, default: []]
+                var entries = earlyRemoteCandidates[Self.earlyKey(signal), default: []]
                 entries.append((
                     payload: signal.payload,
                     fromDevice: signal.from_device_pubkey,
@@ -972,7 +993,7 @@ public final class CallsModel: ObservableObject, CallFeature {
                 if entries.count > Self.maxEarlyCandidatesPerCall {
                     entries.removeFirst(entries.count - Self.maxEarlyCandidatesPerCall)
                 }
-                earlyRemoteCandidates[signal.call_id] = entries
+                earlyRemoteCandidates[Self.earlyKey(signal)] = entries
                 Logger.calls.info("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived before its invite; queued")
                 return
             }
@@ -980,11 +1001,12 @@ public final class CallsModel: ObservableObject, CallFeature {
                 Logger.calls.error("Remote candidate \(receivedCount, privacy: .public) (\(candidateType, privacy: .public)) arrived for an idle call and was dropped")
                 return
             }
+            guard isFromPeer(signal) else { return }
             // Device scoping: once an accept pinned the peer
             // device (or, for an incoming call, the invite did),
             // candidates from any other device are dropped. An
             // outgoing call with no accept yet has no pin, so
-            // its candidates are still accepted as before.
+            // candidates from any phone of theirs are accepted.
             let isOutgoingRinging: Bool = {
                 if case .outgoing = callPhase { return true }
                 return false

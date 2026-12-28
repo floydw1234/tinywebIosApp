@@ -96,8 +96,10 @@ public enum Calls {
         )
     }
 
-    /// Whether the box returned this signal as `from` signed it, to me:
-    /// who is calling, what is in it and that the phone is theirs all
+    /// Whether the box returned this signal as `from` signed it, to me.
+    /// To me on any of my phones: a caller may address only one of them,
+    /// and the box gives every signal to all.
+    /// Who is calling, what is in it and that the phone is theirs all
     /// rest on signatures. With no record there is nothing to check,
     /// which only a box that never sent one is believed on.
     static func isGenuine(
@@ -107,7 +109,6 @@ public enum Calls {
         guard let bytes = try? TinyWebHex.decode(hex),
               let record = try? CallSignal(decoding: bytes), verify(record),
               record.toMemberPubkey == me.member.publicKey,
-              record.toDevicePubkey == me.device.publicKey,
               record.callId.twHex == signal.call_id.lowercased(),
               record.kind == signal.kind,
               record.fromMemberPubkey.twHex == signal.from_member_pubkey.lowercased(),

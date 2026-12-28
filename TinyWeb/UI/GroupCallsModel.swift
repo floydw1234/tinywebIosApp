@@ -470,6 +470,12 @@ public final class GroupCallsModel: ObservableObject, CallFeature {
             // group calls never ring and never busy-decline.
             return true
         }
+        // Every member can work a pair's id out from the call's notes, so
+        // the id alone doesn't make someone the other half of it.
+        guard signal.from_member_pubkey.lowercased() == peerHex.lowercased() else {
+            Logger.calls.error("Group pair \(String(signal.call_id.prefix(8)), privacy: .public) \(signal.kind, privacy: .public) from someone else was dropped")
+            return true
+        }
         let pairId = signal.call_id
         groupCallPeerDeviceHex[pairId] = signal.from_device_pubkey
         switch signal.kind {
