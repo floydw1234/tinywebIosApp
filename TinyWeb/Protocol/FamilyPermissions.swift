@@ -325,6 +325,12 @@ public struct FamilyVisibilityPresentation: Equatable {
         "Household monitoring is off. These settings are saved but dormant until the founder turns it on."
     public static let storedButInactiveNote =
         "Saved but not active — the Monitored switch is off, so nothing is shared."
+    /// Full access, as the kid reads it on their own page.
+    public static let fullForKidNote =
+        "Parents can read your chats, one-on-one chats too. A chat they can read says so above the message box."
+    /// Full access, as the parent who set it reads it.
+    public static let fullForParentNote =
+        "Parents can read this kid's chats from now on, one-on-one chats too. Everyone in those one-on-one chats is told."
 }
 
 /// Household monitoring switch, from `GET /family/monitoring`:

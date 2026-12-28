@@ -22,11 +22,11 @@ struct MonitoringMemberView: View {
     let memberName: String
 
     @State private var level: MonitoringLevel?
-    @State private var conversations: [MonitoringConversation] = []
+    @State private var chats: [MonitoringChatRow] = []
     @State private var flags: [MonitoringFlag] = []
     @State private var feed: [MonitoringRecord] = []
     @State private var texts: [Int64: String] = [:]
-    @State private var previews: [String: String] = [:]
+    @State private var previews: [MonitoringChat: String] = [:]
     @State private var notViewable = false
     @State private var loadError: String?
     @State private var query = ""
@@ -107,17 +107,18 @@ struct MonitoringMemberView: View {
             Spacer()
             Text(monitoringDate(flag.createdAt)).font(.caption).foregroundStyle(.secondary)
         }
-        if level == .full, let groupId = flag.groupId {
+        let chat = MonitoringLogic.chat(for: flag, in: feed)
+        if level == .full, let chat {
             NavigationLink {
                 MonitoringThreadView(
-                    model: model, member: member, groupId: groupId,
+                    model: model, member: member, chat: chat,
                     level: .full, targetMessageId: flag.messageId.stringValue,
                     targetIsJumpable: flag.canJumpToMessage)
             } label: { content }
-        } else if level != .full, let groupId = flag.groupId {
+        } else if level != .full, let chat {
             NavigationLink {
                 MonitoringThreadView(
-                    model: model, member: member, groupId: groupId,
+                    model: model, member: member, chat: chat,
                     level: level ?? .recipientsTimes)
             } label: { content }
         } else if level != .full {
@@ -137,42 +138,43 @@ struct MonitoringMemberView: View {
                 Text("Conversations").font(.headline)
                 if !query.trimmingCharacters(in: .whitespaces).isEmpty, level == .full {
                     ForEach(searchResults) { record in
-                        NavigationLink {
-                            MonitoringThreadView(
-                                model: model, member: member,
-                                groupId: record.groupId ?? "",
-                                level: .full, targetRecordId: record.id)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(texts[record.id] ?? "").font(.subheadline).lineLimit(2)
-                                Text(monitoringDate(record.timestamp))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                        let found = VStack(alignment: .leading, spacing: 2) {
+                            Text(texts[record.id] ?? "").font(.subheadline).lineLimit(2)
+                            Text(monitoringDate(record.timestamp))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let chat = record.chat {
+                            NavigationLink {
+                                MonitoringThreadView(
+                                    model: model, member: member, chat: chat,
+                                    level: .full, targetRecordId: record.id)
+                            } label: { found }
+                        } else {
+                            found
                         }
                     }
                     if searchResults.isEmpty {
                         Text("No matches.").font(.subheadline).foregroundStyle(.secondary)
                     }
                 } else {
-                    ForEach(conversations) { conversation in
+                    ForEach(chats) { row in
                         NavigationLink {
                             MonitoringThreadView(
-                                model: model, member: member,
-                                groupId: conversation.groupId,
+                                model: model, member: member, chat: row.chat,
                                 level: level ?? .recipientsTimes)
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(conversation.counterparties
-                                        .map { model.userName(forPubkeyHex: $0) }
+                                    Text(row.people
+                                        .map { model.memberName($0) ?? "Someone in another family" }
                                         .joined(separator: ", "))
                                         .font(.subheadline)
-                                    if level == .full, let preview = previews[conversation.groupId] {
+                                    if level == .full, let preview = previews[row.chat] {
                                         Text(preview).font(.caption).lineLimit(1)
                                     }
                                 }
                                 Spacer()
-                                Text(monitoringDate(conversation.lastActivity))
+                                Text(monitoringDate(row.lastActivity))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -186,7 +188,7 @@ struct MonitoringMemberView: View {
         do {
             let reply = try await model.people.monitoringConversations(member: member)
             level = reply.level
-            conversations = reply.sortedConversations
+            chats = reply.chats
         } catch {
             if isForbidden(error) { notViewable = true; return }
             loadError = FriendlyError.message(for: error); return
@@ -207,11 +209,7 @@ struct MonitoringMemberView: View {
                 }
             }
             texts = decoded
-            var byGroup: [String: String] = [:]
-            for (groupId, record) in MonitoringLogic.newestRecordByGroup(in: feed) {
-                if let text = decoded[record.id] { byGroup[groupId] = text }
-            }
-            previews = byGroup
+            previews = MonitoringLogic.newestRecordByChat(in: feed).compactMapValues { decoded[$0.id] }
         }
     }
 }
@@ -223,7 +221,7 @@ struct MonitoringMemberView: View {
 struct MonitoringThreadView: View {
     @ObservedObject var model: AppModel
     let member: String
-    let groupId: String
+    let chat: MonitoringChat
     let level: MonitoringLevel
     var targetMessageId: String? = nil
     var targetRecordId: Int64? = nil
@@ -294,11 +292,16 @@ struct MonitoringThreadView: View {
             if let text = model.people.decryptMonitoringText(record) {
                 Text(text).font(.subheadline)
             } else {
-                Text("Couldn't decrypt this message")
+                Text(unopenedNote)
                     .font(.subheadline).foregroundStyle(.secondary).italic()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var unopenedNote: String {
+        if case .direct(let with) = chat, model.memberName(with) == nil { return MonitoringLogic.unopenedNeighborNote }
+        return MonitoringLogic.unopenedNote
     }
 
     private func loadInitial() async {
@@ -306,7 +309,7 @@ struct MonitoringThreadView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let reply = try await model.people.monitoringThread(member: member, group: groupId)
+            let reply = try await model.people.monitoringThread(member: member, chat: chat)
             records = reply.messages
             reachedStart = reply.messages.count < MonitoringLogic.threadPageLimit
         } catch {
@@ -319,7 +322,7 @@ struct MonitoringThreadView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let reply = try await model.people.monitoringThread(member: member, group: groupId, before: oldest)
+            let reply = try await model.people.monitoringThread(member: member, chat: chat, before: oldest)
             if reply.messages.count < MonitoringLogic.threadPageLimit { reachedStart = true }
             let known = Set(records.map(\.id))
             records = (reply.messages.filter { !known.contains($0.id) } + records)

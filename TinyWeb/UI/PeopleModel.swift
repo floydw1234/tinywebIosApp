@@ -293,15 +293,16 @@ public final class PeopleModel: ObservableObject, FeatureModel {
         return try await client.getMonitoringMessages(member: member)
     }
 
-    public func monitoringThread(member: String, group: String, before: Int64? = nil) async throws -> MonitoringThreadResponse {
+    public func monitoringThread(member: String, chat: MonitoringChat, before: Int64? = nil) async throws -> MonitoringThreadResponse {
         guard let client = signedClient else { throw TinyWebClientError.missingIdentity }
-        return try await client.getMonitoringThread(member: member, group: group, before: before)
+        return try await client.getMonitoringThread(member: member, chat: chat, before: before)
     }
 
     /// Decrypts one monitoring record by reusing the existing
     /// chat path: the envelope is rebuilt as the existing
     /// `Message` wire type, then decrypted with
-    /// `Messaging.decryptText` (keywrap records) or
+    /// `Messaging.decryptText` (one-on-one records, by the copy
+    /// made for this parent) or
     /// `GroupSessionManager.decryptGroupMessage` (sender-session
     /// records). Returns nil when the record cannot be decrypted
     /// with held keys — callers render a placeholder, never drop.
@@ -309,8 +310,19 @@ public final class PeopleModel: ObservableObject, FeatureModel {
         guard let message = try? record.envelope.makeMessage() else { return nil }
         if message.sessionId.isEmpty {
             guard let identity = try? activeIdentity() else { return nil }
-            guard let raw = Messaging.decryptText(of: message, ourKeyPair: identity.member) else { return nil }
-            return MessagePayload.decode(raw).text
+            let raw: String?
+            if let copy = record.readerCopy {
+                guard let keyNonce = try? TinyWebHex.decode(copy.key_nonce),
+                      let wrappedKey = try? TinyWebHex.decode(copy.wrapped_key) else { return nil }
+                raw = Messaging.decryptText(
+                    of: message,
+                    copy: KeyWrap(recipientPubkey: identity.member.publicKey, keyNonce: keyNonce, wrappedKey: wrappedKey),
+                    ourKeyPair: identity.member)
+            } else {
+                // The parent's own chat with the kid has their key already.
+                raw = Messaging.decryptText(of: message, ourKeyPair: identity.member)
+            }
+            return raw.map { MessagePayload.decode($0).text }
         }
         guard let raw = host?.groupSessions.decryptGroupMessage(message).text else { return nil }
         return MessagePayload.decode(raw).text

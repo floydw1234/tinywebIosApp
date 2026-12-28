@@ -120,11 +120,14 @@ public enum Messaging {
 
     /// Builds a signed 1:1 Message: payload wraps via SodiumKit,
     /// sender appended to recipients when absent, TWMESSAGE digest
-    /// signed with the sender MEMBER key.
+    /// signed with the sender MEMBER key. `readers` are who else reads
+    /// it: each gets a copy of its key beside the recipients', not among
+    /// them.
     public static func makeSignedMessage(
         header: MessageHeader,
         plaintext: Data,
-        memberKeyPair: TWSignKeyPair
+        memberKeyPair: TWSignKeyPair,
+        readers: ChatReaders = ChatReaders()
     ) throws -> Message {
         var header = header
         if header.senderPubkey.isEmpty {
@@ -135,11 +138,20 @@ public enum Messaging {
         }
         let payload = try SodiumKit.encryptPayload(
             plaintext: plaintext,
-            recipientEd25519Pubkeys: header.recipientsPubkey
+            recipientEd25519Pubkeys: header.recipientsPubkey + readers.readers.map(\.pubkey)
         )
         let digest = try Digests.messageDigest(header: header, ciphertext: payload.ciphertext)
         let signature = try SodiumKit.signDetached(message: digest, secretKey: memberKeyPair.secretKey)
-        return Message(header: header, encryptedPayload: payload, signature: signature)
+        var message = Message(header: header, encryptedPayload: payload, signature: signature)
+        // The payload's keys are in the order asked for: the recipients'
+        // first, which the message above took, then the readers'.
+        message.oversight = readers.readers.enumerated().map { index, reader in
+            KeyWrap(
+                recipientPubkey: reader.pubkey,
+                keyNonce: payload.keyNonces[header.recipientsPubkey.count + index],
+                wrappedKey: payload.encryptedKeys[header.recipientsPubkey.count + index])
+        }
+        return message
     }
 
     /// `createDirectMessage`: one recipient. Plain sends stay
@@ -149,7 +161,8 @@ public enum Messaging {
         text: String,
         identity: TinyWebIdentity,
         timestamp: UInt64 = UInt64(Date().timeIntervalSince1970),
-        replyTo: String? = nil
+        replyTo: String? = nil,
+        readers: ChatReaders = ChatReaders()
     ) throws -> Message {
         let header = MessageHeader(
             version: 1,
@@ -161,7 +174,8 @@ public enum Messaging {
         return try makeSignedMessage(
             header: header,
             plaintext: Data(MessagePayload.encode(text: text, replyTo: replyTo).utf8),
-            memberKeyPair: identity.member
+            memberKeyPair: identity.member,
+            readers: readers
         )
     }
 
@@ -169,11 +183,21 @@ public enum Messaging {
     /// finds our wrap by converted pubkey in header order; returns
     /// nil (never throws) when the payload is not for us or fails.
     /// Session (group) messages return nil here — use GroupSession.
-    public static func decryptText(of message: Message, ourKeyPair: TWSignKeyPair) -> String? {
+    /// `copy` is the message's key locked for us when we are not in the
+    /// chat; it stands in for a wrap among the recipients'.
+    public static func decryptText(of message: Message, copy: KeyWrap? = nil, ourKeyPair: TWSignKeyPair) -> String? {
         guard message.sessionId.isEmpty else { return nil }
+        var payload = message.encryptedPayload
+        var recipients = message.header.recipientsPubkey
+        if let copy {
+            payload.encryptedKeys = [copy.wrappedKey]
+            payload.keyNonces = [copy.keyNonce]
+            payload.numRecipients = 1
+            recipients = [ourKeyPair.publicKey]
+        }
         guard let plaintext = try? SodiumKit.decryptPayload(
-            message.encryptedPayload,
-            recipientEd25519Pubkeys: message.header.recipientsPubkey,
+            payload,
+            recipientEd25519Pubkeys: recipients,
             ourKeyPair: ourKeyPair
         ) else { return nil }
         return String(decoding: plaintext, as: UTF8.self)

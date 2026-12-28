@@ -89,6 +89,9 @@ public enum FriendlyError {
         if error as? BoxRequestError == .notConnected {
             return notConnected
         }
+        if error is ChatReadersChanged {
+            return ChatReadersChanged.plainMessage
+        }
         if let clientError = error as? TinyWebClientError {
             return classify(clientError)
         }

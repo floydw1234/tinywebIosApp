@@ -32,7 +32,7 @@ final class MonitoringTests: XCTestCase {
         """
         let reply = try JSONDecoder().decode(MonitoringConversationsResponse.self, from: Data(json.utf8))
         XCTAssertEqual(reply.level, .recipientsTimes)
-        XCTAssertEqual(reply.sortedConversations.map(\.groupId), ["22", "11"])
+        XCTAssertEqual(reply.chats.map(\.chat), [.group("22"), .group("11")])
         XCTAssertEqual(reply.conversations[0].kind, .dm)
     }
 
@@ -60,7 +60,7 @@ final class MonitoringTests: XCTestCase {
         """
         let reply = try JSONDecoder().decode(MonitoringMessagesResponse.self, from: Data(json.utf8))
         XCTAssertEqual(reply.messages.map(\.id), [9, 8])
-        XCTAssertEqual(MonitoringLogic.newestRecordByGroup(in: reply.messages)[groupHex]?.id, 9)
+        XCTAssertEqual(MonitoringLogic.newestRecordByChat(in: reply.messages)[.group(groupHex)]?.id, 9)
     }
 
     func testFlagsDecodeNumericAndHexMessageIds() throws {

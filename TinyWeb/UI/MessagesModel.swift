@@ -99,6 +99,9 @@ public final class MessagesModel: ObservableObject, FeatureModel {
     private var lastStamp: UInt64 = 0
     private var readTurn = 0
     private var newestRead: [String: Int] = [:]
+    /// Who else reads each chat with one person, by that person, as the
+    /// box last said. It says so with the chat's messages.
+    @Published private var chatReaders: [String: ChatReaders] = [:]
     @Published private var groupLoads: [String: GroupThreadLoad] = [:]
     /// Resolved reactions for the open thread, by target id.
     @Published public private(set) var reactionsByTarget: [String: [ReactionBadge]] = [:]
@@ -173,15 +176,15 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         let read = beginRead(OutgoingMessage.Chat.direct(partnerHex).id)
         do {
             let identity = try activeIdentity()
-            let messages = try await client.getConversation(
-                userPubkeyHex: me, withPubkeyHex: partnerHex
-            )
+            let list = try await client.readChat(userPubkeyHex: me, withPubkeyHex: partnerHex)
+            let messages = list.messages
             // The box sends every message the two of you were both on.
             // A group's posts belong in the group, and only its key
             // opens them.
             let direct = messages.filter { $0.sessionId.isEmpty && ($0.header.groupId ?? Data()).isEmpty }
             let decoded = Messaging.decodeDirect(messages: direct, ourKeyPair: identity.member)
             guard client === signedClient, endRead(read, direct) else { return }
+            chatReaders[partnerHex] = list.readers
             // Set the "current" pointer only on success, so a
             // failed load never shows the previous person's
             // messages under the new name.
@@ -194,6 +197,23 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         } catch {
             guard client === signedClient else { return }
             featureHost?.surface(error)
+        }
+    }
+
+    /// Who reads the chat with this person besides the two of you.
+    public func readers(ofChatWith partnerHex: String) -> ChatReaders {
+        chatReaders[partnerHex] ?? ChatReaders()
+    }
+
+    /// Asks the box who reads the chat now. Throws when that is someone
+    /// the refused message was not sealed for: the person who wrote it
+    /// sees who, before it goes to them.
+    private func learnReaders(ofChatWith partnerHex: String, refused: Message, using client: TinyWebClient) async throws {
+        guard let me = myPubkeyHex else { throw BoxRequestError.notConnected }
+        chatReaders[partnerHex] = try await client.readChat(userPubkeyHex: me, withPubkeyHex: partnerHex).readers
+        let expected = Set((refused.oversight ?? []).map(\.recipientPubkey))
+        guard readers(ofChatWith: partnerHex).readers.allSatisfy({ expected.contains($0.pubkey) }) else {
+            throw ChatReadersChanged()
         }
     }
 
@@ -293,15 +313,25 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         guard let message = outgoing.first(where: { $0.id == id }) else { return }
         switch message.chat {
         case .direct(let partnerHex):
-            var sealed = message.direct
-            if sealed == nil {
+            func seal() throws -> Message {
                 let now = nextStamp()
-                sealed = try Messaging.makeDirectMessage(
+                let sealed = try Messaging.makeDirectMessage(
                     recipientPubkey: TinyWebHex.decode(partnerHex), text: message.text,
-                    identity: activeIdentity(), timestamp: now, replyTo: message.replyTo)
+                    identity: activeIdentity(), timestamp: now, replyTo: message.replyTo,
+                    readers: readers(ofChatWith: partnerHex))
                 change(id) { $0.direct = sealed; $0.timestamp = now }
+                return sealed
             }
-            if let sealed { try await client.submitMessage(sealed.encoded()) }
+            let sealed = try message.direct ?? seal()
+            do {
+                try await client.submitMessage(sealed.encoded())
+            } catch let refusal as TinyWebClientError where refusal.status == 409 {
+                // Sealed for other readers than the chat has now, and not
+                // kept. Fewer than this person knew of: seal it for them.
+                change(id) { $0.direct = nil }
+                try await learnReaders(ofChatWith: partnerHex, refused: sealed, using: client)
+                try await client.submitMessage(seal().encoded())
+            }
         case .group(let opened):
             guard let host else { throw BoxRequestError.notConnected }
             // Whoever is in it now, not when the message was written.

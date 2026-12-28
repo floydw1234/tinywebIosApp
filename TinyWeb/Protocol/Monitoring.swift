@@ -99,19 +99,38 @@ public struct MonitoringConversation: Codable, Equatable, Identifiable {
     }
 }
 
+/// Which of the kid's chats: a group's, or the one with one person.
+public enum MonitoringChat: Hashable {
+    case group(String)
+    case direct(String)
+}
+
+/// One person the kid writes with, from the same reply.
+public struct MonitoringDirectChat: Codable, Equatable {
+    public var with: String
+    public var last_activity: UInt64
+    public var message_count: Int
+}
+
 /// Reply of `GET /monitoring/conversations`.
 public struct MonitoringConversationsResponse: Codable, Equatable {
     public var memberPubkey: String
     public var level: MonitoringLevel
     public var conversations: [MonitoringConversation]
+    /// Empty from a box too old to show these.
+    public var direct: [MonitoringDirectChat]
 
     private enum CodingKeys: String, CodingKey {
-        case member_pubkey, level, conversations
+        case member_pubkey, level, conversations, direct
     }
 
-    public init(memberPubkey: String, level: MonitoringLevel, conversations: [MonitoringConversation]) {
+    public init(
+        memberPubkey: String, level: MonitoringLevel, conversations: [MonitoringConversation],
+        direct: [MonitoringDirectChat] = []
+    ) {
         self.memberPubkey = memberPubkey; self.level = level
         self.conversations = conversations
+        self.direct = direct
     }
 
     public init(from decoder: Decoder) throws {
@@ -119,6 +138,7 @@ public struct MonitoringConversationsResponse: Codable, Equatable {
         memberPubkey = try c.decode(String.self, forKey: .member_pubkey)
         level = try c.decode(MonitoringLevel.self, forKey: .level)
         conversations = try c.decodeIfPresent([MonitoringConversation].self, forKey: .conversations) ?? []
+        direct = try c.decodeIfPresent([MonitoringDirectChat].self, forKey: .direct) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -126,13 +146,30 @@ public struct MonitoringConversationsResponse: Codable, Equatable {
         try c.encode(memberPubkey, forKey: .member_pubkey)
         try c.encode(level, forKey: .level)
         try c.encode(conversations, forKey: .conversations)
+        try c.encode(direct, forKey: .direct)
     }
 
-    /// Conversations sorted client-side by `last_activity`
-    /// descending (the server does not guarantee order).
-    public var sortedConversations: [MonitoringConversation] {
-        conversations.sorted { $0.lastActivity > $1.lastActivity }
+    /// Every chat, the one with the newest message first (the server does
+    /// not guarantee order).
+    public var chats: [MonitoringChatRow] {
+        let groups = conversations.map {
+            MonitoringChatRow(chat: .group($0.groupId), people: $0.counterparties, lastActivity: $0.lastActivity)
+        }
+        let people = direct.map {
+            MonitoringChatRow(chat: .direct($0.with), people: [$0.with], lastActivity: $0.last_activity)
+        }
+        return (groups + people).sorted { $0.lastActivity > $1.lastActivity }
     }
+}
+
+/// One of the kid's chats as the list shows it.
+public struct MonitoringChatRow: Equatable, Identifiable {
+    public var chat: MonitoringChat
+    /// Everyone in it but the kid.
+    public var people: [String]
+    public var lastActivity: UInt64
+
+    public var id: MonitoringChat { chat }
 }
 
 /// The stored envelope inside a monitoring record: the same
@@ -258,13 +295,31 @@ public struct MonitoringRecord: Codable, Equatable, Identifiable {
     public var senderDevicePubkey: String?
     public var timestamp: UInt64
     public var envelope: MonitoringEnvelope
+    /// The other person, when it is one on one.
+    public var with: String?
+    /// The message's key, locked for the parent asking. Nil when none was
+    /// made for them.
+    public var readerCopy: ReaderCopy?
+
+    public struct ReaderCopy: Codable, Equatable {
+        public var key_nonce: String
+        public var wrapped_key: String
+
+        public init(key_nonce: String, wrapped_key: String) {
+            self.key_nonce = key_nonce; self.wrapped_key = wrapped_key
+        }
+    }
+
+    /// Which chat it is in; nil when the box does not say.
+    public var chat: MonitoringChat? { groupId.map(MonitoringChat.group) ?? with.map(MonitoringChat.direct) }
 
     private enum CodingKeys: String, CodingKey {
         case id, message_id, group_id, sender_member_pubkey
-        case sender_device_pubkey, timestamp, envelope
+        case sender_device_pubkey, timestamp, envelope, with, reader_copy
     }
 
-    public init(id: Int64, messageId: String, groupId: String?, senderMemberPubkey: String, senderDevicePubkey: String?, timestamp: UInt64, envelope: MonitoringEnvelope) {
+    public init(id: Int64, messageId: String, groupId: String?, senderMemberPubkey: String, senderDevicePubkey: String?, timestamp: UInt64, envelope: MonitoringEnvelope, with: String? = nil, readerCopy: ReaderCopy? = nil) {
+        self.with = with; self.readerCopy = readerCopy
         self.id = id; self.messageId = messageId; self.groupId = groupId
         self.senderMemberPubkey = senderMemberPubkey
         self.senderDevicePubkey = senderDevicePubkey
@@ -280,6 +335,8 @@ public struct MonitoringRecord: Codable, Equatable, Identifiable {
         senderDevicePubkey = try c.decodeIfPresent(String.self, forKey: .sender_device_pubkey)
         timestamp = try c.decodeIfPresent(UInt64.self, forKey: .timestamp) ?? 0
         envelope = try c.decode(MonitoringEnvelope.self, forKey: .envelope)
+        with = try c.decodeIfPresent(String.self, forKey: .with)
+        readerCopy = try c.decodeIfPresent(ReaderCopy.self, forKey: .reader_copy)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -291,13 +348,16 @@ public struct MonitoringRecord: Codable, Equatable, Identifiable {
         try c.encodeIfPresent(senderDevicePubkey, forKey: .sender_device_pubkey)
         try c.encode(timestamp, forKey: .timestamp)
         try c.encode(envelope, forKey: .envelope)
+        try c.encodeIfPresent(with, forKey: .with)
+        try c.encodeIfPresent(readerCopy, forKey: .reader_copy)
     }
 }
 
 /// Reply of `GET /monitoring/thread`.
 public struct MonitoringThreadResponse: Codable, Equatable {
     public var memberPubkey: String
-    public var groupId: String
+    /// Nil for a one-on-one chat.
+    public var groupId: String?
     public var level: MonitoringLevel
     public var messages: [MonitoringRecord]
 
@@ -305,7 +365,7 @@ public struct MonitoringThreadResponse: Codable, Equatable {
         case member_pubkey, group_id, level, messages
     }
 
-    public init(memberPubkey: String, groupId: String, level: MonitoringLevel, messages: [MonitoringRecord]) {
+    public init(memberPubkey: String, groupId: String?, level: MonitoringLevel, messages: [MonitoringRecord]) {
         self.memberPubkey = memberPubkey; self.groupId = groupId
         self.level = level; self.messages = messages
     }
@@ -313,7 +373,7 @@ public struct MonitoringThreadResponse: Codable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         memberPubkey = try c.decode(String.self, forKey: .member_pubkey)
-        groupId = try c.decode(String.self, forKey: .group_id)
+        groupId = try c.decodeIfPresent(String.self, forKey: .group_id)
         level = try c.decode(MonitoringLevel.self, forKey: .level)
         messages = try c.decodeIfPresent([MonitoringRecord].self, forKey: .messages) ?? []
     }
@@ -321,7 +381,7 @@ public struct MonitoringThreadResponse: Codable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(memberPubkey, forKey: .member_pubkey)
-        try c.encode(groupId, forKey: .group_id)
+        try c.encodeIfPresent(groupId, forKey: .group_id)
         try c.encode(level, forKey: .level)
         try c.encode(messages, forKey: .messages)
     }
@@ -471,20 +531,35 @@ public enum MonitoringLogic {
     /// Page size for `GET /monitoring/thread`.
     public static let threadPageLimit = 100
 
-    /// Newest decrypted record per conversation from the
-    /// messages feed (the feed is newest-first, so the first
-    /// record seen for a group is its newest). Records with a
-    /// nil group_id cannot be attributed and are skipped.
-    public static func newestRecordByGroup(
+    /// Newest record per chat from the messages feed (the feed is
+    /// newest-first, so the first record seen for a chat is its newest).
+    /// Records the box puts in no chat are skipped.
+    public static func newestRecordByChat(
         in feed: [MonitoringRecord]
-    ) -> [String: MonitoringRecord] {
-        var result: [String: MonitoringRecord] = [:]
+    ) -> [MonitoringChat: MonitoringRecord] {
+        var result: [MonitoringChat: MonitoringRecord] = [:]
         for record in feed {
-            guard let groupId = record.groupId else { continue }
-            if result[groupId] == nil { result[groupId] = record }
+            guard let chat = record.chat else { continue }
+            if result[chat] == nil { result[chat] = record }
         }
         return result
     }
+
+    /// The chat a flag is about. One on a one-on-one message names no
+    /// group; its record says whose chat it is, or its sender does when
+    /// that is not the kid.
+    public static func chat(for flag: MonitoringFlag, in feed: [MonitoringRecord]) -> MonitoringChat? {
+        if let groupId = flag.groupId, !groupId.isEmpty { return .group(groupId) }
+        if let chat = targetRecord(for: flag, in: feed)?.chat { return chat }
+        return flag.senderMember.flatMap { $0 == flag.childMember ? nil : .direct($0) }
+    }
+
+    /// Why a message shows without its words.
+    public static let unopenedNote =
+        "This message can't be opened. It was sent before monitoring was on, or from an app that needs an update."
+    /// The same, for a chat with someone from another family.
+    public static let unopenedNeighborNote =
+        "Chats with people from other families can't be opened here."
 
     /// Finds a flag's target record by `message_id` equality.
     /// Returns nil when the flag cannot be jump-matched (its

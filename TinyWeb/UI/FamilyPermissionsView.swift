@@ -122,6 +122,10 @@ struct PeoplePermissionsCard: View {
                 row("Monitored", state.monitored ? "On" : "Off")
                 row("Your visibility level", state.storedLevel.displayName)
                 row("Sharing right now", state.liveLevel.displayName)
+                if state.liveLevel == .full {
+                    Text(FamilyVisibilityPresentation.fullForKidNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if state.isDormant {
                     Text(FamilyVisibilityPresentation.dormantNote)
                         .font(.caption).foregroundStyle(.secondary)
@@ -356,6 +360,10 @@ struct MemberPermissionsSheet: View {
             .labelsHidden()
             Text("Sharing right now: \(visibilityState.liveLevel.displayName)")
                 .font(.caption).foregroundStyle(.secondary)
+            if visibilityState.liveLevel == .full {
+                Text(FamilyVisibilityPresentation.fullForParentNote)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if visibilityState.isDormant {
                 Text(FamilyVisibilityPresentation.dormantNote)
                     .font(.caption).foregroundStyle(.secondary)

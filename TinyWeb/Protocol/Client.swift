@@ -1524,17 +1524,23 @@ public extension TinyWebClient {
             query: "user=\(userPubkeyHex)&limit=\(limit)",
             accept: "application/x-protobuf", signed: true
         ))
-        return try decodeMessageList(data)
+        return try decodeMessageList(data).messages
     }
 
-    /// GET /messages/conversation?user=&with= (signed, protobuf).
-    func getConversation(userPubkeyHex: String, withPubkeyHex: String) async throws -> [Message] {
+    /// GET /messages/conversation?user=&with= (signed, protobuf): the
+    /// messages between two people, and who else reads them.
+    func readChat(userPubkeyHex: String, withPubkeyHex: String) async throws -> MessageList {
         let (data, _) = try await perform(makeRequest(
             method: "GET", nodePath: "/messages/conversation",
             query: "user=\(userPubkeyHex)&with=\(withPubkeyHex)",
             accept: "application/x-protobuf", signed: true
         ))
         return try decodeMessageList(data)
+    }
+
+    /// Only the messages of `readChat`.
+    func getConversation(userPubkeyHex: String, withPubkeyHex: String) async throws -> [Message] {
+        try await readChat(userPubkeyHex: userPubkeyHex, withPubkeyHex: withPubkeyHex).messages
     }
 
     /// GET /messages/conversations?user= (signed, protobuf).
@@ -1547,9 +1553,9 @@ public extension TinyWebClient {
         return try ConversationList(decoding: data).conversations
     }
 
-    private func decodeMessageList(_ data: Data) throws -> [Message] {
+    private func decodeMessageList(_ data: Data) throws -> MessageList {
         do {
-            return try MessageList(decoding: data).messages
+            return try MessageList(decoding: data)
         } catch {
             throw TinyWebClientError.decoding("MessageList protobuf: \(error.localizedDescription)")
         }
@@ -2343,12 +2349,17 @@ public extension TinyWebClient {
         ))
     }
 
-    /// GET /monitoring/thread?member=&group=&limit=&before= (signed).
+    /// GET /monitoring/thread?member=&group=&limit=&before= (signed),
+    /// with `with=` in place of `group=` for a one-on-one chat.
     /// `before` is the integer row id of the oldest held record.
     func getMonitoringThread(
-        member: String, group: String, limit: Int = 100, before: Int64? = nil
+        member: String, chat: MonitoringChat, limit: Int = 100, before: Int64? = nil
     ) async throws -> MonitoringThreadResponse {
-        var query = "member=\(member)&group=\(group)&limit=\(limit)"
+        let which = switch chat {
+        case .group(let id): "group=\(id)"
+        case .direct(let with): "with=\(with)"
+        }
+        var query = "member=\(member)&\(which)&limit=\(limit)"
         if let before { query += "&before=\(before)" }
         return try await performJSON(makeRequest(
             method: "GET", nodePath: "/monitoring/thread",

@@ -226,14 +226,23 @@ struct DirectThreadView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            ComposeBar(
-                draft: $draft,
-                replyPreview: replyState.replyPreview,
-                onCancelReply: { replyState.cancelReply() }
-            ) {
-                model.messages.sendDirectMessage(to: partnerHex, text: draft, replyTo: replyState.replyToId)
-                draft = ""
-                replyState.clearAfterSend()
+            VStack(spacing: 4) {
+                if let note = model.messages.readers(ofChatWith: partnerHex).note(name: { model.memberName($0) }) {
+                    Label(note, systemImage: "eye")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                }
+                ComposeBar(
+                    draft: $draft,
+                    replyPreview: replyState.replyPreview,
+                    onCancelReply: { replyState.cancelReply() }
+                ) {
+                    model.messages.sendDirectMessage(to: partnerHex, text: draft, replyTo: replyState.replyToId)
+                    draft = ""
+                    replyState.clearAfterSend()
+                }
             }
         }
         .refreshable { await model.messages.loadDirectThread(partnerHex: partnerHex) }

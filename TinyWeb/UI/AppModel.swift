@@ -1213,7 +1213,12 @@ public final class AppModel: ObservableObject {
     }
 
     public func userName(forPubkeyHex hex: String) -> String {
-        users.first { $0.pubkey == hex }?.username ?? TinyWebHex.short(hex)
+        memberName(hex) ?? TinyWebHex.short(hex)
+    }
+
+    /// Nil for someone who is not on the family's list of people.
+    public func memberName(_ hex: String) -> String? {
+        users.first { $0.pubkey == hex }?.username
     }
 
     public func showError(_ message: String) { errorMessage = FriendlyError.sanitized(message) }

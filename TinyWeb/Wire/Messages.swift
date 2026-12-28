@@ -161,6 +161,11 @@ public struct Message: Equatable {
     public var signature: Data
     public var sessionId: Data
     public var messageIndex: UInt64
+    /// A one-on-one message's key, locked once more for each person who
+    /// reads the chat without being in it (`ChatReaders`). Set, even when
+    /// empty, on everything this app sends to one person; never on what
+    /// the box sends back. No part of the signature.
+    public var oversight: [KeyWrap]?
 
     public init(
         header: MessageHeader = MessageHeader(),
@@ -170,7 +175,8 @@ public struct Message: Equatable {
         keywraps: [KeyWrap] = [],
         signature: Data = Data(),
         sessionId: Data = Data(),
-        messageIndex: UInt64 = 0
+        messageIndex: UInt64 = 0,
+        oversight: [KeyWrap]? = nil
     ) {
         self.header = header
         self.payloadNonce = payloadNonce
@@ -180,6 +186,7 @@ public struct Message: Equatable {
         self.signature = signature
         self.sessionId = sessionId
         self.messageIndex = messageIndex
+        self.oversight = oversight
     }
 
     /// Builds a Message from an EncryptedPayload, mirroring
@@ -245,6 +252,11 @@ public struct Message: Equatable {
         w.writeBytesField(6, signature)
         w.writeBytesField(7, sessionId)
         w.writeUInt64Field(8, messageIndex)
+        if let oversight {
+            var copies = ProtobufWriter()
+            for wrap in oversight { copies.writeMessageField(1, wrap.encoded()) }
+            w.writeMessageField(9, copies.data)
+        }
         return w.data
     }
 
@@ -262,6 +274,80 @@ public struct Message: Equatable {
             case (6, 2): signature = try r.readLengthDelimited()
             case (7, 2): sessionId = try r.readLengthDelimited()
             case (8, 0): messageIndex = try r.readVarint()
+            case (9, 2):
+                var wraps: [KeyWrap] = []
+                var copies = ProtobufReader(try r.readLengthDelimited())
+                while !copies.isAtEnd {
+                    let tag = try copies.readTag()
+                    if tag.fieldNumber == 1, tag.wireType == 2 {
+                        wraps.append(try KeyWrap(decoding: copies.readLengthDelimited()))
+                    } else {
+                        try copies.skipField(wireType: tag.wireType)
+                    }
+                }
+                oversight = wraps
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// Who reads a one-on-one chat without being in it, as the box says with
+/// the chat's messages (`ChatReaders` in message.proto): the parents of a
+/// kid in it who is monitored at full access, and the family's box itself
+/// if it checks messages for safety. An older box says nothing, and lets
+/// nobody else read.
+public struct ChatReaders: Equatable {
+    public struct Reader: Equatable {
+        public var pubkey: Data
+        public var isBox: Bool
+
+        public init(pubkey: Data, isBox: Bool = false) {
+            self.pubkey = pubkey
+            self.isBox = isBox
+        }
+    }
+
+    public var readers: [Reader]
+    /// Who of the two in the chat is monitored.
+    public var monitored: [Data]
+
+    public init(readers: [Reader] = [], monitored: [Data] = []) {
+        self.readers = readers
+        self.monitored = monitored
+    }
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        for reader in readers {
+            var one = ProtobufWriter()
+            one.writeBytesField(1, reader.pubkey)
+            one.writeUInt32Field(2, reader.isBox ? 1 : 0)
+            w.writeMessageField(1, one.data)
+        }
+        for key in monitored { w.writeBytesField(2, key) }
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2):
+                var reader = Reader(pubkey: Data())
+                var one = ProtobufReader(try r.readLengthDelimited())
+                while !one.isAtEnd {
+                    let field = try one.readTag()
+                    switch (field.fieldNumber, field.wireType) {
+                    case (1, 2): reader.pubkey = try one.readLengthDelimited()
+                    case (2, 0): reader.isBox = try one.readVarint() != 0
+                    default: try one.skipField(wireType: field.wireType)
+                    }
+                }
+                readers.append(reader)
+            case (2, 2): monitored.append(try r.readLengthDelimited())
             default: try r.skipField(wireType: tag.wireType)
             }
         }
@@ -271,10 +357,13 @@ public struct Message: Equatable {
 public struct MessageList: Equatable {
     public var messages: [Message]
     public var totalCount: UInt32
+    /// Sent with the messages between two people.
+    public var readers: ChatReaders?
 
-    public init(messages: [Message] = [], totalCount: UInt32 = 0) {
+    public init(messages: [Message] = [], totalCount: UInt32 = 0, readers: ChatReaders? = nil) {
         self.messages = messages
         self.totalCount = totalCount
+        self.readers = readers
     }
 
     public func encoded() -> Data {
@@ -283,6 +372,7 @@ public struct MessageList: Equatable {
             w.writeMessageField(1, message.encoded())
         }
         w.writeUInt32Field(2, totalCount)
+        if let readers { w.writeMessageField(3, readers.encoded()) }
         return w.data
     }
 
@@ -294,6 +384,7 @@ public struct MessageList: Equatable {
             switch (tag.fieldNumber, tag.wireType) {
             case (1, 2): messages.append(try Message(decoding: r.readLengthDelimited()))
             case (2, 0): totalCount = UInt32(truncatingIfNeeded: try r.readVarint())
+            case (3, 2): readers = try ChatReaders(decoding: r.readLengthDelimited())
             default: try r.skipField(wireType: tag.wireType)
             }
         }
