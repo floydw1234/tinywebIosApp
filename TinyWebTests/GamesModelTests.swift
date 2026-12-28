@@ -131,7 +131,8 @@ final class GamesModelTests: XCTestCase {
         XCTAssertEqual(record.seq, 0)
         XCTAssertEqual(record.players.map(\.twHex), [me, other])
         XCTAssertEqual(model.gameRoom.openGameIdHex, record.gameId.twHex)
-        XCTAssertEqual(model.housePath, [.gameRoom, .gameMatch(record.gameId.twHex)])
+        XCTAssertEqual(model.shownTab, .games)
+        XCTAssertEqual(model.path(in: .games), [.gameMatch(record.gameId.twHex)])
         XCTAssertNil(model.errorMessage)
         model.gameRoom.stopGamePolling()
     }
@@ -168,7 +169,8 @@ final class GamesModelTests: XCTestCase {
         box.records = [row(0, "setout", by: me, game: "chess", players: [me, other])]
         await model.gameRoom.setOutChess(opponent: bea)
         XCTAssertEqual(model.gameRoom.openGameIdHex, table)
-        XCTAssertEqual(model.housePath, [.gameRoom, .gameMatch(table)])
+        XCTAssertEqual(model.shownTab, .games)
+        XCTAssertEqual(model.path(in: .games), [.gameMatch(table)])
         XCTAssertTrue(try box.posted().isEmpty)
         model.gameRoom.stopGamePolling()
     }
@@ -181,7 +183,7 @@ final class GamesModelTests: XCTestCase {
         await model.gameRoom.setOutCheckers(opponent: bea)
         XCTAssertEqual(model.errorMessage?.hasPrefix("Checkers didn't set out — "), true, model.errorMessage ?? "nil")
         XCTAssertEqual(model.gameRoom.openGameIdHex, "")
-        XCTAssertEqual(model.housePath, [])
+        XCTAssertEqual(model.path(in: .games), [])
     }
 
     @MainActor
@@ -189,7 +191,7 @@ final class GamesModelTests: XCTestCase {
         let box = Box()
         let (model, me) = try await makeModel(box)
         box.records = won(by: me, over: other)
-        model.housePath = [.gameRoom, .gameMatch(table)]
+        model.go(to: [.gameMatch(table)], in: .games)
         model.gameRoom.openGame(table.uppercased())
         try await eventually("finish posted") { try !box.posted().isEmpty }
         model.gameRoom.stopGamePolling()
@@ -199,12 +201,26 @@ final class GamesModelTests: XCTestCase {
         XCTAssertEqual(finish.payload.twHex, me)
     }
 
+    /// Every few seconds is for a game that is being looked at.
+    @MainActor
+    func testLeavingTheGamesTabStopsAskingForMoves() async throws {
+        let (model, _) = try await makeModel(Box())
+        model.go(to: [.gameMatch(table)], in: .games)
+        model.gameRoom.openGame(table)
+        XCTAssertTrue(model.gameRoom.isPolling)
+        model.show(.games)
+        XCTAssertTrue(model.gameRoom.isPolling)
+        model.show(.chats)
+        XCTAssertFalse(model.gameRoom.isPolling)
+        XCTAssertEqual(model.path(in: .games), [.gameMatch(table)], "it is still open there")
+    }
+
     @MainActor
     func testTheLosersPhoneLeavesClosingToTheWinner() async throws {
         let box = Box()
         let (model, me) = try await makeModel(box)
         box.records = won(by: other, over: me)
-        model.housePath = [.gameRoom, .gameMatch(table)]
+        model.go(to: [.gameMatch(table)], in: .games)
         model.gameRoom.openGame(table)
         await model.gameRoom.refreshGames()
         model.gameRoom.stopGamePolling()

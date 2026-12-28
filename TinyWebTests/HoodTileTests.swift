@@ -319,12 +319,12 @@ final class HoodTileTests: XCTestCase {
             configuration: client.configuration,
             familyStore: families)
         await model.bootstrap()
-        model.housePath = [.neighborhood(hoodBase)]
+        model.go(to: [.neighborhood(hoodBase)], in: .more)
         let hood = try XCTUnwrap(model.neighborhoodModel(hoodBaseURLString: hoodBase))
         await hood.refreshAll()
-        XCTAssertEqual(model.housePath, [.neighborhood(hoodBase)])
-        XCTAssertEqual(hood.destination(.livingRoom), .inNeighborhood(hoodBase, .livingRoom))
-        XCTAssertEqual(model.destination(.livingRoom), .livingRoom)
+        XCTAssertEqual(model.path(in: .more), [.neighborhood(hoodBase)])
+        XCTAssertEqual(hood.destination(.photoWall), .inNeighborhood(hoodBase, .photoWall))
+        XCTAssertEqual(model.destination(.photoWall), .photoWall)
     }
 }
 

@@ -67,8 +67,8 @@ final class WebSigninTests: XCTestCase {
                 "{\"browser_pubkey\":\"01\",\"label\":\"Mac\",\"issued_at\":1,\"expires_at\":2\(scope)}".utf8))
             return WebSigninWords.row(pass, until: "May 1")
         }
-        XCTAssertEqual(try row(#","scope":"household""#), "Kitchen, Game Room, Living Room and Photos · signed in until May 1")
-        XCTAssertEqual(try row(#","scope":"living-room-uploads""#), "Living Room uploads · signed in until May 1")
+        XCTAssertEqual(try row(#","scope":"household""#), "Calendar, TV & games and photos · signed in until May 1")
+        XCTAssertEqual(try row(#","scope":"living-room-uploads""#), "Movies and shows · signed in until May 1")
         XCTAssertEqual(try row(#","scope":"new""#), "Signed in until May 1")
         XCTAssertEqual(try row(""), "Signed in until May 1")
     }
@@ -167,7 +167,7 @@ final class WebSigninTests: XCTestCase {
         await model.webSignin.approve(asked)
         XCTAssertNil(model.webSignin.pending)
         XCTAssertEqual(box.approveBodies.count, 1)
-        XCTAssertEqual(model.webSignin.message, "Chrome on Mac is signed in. It can add to the Living Room for 30 days.")
+        XCTAssertEqual(model.webSignin.message, "Chrome on Mac is signed in. It can add movies and shows for 30 days.")
         let body = try XCTUnwrap(box.approveBodies.first)
         XCTAssertEqual(body["request_id"] as? String, Self.requestHex)
         XCTAssertEqual(body["scope"] as? String, "living-room-uploads")
@@ -187,7 +187,7 @@ final class WebSigninTests: XCTestCase {
         XCTAssertTrue(model.webSignin.passes.isEmpty)
     }
 
-    /// The Front Door's scanner took a computer's code and asked nothing.
+    /// One scanner took a computer's code once and asked nothing.
     func testEveryScannerThatTakesAComputersCodeAsks() throws {
         let ui = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -205,7 +205,7 @@ final class WebSigninTests: XCTestCase {
                     "\(file.lastPathComponent): \(view.prefix(40))")
             }
         }
-        XCTAssertEqual(scanners, 3)
+        XCTAssertEqual(scanners, 2)
     }
 
     /// The whole house, with the question closed before the yes runs.
@@ -228,7 +228,7 @@ final class WebSigninTests: XCTestCase {
             issuedAt: 1_800_000_000, expiresAt: 1_800_000_000 + WebSignin.passSeconds)
         let signature = try TinyWebHex.decode(try XCTUnwrap(body["signature"] as? String))
         XCTAssertTrue(SodiumKit.verifyDetached(signature: signature, message: digest, publicKey: identity.member.publicKey))
-        XCTAssertEqual(model.webSignin.message, "Chrome on Mac is signed in. It can use the Kitchen, the Game Room, the Living Room and the photo wall for 30 days.")
+        XCTAssertEqual(model.webSignin.message, "Chrome on Mac is signed in. It can use the calendar, TV & games and photos for 30 days.")
     }
 
     @MainActor

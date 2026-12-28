@@ -24,6 +24,7 @@ final class PhotoWallNoSlideshowTests: XCTestCase {
     for path in [
       "TinyWeb/UI/House.swift",
       "TinyWeb/UI/HouseViews.swift",
+      "TinyWeb/UI/HomeViews.swift",
       "TinyWeb/UI/PhotoWallViews.swift",
       "TinyWeb/UI/AppModel.swift",
       "TinyWeb/UI/GamesModel.swift",
@@ -44,28 +45,14 @@ final class PhotoWallNoSlideshowTests: XCTestCase {
 
   // MARK: Static wall wiring (mirrors Android PhotosUiTest style)
 
-  func testLivingRoomShowsSinglePhotoWallTile() throws {
-    let house = try appSource("TinyWeb/UI/HouseViews.swift")
-    let livingStart = try XCTUnwrap(house.range(of: "struct LivingRoomView"))
-    let livingEnd = try XCTUnwrap(
-      house.range(of: "private var otherGroupsBar", range: livingStart.lowerBound..<house.endIndex))
-    let living = String(house[livingStart.lowerBound..<livingEnd.lowerBound])
-    XCTAssertTrue(living.contains("FeatureRegistry.isPhotoWallVisible"))
-    XCTAssertTrue(living.contains("photoWallTile"))
-    XCTAssertFalse(living.contains("photoWallSlideshowTile"))
-    XCTAssertTrue(living.contains("Text(\"Photo Wall\")"))
-    XCTAssertTrue(living.contains("model.photoWall.unseenPhotoCount"))
-    XCTAssertTrue(living.contains("refreshPhotoPosts"))
-  }
-
   func testHouseRoutesPhotoWallNotSlideshow() throws {
     let house = try appSource("TinyWeb/UI/House.swift")
     XCTAssertTrue(house.contains("case photoWall"))
     XCTAssertFalse(house.contains("photoWallSlideshow"))
-    let views = try appSource("TinyWeb/UI/HouseViews.swift")
+    let views = try appSource("TinyWeb/UI/HomeViews.swift")
+    // A tab at home, a screen in a neighborhood.
+    XCTAssertTrue(views.contains("case .photos: PhotoWallFeedView(model: model)"))
     XCTAssertTrue(views.contains("case .photoWall:"))
-    XCTAssertTrue(views.contains("PhotoWallFeedView(model: model)"))
-    XCTAssertTrue(views.contains("HouseDestination.photoWall)"))
     XCTAssertTrue(views.contains("case .photo(let blobId):"))
     XCTAssertTrue(views.contains("PhotoDetailView(model: model"))
     XCTAssertFalse(views.contains("PhotoWallSlideshowView"))
@@ -75,7 +62,7 @@ final class PhotoWallNoSlideshowTests: XCTestCase {
     let wall = try appSource("TinyWeb/UI/PhotoWallViews.swift")
     XCTAssertTrue(wall.contains("struct PhotoWallFeedView"))
     XCTAssertTrue(wall.contains("struct PhotoDetailView"))
-    XCTAssertTrue(wall.contains("\"No photos on the wall yet.\""))
+    XCTAssertTrue(wall.contains("No photos yet."))
     XCTAssertTrue(wall.contains("Photos couldn't load:"))
     XCTAssertTrue(wall.contains("\"This photo couldn't load.\""))
     XCTAssertTrue(wall.contains("\"Try again\""))

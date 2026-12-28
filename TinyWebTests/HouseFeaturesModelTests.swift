@@ -191,7 +191,7 @@ final class HouseFeaturesModelTests: XCTestCase {
     }
 
     @MainActor
-    func testAChoreToConfirmPutsADotOnTheKitchen() async throws {
+    func testAChoreToConfirmPutsANumberOnTheCalendar() async throws {
         let box = Box()
         let (model, _) = try await makeModel(box)
         box.chores = [chore("awaiting_confirmation")]
@@ -199,7 +199,8 @@ final class HouseFeaturesModelTests: XCTestCase {
         XCTAssertFalse(model.needsAction(in: .kitchen), "not for someone who cannot confirm")
         model.choreChart.take(Listed(rows: [chore("awaiting_confirmation")], can: Capabilities([.manage])))
         XCTAssertTrue(model.needsAction(in: .kitchen))
-        model.sawKitchen()
+        XCTAssertEqual(model.badge(in: .calendar), 1)
+        model.sawCalendar()
         XCTAssertTrue(model.needsAction(in: .kitchen), "looking is not doing")
         model.choreChart.take(Listed(rows: [chore("done")], can: Capabilities([.manage])))
         XCTAssertFalse(model.needsAction(in: .kitchen))

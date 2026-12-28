@@ -92,14 +92,15 @@ final class MessagesModelTests: XCTestCase {
     }
 
     @MainActor
-    func testOpeningAPersonGoesToTheirRoomButNeverYourOwn() async throws {
+    func testOpeningAPersonGoesToTheChatWithThemButNeverWithYourself() async throws {
         let box = PretendBox()
         let (model, me) = try await box.phone()
         await model.messages.selectPerson(try user(me))
-        XCTAssertTrue(model.housePath.isEmpty)
+        XCTAssertTrue(model.path(in: .chats).isEmpty)
+        model.show(.more)
         await model.messages.selectPerson(try user(friend))
-        XCTAssertEqual(model.housePath, [.bedroom(friend)])
-        XCTAssertEqual(model.chatPath, [.direct(friend)])
+        XCTAssertEqual(model.shownTab, .chats)
+        XCTAssertEqual(model.path(in: .chats), [.chat(friend)])
     }
 
     private func user(_ hex: String) throws -> NodeUser {
@@ -250,26 +251,42 @@ final class MessagesModelTests: XCTestCase {
     }
 
     @MainActor
-    func testLeavingAGroupClosesItsRoom() async throws {
+    func testLeavingAGroupClosesItsChat() async throws {
         let box = PretendBox()
         let (model, me, group) = try await inAGroup(box)
         await model.messages.selectGroup(group)
         XCTAssertEqual(model.messages.selectedGroupId, groupId)
-        model.housePath = [.livingRoom, .group(groupId)]
-        model.chatPath = [.group(groupId)]
+        model.paths = [.chats: [.group(groupId)], .more: [.settings]]
         for member in [friend, me] {
             box.reply(to: "DELETE /groups/\(groupId)/members/\(member)", 200, #"""
             {"group_id":"\#(groupId)","name":"Cousins","creator":"\#(me)","created_at":1,"members":[]}
             """#)
         }
         await model.messages.removeGroupMember(groupId: groupId, memberPubkey: friend)
-        XCTAssertEqual(model.housePath.count, 2, "someone else leaving keeps it open")
+        XCTAssertEqual(model.path(in: .chats), [.group(groupId)], "someone else leaving keeps it open")
         XCTAssertEqual(model.messages.selectedGroupId, groupId)
         await model.messages.removeGroupMember(groupId: groupId, memberPubkey: me)
         XCTAssertNil(model.messages.selectedGroupId)
         XCTAssertTrue(model.messages.groupThread.isEmpty)
-        XCTAssertEqual(model.housePath, [.livingRoom])
-        XCTAssertTrue(model.chatPath.isEmpty)
+        XCTAssertTrue(model.path(in: .chats).isEmpty)
+        XCTAssertEqual(model.path(in: .more), [.settings])
+    }
+
+    @MainActor
+    func testANewGroupSaysWhichItIs() async throws {
+        let box = PretendBox()
+        let (model, me, _) = try await inAGroup(box)
+        box.reply(to: "POST /groups", 200, #"""
+        {"group_id":"\#(groupId)","name":"Cousins","creator":"\#(me)","created_at":1,"members":["\#(me)"]}
+        """#)
+        let made = await model.messages.createGroup(name: " Cousins ", memberPubkeys: [friend])
+        XCTAssertEqual(made, groupId)
+        let unnamed = await model.messages.createGroup(name: " ", memberPubkeys: [friend])
+        XCTAssertNil(unnamed)
+        box.reply(to: "POST /groups", 500, #"{"error":"broken"}"#)
+        let refused = await model.messages.createGroup(name: "Again", memberPubkeys: [friend])
+        XCTAssertNil(refused)
+        XCTAssertNotNil(model.errorMessage)
     }
 
     // MARK: Reactions

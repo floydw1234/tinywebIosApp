@@ -223,6 +223,7 @@ final class NeighborhoodModelTests: XCTestCase {
         await family.loadDoorAndNeighborhoodActions()
         XCTAssertTrue(model.needsAction(in: .kitchen))
         XCTAssertFalse(family.needsAction(in: .kitchen))
+        XCTAssertEqual(family.badge(in: .more), 1, "the way to the neighborhood")
         XCTAssertFalse(model.needsAction(in: .kitchen, now: Date().addingTimeInterval(8000)), "over")
 
         try box.answer("/d/hood/events/rsvps", "rsvps", [NodeEventRsvp(

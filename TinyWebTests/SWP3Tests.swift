@@ -144,7 +144,7 @@ final class SWP3Tests: XCTestCase {
             Set(["calendar", "events"]))
     }
 
-    // MARK: House room visibility (family config gating)
+    // MARK: Which tabs show (family config gating)
 
     /// The box's full default list, as `GET /household/config`
     /// returns it when every app is on.
@@ -156,79 +156,39 @@ final class SWP3Tests: XCTestCase {
         FamilyConfig(enabledApps: allBoxApps.filter { $0 != app })
     }
 
-    func testHouseUnrestrictedShowsEveryRoomAndSection() {
-        for room in [HouseRoomID.livingRoom, .kitchen, .gameRoom, .frontDoor, .utilityRoom, .bedroom("aa")] {
-            XCTAssertTrue(FeatureRegistry.isHouseRoomVisible(
-                room, config: .unrestricted, isEnrolled: true), "\(room) should show")
+    private func tabs(_ config: FamilyConfig, isEnrolled: Bool = true) -> [AppTab] {
+        AppTab.allCases.filter {
+            FeatureRegistry.isTabVisible($0, config: config, isEnrolled: isEnrolled)
         }
+    }
+
+    func testEveryTabShowsUnlessTheFamilySwitchedItsAppOff() {
+        XCTAssertEqual(tabs(.unrestricted), [.chats, .photos, .calendar, .games, .more])
+        XCTAssertEqual(tabs(FamilyConfig(enabledApps: allBoxApps)), [.chats, .photos, .calendar, .games, .more])
+        XCTAssertEqual(tabs(boxConfig(without: "messages")), [.photos, .calendar, .games, .more])
+        XCTAssertEqual(tabs(boxConfig(without: "photos")), [.chats, .calendar, .games, .more])
+        XCTAssertEqual(tabs(boxConfig(without: "calendar")), [.chats, .photos, .games, .more])
+        XCTAssertEqual(tabs(boxConfig(without: "location")), [.chats, .photos, .calendar, .games, .more])
+    }
+
+    /// The box has no ids for games, joining or settings, so there is
+    /// nothing to gate those tabs on. `files` has no tab.
+    func testGamesAndMoreShowEvenWhenEveryBoxAppIsOff() {
+        XCTAssertEqual(tabs(FamilyConfig(enabledApps: [])), [.games, .more])
+        XCTAssertEqual(tabs(FamilyConfig(enabledApps: ["files"])), [.games, .more])
+    }
+
+    func testTheMapGoesWithTheLocationApp() {
+        for app in ["messages", "calendar", "photos"] {
+            XCTAssertTrue(FeatureRegistry.isFamilyMapVisible(config: boxConfig(without: app), isEnrolled: true), app)
+        }
+        XCTAssertFalse(FeatureRegistry.isFamilyMapVisible(config: boxConfig(without: "location"), isEnrolled: true))
         XCTAssertTrue(FeatureRegistry.isFamilyMapVisible(config: .unrestricted, isEnrolled: true))
-        XCTAssertTrue(FeatureRegistry.isPhotoWallVisible(config: .unrestricted, isEnrolled: true))
-    }
-
-    func testHouseMessagesOffHidesBedroomsAndLivingRoomOnly() {
-        let config = boxConfig(without: "messages")
-        XCTAssertFalse(FeatureRegistry.isBedroomsVisible(config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isLivingRoomVisible(config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isHouseRoomVisible(
-            .bedroom("aa"), config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isHouseRoomVisible(
-            .livingRoom, config: config, isEnrolled: true))
-        XCTAssertTrue(FeatureRegistry.isKitchenVisible(config: config, isEnrolled: true))
-        XCTAssertTrue(FeatureRegistry.isFamilyMapVisible(config: config, isEnrolled: true))
-        XCTAssertTrue(FeatureRegistry.isPhotoWallVisible(config: config, isEnrolled: true))
-    }
-
-    func testHouseCalendarOffHidesKitchenOnly() {
-        let config = boxConfig(without: "calendar")
-        XCTAssertFalse(FeatureRegistry.isKitchenVisible(config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isHouseRoomVisible(
-            .kitchen, config: config, isEnrolled: true))
-        XCTAssertTrue(FeatureRegistry.isBedroomsVisible(config: config, isEnrolled: true))
-        XCTAssertTrue(FeatureRegistry.isLivingRoomVisible(config: config, isEnrolled: true))
-    }
-
-    func testHouseLocationOffKeepsKitchenWithoutMapCard() {
-        let config = boxConfig(without: "location")
-        XCTAssertTrue(FeatureRegistry.isKitchenVisible(config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isFamilyMapVisible(config: config, isEnrolled: true))
-        XCTAssertTrue(FeatureRegistry.isPhotoWallVisible(config: config, isEnrolled: true))
-    }
-
-    func testHousePhotosOffKeepsLivingRoomWithoutPhotoWall() {
-        let config = boxConfig(without: "photos")
-        XCTAssertTrue(FeatureRegistry.isLivingRoomVisible(config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isPhotoWallVisible(config: config, isEnrolled: true))
-        XCTAssertTrue(FeatureRegistry.isFamilyMapVisible(config: config, isEnrolled: true))
-    }
-
-    func testHouseUngatedRoomsShowEvenWhenEveryBoxAppIsOff() {
-        // The box has no ids for games, joining or settings, so
-        // these rooms have nothing to gate on and always show.
-        let config = FamilyConfig(enabledApps: [])
-        for room in [HouseRoomID.gameRoom, .frontDoor, .utilityRoom] {
-            XCTAssertTrue(FeatureRegistry.isHouseRoomVisible(
-                room, config: config, isEnrolled: true), "\(room) should show")
-        }
-        XCTAssertFalse(FeatureRegistry.isBedroomsVisible(config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isKitchenVisible(config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isFamilyMapVisible(config: config, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isPhotoWallVisible(config: config, isEnrolled: true))
-        // `files` has no House room: listing it alone opens none
-        // of the gated rooms.
-        let filesOnly = FamilyConfig(enabledApps: ["files"])
-        XCTAssertFalse(FeatureRegistry.isBedroomsVisible(config: filesOnly, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isKitchenVisible(config: filesOnly, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isFamilyMapVisible(config: filesOnly, isEnrolled: true))
-        XCTAssertFalse(FeatureRegistry.isPhotoWallVisible(config: filesOnly, isEnrolled: true))
-    }
-
-    func testHouseNothingShowsWhenUnenrolled() {
-        for room in [HouseRoomID.livingRoom, .kitchen, .gameRoom, .frontDoor, .utilityRoom, .bedroom("aa")] {
-            XCTAssertFalse(FeatureRegistry.isHouseRoomVisible(
-                room, config: .unrestricted, isEnrolled: false), "\(room) should hide")
-        }
         XCTAssertFalse(FeatureRegistry.isFamilyMapVisible(config: .unrestricted, isEnrolled: false))
-        XCTAssertFalse(FeatureRegistry.isPhotoWallVisible(config: .unrestricted, isEnrolled: false))
+    }
+
+    func testNoTabShowsWhenUnenrolled() {
+        XCTAssertEqual(tabs(.unrestricted, isEnrolled: false), [])
     }
 
     func testRegistryUnenrolledShowsNoTabs() {

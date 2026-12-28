@@ -1316,30 +1316,20 @@ final class NeighborhoodInviteGateTests: XCTestCase {
     }
 }
 
-/// Front Door placement and bulletin label (Williams live test,
-/// Dec 15): membership lives at the Front Door, never the home
-/// screen; the neighborhood bulletin reads as a board.
-final class FrontDoorAndBulletinTests: XCTestCase {
-    func testMembershipLivesAtFrontDoorNotHome() {
-        XCTAssertTrue(NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: true))
-        XCTAssertFalse(NeighborhoodPolicy.showsMembershipAtFrontDoor(isClan: false))
-        // No home counterpart: the home exposes no management via
-        // `NeighborhoodMembersViewState` for `.neighborhoodHome`
-        // (see testMemberManagementStateOnlyAtFrontDoor below).
-    }
-
-    func testNeighborhoodBulletinReadsAsBulletinBoard() {
-        XCTAssertEqual(NeighborhoodPolicy.bulletinTitle(isClan: true), "Bulletin Board")
-        XCTAssertEqual(NeighborhoodPolicy.bulletinTitle(isClan: false), "Living Room")
-        // The chat inside the board has its own name, whatever the
-        // box calls it. A family's chat and other groups keep theirs.
+/// What the chat everybody is in is called, and where membership is
+/// managed: on a screen of its own, never a neighborhood's first one.
+final class MembershipAndChatNameTests: XCTestCase {
+    func testTheChatEverybodyIsInHasOneNameWhateverTheBoxCallsIt() {
+        // Older boxes call a family's "Living Room". Other groups keep
+        // the names people gave them.
         func title(_ name: String, bulletin: Bool, isClan: Bool) -> String {
             NeighborhoodPolicy.title(of: NodeGroup(
                 group_id: "02", name: name, creator: "aa", created_at: 1,
                 members: ["aa"], bulletin: bulletin), isClan: isClan)
         }
-        XCTAssertEqual(title("Bulletin Board", bulletin: true, isClan: true), "Group Chat")
-        XCTAssertEqual(title("Living Room", bulletin: true, isClan: false), "Living Room")
+        XCTAssertEqual(title("Bulletin Board", bulletin: true, isClan: true), "Group chat")
+        XCTAssertEqual(title("Living Room", bulletin: true, isClan: false), "Family chat")
+        XCTAssertEqual(title("Living Room", bulletin: false, isClan: false), "Living Room")
         XCTAssertEqual(title("Garden club", bulletin: false, isClan: true), "Garden club")
     }
 

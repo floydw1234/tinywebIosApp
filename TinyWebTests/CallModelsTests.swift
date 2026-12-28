@@ -81,7 +81,7 @@ final class CallModelsTests: XCTestCase {
 
         // Busy: the lobby is closed to us and another call is declined.
         await model.lobby.joinGameRoomLobby()
-        XCTAssertEqual(model.errorMessage, "Finish your call before joining the game-room lobby.")
+        XCTAssertEqual(model.errorMessage, "Finish your call before joining the talk.")
         XCTAssertFalse(model.lobby.isInGameRoomLobby)
         model.errorMessage = nil
         await model.calls.handleCallSignal(invite(callId, from: try person()))
@@ -149,7 +149,7 @@ final class CallModelsTests: XCTestCase {
         await model.groupCalls.startGroupCall(group: group, media: .voice)
         XCTAssertEqual(model.errorMessage, "Microphone permission is needed for a call.")
         await model.lobby.joinGameRoomLobby()
-        XCTAssertEqual(model.errorMessage, "Microphone permission is needed for the voice lobby.")
+        XCTAssertEqual(model.errorMessage, "Microphone permission is needed to talk.")
         XCTAssertFalse(model.groupCalls.isInGroupCall)
         XCTAssertFalse(model.lobby.isInGameRoomLobby)
         XCTAssertTrue(try notes(box).isEmpty)
@@ -239,7 +239,7 @@ final class CallModelsTests: XCTestCase {
         await model.lobby.joinGameRoomLobby()
         XCTAssertEqual(
             model.errorMessage,
-            "The voice lobby is full — it holds up to \(GameRoomLobby.maxOccupants) people.")
+            "The talk is full. It holds up to \(GameRoomLobby.maxOccupants) people.")
         XCTAssertFalse(model.lobby.isInGameRoomLobby)
 
         model.errorMessage = nil

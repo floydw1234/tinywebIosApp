@@ -67,9 +67,9 @@ final class NewsTests: XCTestCase {
         // The timer already took the notice: the push reads anyway.
         await phone.handleNotice()
         XCTAssertEqual(model.badge(for: .bedroom(kim)), 1)
-        XCTAssertEqual(model.badge(for: .livingRoom), 1)
         XCTAssertEqual(model.badge(for: .group(cousins)), 1)
         XCTAssertEqual(model.badge(for: .group(chess)), 0)
+        XCTAssertEqual(model.badge(in: .chats), 2)
         XCTAssertNil(model.errorMessage)
     }
 
@@ -88,7 +88,7 @@ final class NewsTests: XCTestCase {
         notices(box, [1])
         await phone.newsWatch.look()
         XCTAssertEqual(model.badge(for: .bedroom(kim)), 1)
-        XCTAssertEqual(model.badge(for: .livingRoom), 1, "the photo")
+        XCTAssertEqual(model.badge(in: .photos), 1)
         for path in ["/games", "/chores"] {
             XCTAssertTrue(box.asked.dropFirst(read).contains(path), path)
         }
@@ -211,12 +211,12 @@ final class NewsTests: XCTestCase {
         let other = try message(from: kim, at: now + 5, group: chess)
         has(box, [first, other])
         await model.refreshNews()
-        XCTAssertEqual(model.badge(for: .livingRoom), 2)
+        XCTAssertEqual(model.badge(in: .chats), 2)
         let group = try XCTUnwrap(model.messages.groups.first { $0.group_id == cousins })
         await model.messages.loadGroupThread(group: group)
         XCTAssertEqual(model.badge(for: .group(cousins)), 0)
         XCTAssertEqual(model.badge(for: .group(chess)), 1)
-        XCTAssertEqual(model.badge(for: .livingRoom), 1)
+        XCTAssertEqual(model.badge(in: .chats), 1)
         has(box, [first, other, try message(from: kim, at: now + 11, group: cousins)])
         await model.refreshNews()
         XCTAssertEqual(model.badge(for: .group(cousins)), 1)
@@ -254,20 +254,20 @@ final class NewsTests: XCTestCase {
     }
 
     @MainActor
-    func testAPhotoShowsOnTheLivingRoomUntilTheWallIsSeen() async throws {
+    func testAPhotoShowsOnItsTabUntilThePhotosAreSeen() async throws {
         let box = PretendBox()
         let (_, model) = try await atHome(box)
         try box.answer("/photo-posts", "posts", [
             NodePhotoPost(blob_id: "aa", poster_member_pubkey: kim, created_at: now)])
         await model.refreshNews()
-        XCTAssertEqual(model.badge(for: .livingRoom), 1)
+        XCTAssertEqual(model.badge(in: .photos), 1)
         model.photoWall.markPhotoWallSeen()
         await model.refreshNews()
-        XCTAssertEqual(model.badge(for: .livingRoom), 0)
+        XCTAssertEqual(model.badge(in: .photos), 0)
     }
 
     @MainActor
-    func testAnEventIsNewUntilTheKitchenShowsItAndNeverForWhoMadeIt() async throws {
+    func testAnEventIsNewUntilTheCalendarShowsItAndNeverForWhoMadeIt() async throws {
         let box = PretendBox()
         let (_, model) = try await atHome(box)
         func event(_ id: String, by member: String) -> NodeEvent {
@@ -279,8 +279,78 @@ final class NewsTests: XCTestCase {
         try box.answer("/events", "events", [event("01", by: kim), event("02", by: try XCTUnwrap(model.myPubkeyHex))])
         await model.refreshNews()
         XCTAssertEqual(model.badge(for: .kitchen), 1)
-        model.sawKitchen()
+        model.sawCalendar()
         await model.refreshNews()
         XCTAssertEqual(model.badge(for: .kitchen), 0)
+    }
+
+    // MARK: Where a notification leads
+
+    @MainActor
+    func testATappedNotificationOpensTheOnlyChatWithNews() async throws {
+        let box = PretendBox()
+        let (phone, model) = try await atHome(box)
+        phone.isReady = true
+        model.go(to: [.settings], in: .more)
+        has(box, [try message(from: kim, at: now + 5)])
+        await phone.openNotice(familyId: model.familyId)
+        XCTAssertEqual(model.shownTab, .chats)
+        XCTAssertEqual(model.path(in: .chats), [.chat(kim)])
+        XCTAssertEqual(model.path(in: .more), [.settings], "the other tab keeps its place")
+    }
+
+    @MainActor
+    func testWithNewsInMoreThanOneChatItShowsTheList() async throws {
+        let box = PretendBox()
+        let (phone, model) = try await atHome(box)
+        phone.isReady = true
+        model.go(to: [.chat(kim)], in: .chats)
+        has(box, [try message(from: kim, at: now + 5), try message(from: kim, at: now + 6, group: chess)])
+        await phone.openNotice(familyId: nil)
+        XCTAssertEqual(model.shownTab, .chats)
+        XCTAssertEqual(model.path(in: .chats), [])
+    }
+
+    @MainActor
+    func testANotificationWithNothingNewLeavesThePersonWhereTheyAre() async throws {
+        let box = PretendBox()
+        let (phone, model) = try await atHome(box)
+        phone.isReady = true
+        model.go(to: [.settings], in: .more)
+        await phone.openNotice(familyId: model.familyId)
+        XCTAssertEqual(model.shownTab, .more)
+        try box.answer("/photo-posts", "posts", [
+            NodePhotoPost(blob_id: "aa", poster_member_pubkey: kim, created_at: now)])
+        await phone.openNotice(familyId: model.familyId)
+        XCTAssertEqual(model.shownTab, .photos)
+    }
+
+    /// Reading the news takes a moment, and they may have gone on.
+    @MainActor
+    func testWhoeverWentSomewhereMeanwhileStaysThere() async throws {
+        let box = PretendBox()
+        let (phone, model) = try await atHome(box)
+        phone.isReady = true
+        has(box, [try message(from: kim, at: now + 5)])
+        let slow = box.hold("/messages/recent")
+        let tap = Task { await phone.openNotice(familyId: nil) }
+        await slow.reached()
+        model.show(.calendar)
+        slow.letGo()
+        await tap.value
+        XCTAssertEqual(model.shownTab, .calendar)
+        XCTAssertEqual(model.path(in: .chats), [])
+    }
+
+    /// The tap started the app: nothing has been read yet.
+    @MainActor
+    func testATapThatStartedTheAppWaitsUntilItIsReady() async throws {
+        let box = PretendBox()
+        let (phone, model) = try await atHome(box)
+        has(box, [try message(from: kim, at: now + 5)])
+        await phone.openNotice(familyId: nil)
+        XCTAssertEqual(model.path(in: .chats), [])
+        await phone.launch()
+        XCTAssertEqual(model.path(in: .chats), [.chat(kim)])
     }
 }

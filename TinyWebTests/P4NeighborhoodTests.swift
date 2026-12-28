@@ -265,7 +265,7 @@ final class P4NeighborhoodTests: XCTestCase {
         await model.people.loadFamilyPermissions()
 
         XCTAssertTrue(model.isHelperMembership)
-        XCTAssertEqual(model.helperMembershipCaption, "you help run this house")
+        XCTAssertEqual(model.helperMembershipCaption, "You help run this family")
         XCTAssertFalse(model.showsBedroomRooms)
         XCTAssertTrue(model.houseLayout.bedrooms.isEmpty)
         XCTAssertEqual(model.myFamilyMemberRole?.sponsor, "bb22")
@@ -273,7 +273,7 @@ final class P4NeighborhoodTests: XCTestCase {
         XCTAssertEqual(families.record(id: record.id)?.myMembershipKind, "helper")
         XCTAssertEqual(record.membershipCaption, nil)
         XCTAssertEqual(
-            families.record(id: record.id)?.membershipCaption, "you help run this house")
+            families.record(id: record.id)?.membershipCaption, "You help run this family")
     }
 
     @MainActor

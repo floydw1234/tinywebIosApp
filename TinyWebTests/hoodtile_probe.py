@@ -9,7 +9,8 @@ store = (root / "TinyWeb/Protocol/FamilyStore.swift").read_text()
 model = (root / "TinyWeb/UI/AppModel.swift").read_text()
 door = (root / "TinyWeb/UI/FrontDoorModel.swift").read_text()
 house = (root / "TinyWeb/UI/House.swift").read_text()
-house_views = (root / "TinyWeb/UI/HouseViews.swift").read_text()
+home_views = (root / "TinyWeb/UI/HomeViews.swift").read_text()
+more_views = (root / "TinyWeb/UI/MoreViews.swift").read_text()
 hood_views = (root / "TinyWeb/UI/NeighborhoodViews.swift").read_text()
 tests = (root / "TinyWebTests/HoodTileTests.swift").read_text()
 
@@ -28,15 +29,15 @@ ck("app: migration surfaces loudly", "try? NeighborhoodMembershipStore.migrateLe
 ck("tests: real household paths asserted", 'hasSuffix("/household/config")' in tests and 'hasSuffix("/household/devices")' in tests and "/household/members" not in tests)
 ck("store: neighborhoodMemberships field", "neighborhoodMemberships" in store)
 ck("app: ensureClanFamilyRecord removed", "ensureClanFamilyRecord" not in model)
-ck("app: one model per neighborhood", "func neighborhoodModel(" in model and "case .inNeighborhood" in house_views)
+ck("app: one model per neighborhood", "func neighborhoodModel(" in model and "case .inNeighborhood" in home_views)
 ck("app: only the box's list changes memberships", "getFamilyNeighborhoods" in door and "upsertNeighborhoodMembership" not in door)
 ck("app: legacy migration on bootstrap", "migrateLegacyClanRecords" in model)
 ck("app: isClanFamily is tile view", "isClanFamily: Bool { neighborhood != nil }" in model and "activeFamily?.isClan" not in model.split("isClanFamily")[1].split("public var")[0])
 ck("app: founding notice in place", "is ready.\"" in door and "Switched to the neighborhood" not in door)
 ck("house: neighborhood destinations", "case neighborhoodList" in house and "case neighborhood" in house)
-ck("ui: home tile", "neighborhoodTileSection" in house_views)
+ck("ui: rows in More", "NeighborhoodLabel(" in more_views)
 ck("ui: neighborhood screen", "NeighborhoodHomeView" in hood_views)
-ck("ui: switcher hides clan", "switcherFamilies" in house_views)
+ck("ui: switcher hides clan", "switcherFamilies" in more_views)
 for fn in [
     "testLegacyClanRecordMigratesToMembership",
     "testFoundingDoesNotSwitchFamily",
