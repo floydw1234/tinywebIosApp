@@ -127,6 +127,9 @@ public enum FriendlyError {
         if let entryError = error as? EntryCodeError {
             return entryError.plainMessage
         }
+        if let addressError = error as? BoxAddressError {
+            return addressError.plainMessage
+        }
         if let urlError = error as? URLError {
             return classify(urlError)
         }

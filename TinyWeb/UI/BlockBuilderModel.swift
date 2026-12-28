@@ -24,7 +24,7 @@ public final class BlockBuilderModel: ObservableObject, FeatureModel {
     /// The page to open; with no server to open it from, says so.
     func openPage() async -> BlockBuilderPage? {
         var page: BlockBuilderPage?
-        await request { client in page = BlockBuilderPage(configuration: client.configuration) }
+        await request { client in page = BlockBuilderPage(configuration: client.configurationNow) }
         return page
     }
 

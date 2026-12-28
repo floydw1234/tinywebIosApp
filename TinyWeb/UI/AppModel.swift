@@ -141,6 +141,7 @@ public final class AppModel: ObservableObject {
     public let deviceList = DevicesModel()
     public let backup = BackupModel()
     public let webSignin = WebSigninModel()
+    public let boxAddress = BoxAddressModel()
     public let people = PeopleModel()
     public let remoteInvites = RemoteInvitesModel()
     public let lettingIn: LettingInModel
@@ -498,6 +499,7 @@ public final class AppModel: ObservableObject {
         deviceList.host = self
         backup.host = self
         webSignin.host = self
+        boxAddress.host = self
         people.host = self
         remoteInvites.host = self
         lettingIn.host = self
@@ -520,7 +522,8 @@ public final class AppModel: ObservableObject {
             joining.objectWillChange, messages.objectWillChange,
             calls.objectWillChange, groupCalls.objectWillChange,
             lobby.objectWillChange, missedCalls.objectWillChange,
-            frontDoor.objectWillChange, webSignin.objectWillChange)
+            frontDoor.objectWillChange, webSignin.objectWillChange,
+            boxAddress.objectWillChange)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &featureCancellables)
         hood?.objectWillChange
@@ -1943,6 +1946,25 @@ public final class AppModel: ObservableObject {
     var familyFounderPubkeyHex: String? {
         let family = neighborhood == nil ? self : home
         return family?.people.familyRoles.first(where: { $0.role == .founder })?.member
+    }
+
+    /// The box's own family's founder; the box decides again when asked.
+    var mayChangeBoxAddress: Bool {
+        guard neighborhood == nil, let me = myPubkeyHex else { return false }
+        return familyFounderPubkeyHex == me
+    }
+
+    /// This family's box is at another address now, already in its record.
+    /// Nothing under way in the family is touched: a client still holding
+    /// the old address is led to the new one (`BoxRoutes`).
+    func boxMoved(to record: FamilyRecord) {
+        configuration.baseURL = record.nodeURL
+        configuration.tlsCertSha256 = record.meta.tlsCertSha256
+        meta = record.meta
+        if signedClient != nil { _ = try? activeSignedClient() }
+        // Made for the old address; the next use makes them for the new one.
+        neighborhoodModels.values.forEach { $0.retire() }
+        neighborhoodModels = [:]
     }
 
     /// Asks the box again what this person may do, in the house and

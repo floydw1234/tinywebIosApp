@@ -65,6 +65,13 @@ public final class PhoneModel: ObservableObject {
         voIPPushManager.onToken = { [weak self] hex in
             Task { @MainActor in self?.pushTokenUpdated(hex) }
         }
+        BoxRoutes.shared.keep(
+            learned: { [weak self] box, places in
+                Task { @MainActor in try? self?.familyStore.boxSaid(places, at: box) }
+            },
+            moved: { [weak self] from, to, pin in
+                Task { @MainActor in self?.boxMoved(from: from, to: to, pin: pin) }
+            })
         voIPPushManager.onTokenInvalidated = { [weak self] in
             Task { @MainActor in
                 self?.models.values.forEach { $0.wakes.pushTokenInvalidated() }
@@ -94,6 +101,26 @@ public final class PhoneModel: ObservableObject {
     func adopt(_ model: AppModel) {
         models = models.filter { $0.value !== model }
         if let familyId = model.familyId { models[familyId] = model }
+        knowBoxes()
+    }
+
+    /// Where each family's box said it is, so one whose address has stopped
+    /// is found even right after the app starts.
+    private func knowBoxes() {
+        for record in familyStore.families {
+            if let places = record.boxPlaces { BoxRoutes.shared.know(record.nodeURLString, places) }
+        }
+    }
+
+    /// A family's box proved itself at another address: its record moves,
+    /// with its neighborhoods, and nobody joins again.
+    func boxMoved(from: String, to: String, pin: String) {
+        do {
+            for record in try familyStore.boxMoved(from: from, to: to, pin: pin) {
+                models[record.id]?.boxMoved(to: record)
+            }
+        } catch { model.surface(error); return }
+        model.objectWillChange.send()
     }
 
     private func familyModel(for record: FamilyRecord) -> AppModel {

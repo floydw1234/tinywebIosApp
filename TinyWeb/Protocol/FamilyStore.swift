@@ -37,6 +37,8 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
     /// Neighborhoods this family belongs to (hood datasets on its
     /// box). Never modeled as separate family records.
     public var neighborhoodMemberships: [NeighborhoodMembership] = []
+    /// Where this family's box last said it is; nil until it has.
+    public var boxPlaces: BoxPlaces?
 
     public init(
         id: String = UUID().uuidString,
@@ -62,7 +64,7 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, nodeURLString, meta, memberSeed, deviceSeed, kind
-        case householdName, myMembershipKind, neighborhoodMemberships
+        case householdName, myMembershipKind, neighborhoodMemberships, boxPlaces
     }
 
     public init(from decoder: Decoder) throws {
@@ -77,6 +79,8 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         myMembershipKind = try container.decodeIfPresent(String.self, forKey: .myMembershipKind)
         neighborhoodMemberships = try container.decodeIfPresent(
             [NeighborhoodMembership].self, forKey: .neighborhoodMemberships) ?? []
+        // Learned again from the box if it can't be read.
+        boxPlaces = try? container.decodeIfPresent(BoxPlaces.self, forKey: .boxPlaces)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -92,6 +96,20 @@ public struct FamilyRecord: Codable, Equatable, Identifiable {
         if !neighborhoodMemberships.isEmpty {
             try container.encode(neighborhoodMemberships, forKey: .neighborhoodMemberships)
         }
+        try container.encodeIfPresent(boxPlaces, forKey: .boxPlaces)
+    }
+
+    /// This record once its box is at `to`, where it showed the certificate
+    /// `pin`; its neighborhoods live on the same box and go with it.
+    func moved(to: String, pin: String) -> FamilyRecord {
+        var record = self
+        record.nodeURLString = to + BoxBase.dataset(nodeURLString)
+        record.meta.tlsCertSha256 = pin
+        for index in record.neighborhoodMemberships.indices {
+            let hood = record.neighborhoodMemberships[index].hoodBaseURLString
+            record.neighborhoodMemberships[index].hoodBaseURLString = to + BoxBase.dataset(hood)
+        }
+        return record
     }
 
     /// This family's box URL, or `nil` when the stored string is
@@ -667,6 +685,24 @@ public final class FamilyStore {
         }
         lock.unlock()
         if wasLegacy { try legacyStore?.resetEnrollment() }
+    }
+
+    /// Every family on the box at `address` keeps what that box said of
+    /// where it is.
+    func boxSaid(_ places: BoxPlaces, at address: String) throws {
+        for record in families where BoxBase.box(record.nodeURLString) == address {
+            try mutateRecord(familyId: record.id) { $0.boxPlaces = places }
+        }
+    }
+
+    /// The box at `from` is at `to` now: every family on it goes along.
+    /// Returns the ones that did.
+    func boxMoved(from: String, to: String, pin: String) throws -> [FamilyRecord] {
+        let there = families.filter { BoxBase.box($0.nodeURLString) == from }
+        for record in there {
+            try mutateRecord(familyId: record.id) { $0 = $0.moved(to: to, pin: pin) }
+        }
+        return there.compactMap { record(id: $0.id) }
     }
 
     private func mutateRecord(

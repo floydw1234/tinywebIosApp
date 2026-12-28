@@ -103,9 +103,12 @@ public enum WebSignin {
     }
 
     /// Whether the code is for this family's box.
-    public static func isForBox(_ request: WebSigninRequest, familyBaseURL: String) -> Bool {
+    public static func isForBox(
+        _ request: WebSigninRequest, familyBaseURL: String, places: BoxPlaces? = nil
+    ) -> Bool {
         guard let theirs = origin(request.box) else { return false }
-        return theirs == origin(familyBaseURL)
+        // A computer at home may have the box open by its local name.
+        return [familyBaseURL, places?.address, places?.local].contains { $0.flatMap(origin) == theirs }
     }
 
     /// The host to name to the person when the code is for

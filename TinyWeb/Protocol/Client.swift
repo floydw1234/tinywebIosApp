@@ -305,6 +305,23 @@ public enum TinyWebClientError: Error, Equatable {
     }
 }
 
+/// Why the family's address was not changed, in words for the person
+/// changing it.
+enum BoxAddressError: Error, Equatable {
+    case notAnAddress, notThere, oldBox
+
+    var plainMessage: String {
+        switch self {
+        case .notAnAddress:
+            return "That isn't an address phones can use. It should look like https://family.example.com"
+        case .notThere:
+            return "Your family's box doesn't answer at that address yet. Set the address up first, then try again. Nothing was changed."
+        case .oldBox:
+            return "Your family's box needs an update before its address can be changed."
+        }
+    }
+}
+
 /// Which failures the launch refresh may retry: transient
 /// transport failures only. HTTP status errors, decode errors,
 /// app-level errors and certificate/pin errors are never in this
@@ -851,6 +868,8 @@ public final class TinyWebClient {
     private let transportOverride: Transport?
     private let nowProvider: () -> Date
     private let nonceProvider: () -> Data
+    /// Finds the box when its address doesn't reach it.
+    let routes: BoxRoutes
 
     /// A fresh 16-byte nonce from the system CSPRNG, sent as the
     /// `X-Nonce` header (lowercase hex) and covered by the
@@ -878,7 +897,7 @@ public final class TinyWebClient {
     public static let defaultBoxSession = URLSession(
         configuration: TinyWebClient.makeBoxSessionConfiguration())
 
-    public init(
+    public convenience init(
         configuration: TinyWebClientConfiguration,
         identity: TinyWebIdentity? = nil,
         session: URLSession = TinyWebClient.defaultBoxSession,
@@ -886,6 +905,21 @@ public final class TinyWebClient {
         now: @escaping () -> Date = Date.init,
         nonceProvider: @escaping () -> Data = TinyWebClient.generateRequestNonce
     ) {
+        self.init(
+            configuration: configuration, identity: identity, session: session, transport: transport,
+            now: now, nonceProvider: nonceProvider, routes: .shared)
+    }
+
+    init(
+        configuration: TinyWebClientConfiguration,
+        identity: TinyWebIdentity? = nil,
+        session: URLSession = TinyWebClient.defaultBoxSession,
+        transport: Transport?,
+        now: @escaping () -> Date = Date.init,
+        nonceProvider: @escaping () -> Data = TinyWebClient.generateRequestNonce,
+        routes: BoxRoutes
+    ) {
+        self.routes = routes
         self.configuration = configuration
         self.identity = identity
         self.callerSession = session
@@ -940,7 +974,8 @@ public final class TinyWebClient {
             session: callerSession,
             transport: transportOverride,
             now: nowProvider,
-            nonceProvider: nonceProvider
+            nonceProvider: nonceProvider,
+            routes: routes
         )
     }
 
@@ -954,7 +989,8 @@ public final class TinyWebClient {
             session: callerSession,
             transport: transportOverride,
             now: nowProvider,
-            nonceProvider: nonceProvider
+            nonceProvider: nonceProvider,
+            routes: routes
         )
     }
 
@@ -970,6 +1006,15 @@ public final class TinyWebClient {
         var trimmed = value
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         return trimmed
+    }
+
+    /// This client's configuration with the place its box is at now, for
+    /// what fetches from the box by itself (a video, the Block Builder page).
+    var configurationNow: TinyWebClientConfiguration {
+        guard let base = baseURLString else { return configuration }
+        let place = routes.place(base, pin: configuration.tlsCertSha256)
+        return TinyWebClientConfiguration(
+            baseURL: URL(string: place.base), apiKey: configuration.apiKey, tlsCertSha256: place.pin)
     }
 
     // MARK: Request plumbing
@@ -1060,32 +1105,59 @@ public final class TinyWebClient {
         return request
     }
 
+    private func send(
+        _ request: URLRequest, to place: BoxPlace, waits: Bool
+    ) async throws -> (Data, URLResponse) {
+        if let transportOverride { return try await transportOverride(request) }
+        guard let pin = TlsPinning.normalizeFingerprint(place.pin) else {
+            return try await session.data(for: request)
+        }
+        guard let base = URL(string: place.base) else { throw TinyWebClientError.invalidBaseURL(place.base) }
+        return try await PinnedNWTransport.perform(
+            request, expectedFingerprint: pin, baseURL: base, onlyPin: place.onlyPin, waits: waits)
+    }
+
+    /// `request`, made for `base`, as it goes to the box at `place`: the
+    /// same path there, signed afresh, since a box takes a signature once.
+    private func addressed(_ request: URLRequest, from base: String, to place: BoxPlace) throws -> URLRequest {
+        guard place.base != base else { return request }
+        let rest = String((request.url?.absoluteString ?? "").dropFirst(base.count))
+        guard let url = URL(string: place.base + rest) else {
+            throw TinyWebClientError.invalidBaseURL(place.base)
+        }
+        var request = request
+        request.url = url
+        if request.value(forHTTPHeaderField: "X-Signature") != nil {
+            let parts = rest.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            for (field, value) in try signedHeaders(
+                method: request.httpMethod ?? "GET", nodePath: String(parts[0]),
+                query: parts.count > 1 ? String(parts[1]) : "", body: request.httpBody ?? Data()
+            ) { request.setValue(value, forHTTPHeaderField: field) }
+        }
+        return request
+    }
+
     private func perform(_ request: URLRequest) async throws -> (Data, Int) {
         let data: Data
-        let response: URLResponse
+        let http: HTTPURLResponse
         do {
-            if let transportOverride {
-                (data, response) = try await transportOverride(request)
-            } else if let pin = TlsPinning.normalizeFingerprint(
-                configuration.tlsCertSha256) {
-                // Unreachable with a nil base (`makeRequest` refused
-                // first); guarded so the pin path never invents one.
-                guard let pinnedBase = configuration.baseURL else {
-                    throw TinyWebClientError.missingBaseURL
+            // Unreachable with a nil base (`makeRequest` refused first);
+            // guarded so nothing here ever invents one.
+            guard let base = baseURLString else { throw TinyWebClientError.missingBaseURL }
+            (data, http) = try await routes.carry(
+                base: base, pin: configuration.tlsCertSha256, rereads: request.httpMethod == "GET"
+            ) { place, waits in
+                let (data, response) = try await send(
+                    try addressed(request, from: base, to: place), to: place, waits: waits)
+                guard let http = response as? HTTPURLResponse else {
+                    throw TinyWebClientError.transport("Non-HTTP response from node")
                 }
-                (data, response) = try await PinnedNWTransport.perform(
-                    request, expectedFingerprint: pin,
-                    baseURL: pinnedBase)
-            } else {
-                (data, response) = try await session.data(for: request)
+                return (data, http)
             }
         } catch let error as TinyWebClientError {
             throw error
         } catch {
             throw transportError(from: error)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw TinyWebClientError.transport("Non-HTTP response from node")
         }
         if (200..<300).contains(http.statusCode) {
             return (data, http.statusCode)
@@ -1195,6 +1267,53 @@ public extension TinyWebClient {
             method: "POST", nodePath: "/auth/login",
             body: jsonBody([:]), contentType: "application/json", signed: true
         ))
+    }
+
+    // Where the box is
+
+    /// What this phone knows of where the box is.
+    internal var boxPlaces: BoxPlaces? { baseURLString.flatMap { routes.places(of: $0) } }
+
+    /// The address doesn't reach the box now; its local name does.
+    internal var isOnHomeNetwork: Bool { baseURLString.map { routes.isLocal($0) } ?? false }
+
+    /// GET /box/address, asked at this client's own address and believed
+    /// only with the box's signature. Nil from a box too old to say.
+    internal func fetchBoxPlaces() async throws -> BoxPlaces? {
+        do {
+            let (data, _) = try await perform(makeRequest(
+                method: "GET", nodePath: BoxPlaces.path, signed: false))
+            return BoxPlaces.verified(data)
+        } catch let error as TinyWebClientError where error.status == 404 {
+            return nil
+        }
+    }
+
+    /// POST /box/address (founder only): moves the family to `typed`. The
+    /// box must already answer there, so that a slip of the finger sends
+    /// nobody to a place without it. This phone moves at once, the others
+    /// when they next hear from the box.
+    @discardableResult
+    internal func changeBoxAddress(to typed: String) async throws -> BoxPlaces {
+        guard let base = baseURLString else { throw TinyWebClientError.missingBaseURL }
+        var address = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        while address.hasSuffix("/") { address.removeLast() }
+        if !address.contains("://") { address = "https://" + address }
+        guard BoxBase.isUsable(address), !BoxBase.isLocalName(address) else { throw BoxAddressError.notAnAddress }
+        var known = boxPlaces
+        if known == nil { known = try await fetchBoxPlaces() }
+        guard let box = known else { throw BoxAddressError.oldBox }
+        guard await routes.proof(at: BoxPlace(base: address, pin: box.tlsCertSha256))?.boxKeyHex == box.boxKeyHex else {
+            throw BoxAddressError.notThere
+        }
+        let (data, _) = try await perform(makeRequest(
+            method: "POST", nodePath: BoxPlaces.path,
+            body: jsonBody(["address": address]), contentType: "application/json", signed: true))
+        guard let said = BoxPlaces.verified(data) else {
+            throw TinyWebClientError.decoding("The box's address did not carry its signature")
+        }
+        await routes.heard(base, said)
+        return said
     }
 
     // Enrollment (unsigned; the pairing code is the capability)
@@ -2000,7 +2119,7 @@ public extension TinyWebClient {
     /// Playback URL for one blob: the token authorizes only
     /// that blob and AVPlayer uses the URL as-is (no headers).
     func playbackURL(mediaBlobId: String, streamToken: String) -> URL? {
-        guard let base = baseURLString else { return nil }
+        guard let base = configurationNow.baseURL?.absoluteString else { return nil }
         let encoded = streamToken.addingPercentEncoding(
             withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         ) ?? streamToken

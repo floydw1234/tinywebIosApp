@@ -29,7 +29,9 @@ public final class WebSigninModel: ObservableObject, FeatureModel {
             refusal = "That isn't a complete sign-in code. Show a new one on the computer and scan it again."
         } else if signedClient == nil || myPubkeyHex == nil {
             refusal = "Join a family on this phone before signing in on a computer."
-        } else if let request, !WebSignin.isForBox(request, familyBaseURL: signedClient?.baseURLString ?? "") {
+        } else if let request, !WebSignin.isForBox(
+            request, familyBaseURL: signedClient?.baseURLString ?? "",
+            places: signedClient?.boxPlaces) {
             refusal = "That sign-in is for \(WebSignin.boxHost(request)), which isn't this family's box. Switch to that family and scan again."
         } else if request?.scope == nil {
             refusal = WebSigninWords.unknownScope

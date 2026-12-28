@@ -435,8 +435,46 @@ public final class PresentedCertificateProbe {
 /// traffic goes through `sec_protocol_options_set_verify_block`,
 /// which is honored exactly. Fails closed on any mismatch.
 public enum PinnedNWTransport {
+    /// `onlyPin`: public trust counts for nothing (`BoxPlace.onlyPin`).
+    /// With `waits` false a connection iOS would hold until the network
+    /// lets it through fails at once instead.
     public static func perform(
-        _ request: URLRequest, expectedFingerprint: String, baseURL: URL
+        _ request: URLRequest, expectedFingerprint: String, baseURL: URL,
+        onlyPin: Bool = false, waits: Bool = true
+    ) async throws -> (Data, URLResponse) {
+        try await perform(
+            request, expectedFingerprint: expectedFingerprint, baseURL: baseURL, onlyPin: onlyPin,
+            waits: waits, timeout: .seconds(30), rejected: { TlsPinRejectionLog.shared.record($0) }, shown: { _ in })
+    }
+
+    /// What the box at `place` says of itself, with its signature checked;
+    /// nil when nothing there can say. Unsigned: nothing of this phone's
+    /// goes to a place before the box has proved itself.
+    static func askBox(at place: BoxPlace) async -> BoxRoutes.Proof? {
+        guard place.base.lowercased().hasPrefix("https://"), let base = URL(string: place.base),
+              let url = URL(string: place.base + BoxPlaces.path) else { return nil }
+        let leaf = Leaf()
+        guard let (data, response) = try? await perform(
+                URLRequest(url: url), expectedFingerprint: place.pin ?? "", baseURL: base, onlyPin: place.onlyPin,
+                waits: false, timeout: .seconds(4), rejected: { _ in }, shown: { leaf.fingerprint = $0 }),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let places = BoxPlaces.verified(data) else { return nil }
+        return BoxRoutes.Proof(places: places, shown: leaf.fingerprint)
+    }
+
+    private final class Leaf: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+        var fingerprint: String? {
+            get { lock.lock(); defer { lock.unlock() }; return value }
+            set { lock.lock(); value = newValue; lock.unlock() }
+        }
+    }
+
+    private static func perform(
+        _ request: URLRequest, expectedFingerprint: String, baseURL: URL, onlyPin: Bool, waits: Bool,
+        timeout: Duration, rejected: @escaping @Sendable (TlsPinRejection) -> Void,
+        shown: @escaping @Sendable (String?) -> Void
     ) async throws -> (Data, URLResponse) {
         guard let url = request.url, let host = url.host, !host.isEmpty else {
             throw URLError(.badURL)
@@ -449,7 +487,8 @@ public enum PinnedNWTransport {
                 let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
                 let actual = TlsPinning.leafCertificateFingerprintHex(
                     serverTrust: trust)
-                let systemTrustPassed = TlsPinning.systemTrustPasses(
+                shown(actual)
+                let systemTrustPassed = !onlyPin && TlsPinning.systemTrustPasses(
                     serverTrust: trust, host: host)
                 let decision = TlsPinning.evaluatePin(
                     requestHost: host, baseURL: baseURL,
@@ -460,12 +499,12 @@ public enum PinnedNWTransport {
                 case .accept:
                     complete(true)
                 case .rejectMismatch(let expected, let failedActual):
-                    TlsPinRejectionLog.shared.record(
-                        expected: expected, actual: failedActual, baseURL: baseURL)
+                    rejected(TlsPinRejection(
+                        expected: expected, actual: failedActual, date: Date(), baseURL: baseURL))
                     complete(false)
                 case .rejectUnparseable:
-                    TlsPinRejectionLog.shared.record(
-                        expected: pin, actual: actual, baseURL: baseURL)
+                    rejected(TlsPinRejection(
+                        expected: pin, actual: actual, date: Date(), baseURL: baseURL))
                     complete(false)
                 case .notApplicable:
                     complete(false)
@@ -475,23 +514,25 @@ public enum PinnedNWTransport {
             tlsOptions.securityProtocolOptions, "http/1.1")
         let parameters = NWParameters(
             tls: tlsOptions, tcp: NWProtocolTCP.Options())
+        // A box's local name means nothing outside the home network.
+        if BoxBase.isLocalName(baseURL.absoluteString) { parameters.prohibitedInterfaceTypes = [.cellular] }
         let port = NWEndpoint.Port(rawValue: UInt16(url.port ?? 443)) ?? .https
         let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
         let wire = serialize(request, url: url, host: host)
-        return try parse(try await reply(to: wire, over: connection), url: url)
+        return try parse(try await reply(to: wire, over: connection, waits: waits, timeout: timeout), url: url)
     }
 
     /// One request, one connection: however the request ends, its
     /// connection is closed. Left open they pile up until iOS opens no
     /// more, and then nothing this phone sends leaves it (Dec 25, 2026).
     static func reply(
-        to wire: Data, over connection: NWConnection, timeout: Duration = .seconds(30)
+        to wire: Data, over connection: NWConnection, waits: Bool = true, timeout: Duration = .seconds(30)
     ) async throws -> Data {
         defer { connection.cancel() }
         return try await withThrowingTaskGroup(of: Data.self) { group in
             // Leaving the group cancels the other task, and waits for it.
             defer { group.cancelAll() }
-            group.addTask { try await exchange(connection: connection, wire: wire) }
+            group.addTask { try await exchange(connection: connection, wire: wire, waits: waits) }
             group.addTask {
                 try await Task.sleep(for: timeout)
                 throw URLError(.timedOut)
@@ -506,6 +547,11 @@ public enum PinnedNWTransport {
         private let lock = NSLock()
         private var result: Result<Data, Error>?
         private var waiting: CheckedContinuation<Data, Error>?
+        private var connected = false
+
+        /// From here on the box may have the request, whatever goes wrong.
+        func began() { lock.lock(); connected = true; lock.unlock() }
+        var mayHaveArrived: Bool { lock.lock(); defer { lock.unlock() }; return connected }
 
         func give(_ new: Result<Data, Error>) {
             lock.lock()
@@ -547,7 +593,7 @@ public enum PinnedNWTransport {
         return Data(head.utf8) + body
     }
 
-    private static func exchange(connection: NWConnection, wire: Data) async throws -> Data {
+    private static func exchange(connection: NWConnection, wire: Data, waits: Bool) async throws -> Data {
         let answer = Answer()
         @Sendable func pump(_ acc: Data) {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
@@ -560,16 +606,15 @@ public enum PinnedNWTransport {
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
+                    answer.began()
                     connection.send(content: wire, completion: .contentProcessed { error in
                         if error != nil { answer.give(.failure(URLError(.networkConnectionLost))); return }
                         pump(Data())
                     })
                 case .failed(let error):
-                    if error == NWError.tls(-9802) || "\(error)".contains("tls") {
-                        answer.give(.failure(URLError(.secureConnectionFailed)))
-                    } else {
-                        answer.give(.failure(URLError(.cannotConnectToHost)))
-                    }
+                    answer.give(.failure(answer.mayHaveArrived ? URLError(.networkConnectionLost) : PinnedNWTransport.notReached(error)))
+                case .waiting(let error) where !waits && !answer.mayHaveArrived:
+                    answer.give(.failure(PinnedNWTransport.notReached(error)))
                 case .cancelled:
                     answer.give(.failure(URLError(.cancelled)))
                 default: break
@@ -581,6 +626,11 @@ public enum PinnedNWTransport {
             answer.give(.failure(URLError(.cancelled)))
             connection.cancel()
         }
+    }
+
+    private static func notReached(_ error: NWError) -> URLError {
+        if error == NWError.tls(-9802) || "\(error)".contains("tls") { return URLError(.secureConnectionFailed) }
+        return URLError(.cannotConnectToHost)
     }
 
     /// Splits a raw `Connection: close` HTTP/1.1 reply into body +

@@ -32,6 +32,7 @@ struct SettingsView: View {
                         yourDevicesCard
                         BackupKeyCard(model: model)
                         WebSigninCard(model: model)
+                        BoxAddressCard(model: model)
                         boxSyncCard
                         PeoplePermissionsCard(model: model)
                         LocationSharingSection(model: model)
