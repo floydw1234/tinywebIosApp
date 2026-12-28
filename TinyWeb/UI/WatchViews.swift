@@ -665,7 +665,9 @@ struct TVPlayerView: View {
             .buttonStyle(.plain)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item?.title ?? "On TV").font(.subheadline).bold().foregroundStyle(.white)
-                    .lineLimit(textSize.isAccessibilitySize ? 2 : 1)
+                    // One line while someone asks for the remote: that takes
+                    // the height of the second.
+                    .lineLimit(textSize.isAccessibilitySize && model.tv.pendingRemoteRequest == nil ? 2 : 1)
                 if let item, item.kind == "episode" {
                     Text("\(item.show_title) · S\(item.season) · E\(item.episode)")
                         .font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
@@ -857,7 +859,9 @@ struct TVPlayerView: View {
                 HStack(spacing: 12) { play; Spacer(minLength: 0); more }
                 VStack(spacing: 10) {
                     HStack(spacing: 20) { play }
-                    WrappingRow(alignment: .center, spacing: 18, lineSpacing: 10) { more }
+                    // As tight as the row above: a second line costs height
+                    // that the smallest screens don't have.
+                    WrappingRow(alignment: .center, spacing: 12, lineSpacing: 10) { more }
                 }
                 .frame(maxWidth: .infinity)
             }
