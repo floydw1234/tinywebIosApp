@@ -274,11 +274,19 @@ struct HouseView: View {
                     .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .leading)
                     // The width a card asks for: its longest word, since
                     // the text may wrap between words but not inside one.
-                    Text(title.replacingOccurrences(of: " ", with: "\n"))
-                        .font(.headline)
-                        .fixedSize()
-                        .frame(height: 0)
-                        .hidden()
+                    // The small line only asks: it never makes a card wider
+                    // than the screen.
+                    VStack(spacing: 0) {
+                        Text(title.replacingOccurrences(of: " ", with: "\n"))
+                            .font(.headline)
+                            .fixedSize()
+                        Text(subtitle.replacingOccurrences(of: " ", with: "\n"))
+                            .font(.caption)
+                            .fixedSize()
+                            .frame(minWidth: 0)
+                    }
+                    .frame(height: 0)
+                    .hidden()
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption).foregroundStyle(.secondary)
