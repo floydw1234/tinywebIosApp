@@ -407,10 +407,11 @@ struct MissedCallBanner: View {
     var body: some View {
         if model.missedCalls.hasMissedCall(from: partnerHex) {
             VStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    Image(systemName: "phone.missed.fill").foregroundStyle(.red)
-                    Text("Missed call").font(.subheadline).bold()
-                    Spacer()
+                WordsRow(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "phone.missed.fill").foregroundStyle(.red)
+                        Text("Missed call").font(.subheadline).bold()
+                    }
                     Button("Call back") {
                         Task { await model.calls.startCall(partnerHex: partnerHex, media: .voice) }
                     }

@@ -38,6 +38,12 @@ enum LargeText {
         size.isAccessibilitySize ? 0.6 : 1.0 / 3.0
     }
 
+    /// Columns for a shelf that has three at the usual text size.
+    static func shelfColumns(at size: DynamicTypeSize) -> Int {
+        if size >= .accessibility3 { return 1 }
+        return size >= .xxLarge ? 2 : 3
+    }
+
     /// Words over a video grow too, but share the screen with the
     /// controls, and there is less of it when the phone lies on its side.
     static func playerWords(at size: DynamicTypeSize, isShort: Bool) -> DynamicTypeSize {
@@ -196,6 +202,30 @@ private struct WordsRowLayout: Layout {
         }
         for (index, subview) in subviews.dropFirst().enumerated() {
             subview.place(at: origins[index], anchor: .topLeading, proposal: ProposedViewSize(plan.controls[index]))
+        }
+    }
+}
+
+/// A label with its value at the other end of the row, or under it at
+/// large text.
+struct DetailRow: View {
+    let label: String
+    let value: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.subheadline).foregroundStyle(.secondary)
+                Text(value).font(.subheadline)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .top) {
+                Text(label).font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Text(value).font(.subheadline).multilineTextAlignment(.trailing)
+            }
         }
     }
 }

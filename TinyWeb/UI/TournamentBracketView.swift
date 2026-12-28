@@ -66,13 +66,14 @@ struct TournamentBracketView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else if let a = match.seedA, let b = match.seedB {
-                HStack {
-                    Text(name(ofSeed: a))
-                        .fontWeight(match.winnerSeed == a ? .bold : .regular)
-                    Text("vs").foregroundStyle(.secondary)
-                    Text(name(ofSeed: b))
-                        .fontWeight(match.winnerSeed == b ? .bold : .regular)
-                    Spacer()
+                WordsRow {
+                    WrappingRow {
+                        Text(name(ofSeed: a))
+                            .fontWeight(match.winnerSeed == a ? .bold : .regular)
+                        Text("vs").foregroundStyle(.secondary)
+                        Text(name(ofSeed: b))
+                            .fontWeight(match.winnerSeed == b ? .bold : .regular)
+                    }
                     if let w = match.winnerSeed {
                         Text("\(name(ofSeed: w)) won")
                             .font(.caption).fontWeight(.semibold)

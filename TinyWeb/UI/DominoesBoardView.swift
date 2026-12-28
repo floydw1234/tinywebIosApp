@@ -97,7 +97,7 @@ struct DominoesBoardView: View {
     private func controls(d: DominoState) -> some View {
         let playable = d.playableTiles(seat: mySeat)
         if let tile = selectedTile, playable.contains(tile) {
-            HStack(spacing: 8) {
+            WrappingRow {
                 if d.chain.isEmpty {
                     Button("Lead with it") {
                         play(Dominoes.Move(action: tile, end: 0))
@@ -153,6 +153,7 @@ struct DominoesBoardView: View {
         }
         .font(small ? .caption : .body)
         .fontWeight(.semibold)
+        .dynamicTypeSize(...LargeText.insideFixedShape)
         .frame(width: small ? 40 : 52, height: small ? 26 : 36)
         .background(Color.white)
         .foregroundStyle(Color.black)

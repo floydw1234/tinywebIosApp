@@ -51,6 +51,13 @@ final class LargeTextTests: XCTestCase {
 
     // MARK: Sizes
 
+    func testShelfColumns() {
+        XCTAssertEqual(LargeText.shelfColumns(at: .large), 3)
+        XCTAssertEqual(LargeText.shelfColumns(at: .xxxLarge), 2)
+        XCTAssertEqual(LargeText.shelfColumns(at: .accessibility1), 2)
+        XCTAssertEqual(LargeText.shelfColumns(at: .accessibility5), 1)
+    }
+
     func testPlayerWordsGrowUpToALimit() {
         XCTAssertEqual(LargeText.playerWords(at: .large, isShort: false), .large)
         XCTAssertEqual(LargeText.playerWords(at: .accessibility1, isShort: false), .accessibility1)

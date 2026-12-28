@@ -182,6 +182,7 @@ struct CrazyEightsBoardView: View {
                 .font(large ? .title2 : .title3)
         }
         .foregroundStyle(red ? .red : .primary)
+        .dynamicTypeSize(...LargeText.insideFixedShape)
         .frame(width: large ? 64 : 46, height: large ? 88 : 64)
         .background(
             RoundedRectangle(cornerRadius: 8)

@@ -65,10 +65,9 @@ struct TelephoneBoardView: View {
                     RoundedRectangle(cornerRadius: 10)
                         .strokeBorder(Color(.separator), lineWidth: 1)
                 )
-            HStack {
+            WordsRow {
                 Button("Clear") { canvasView.drawing = PKDrawing() }
                     .buttonStyle(.glass)
-                Spacer()
                 Button {
                     let size = canvasView.bounds.size
                     if size.width > 0, let png = TelephonePNG.png(
@@ -89,10 +88,9 @@ struct TelephoneBoardView: View {
             TextField("A phrase…", text: $phrase, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2)
-            HStack {
+            WordsRow {
                 Text("\(Telephone.phraseLength(phrase))/\(Telephone.maxPhraseLength)")
                     .font(.caption).foregroundStyle(.secondary)
-                Spacer()
                 Button {
                     let sent = phrase
                     sending = true

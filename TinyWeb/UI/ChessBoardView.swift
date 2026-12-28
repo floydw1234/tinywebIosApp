@@ -92,7 +92,7 @@ struct ChessBoardView: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary, lineWidth: 2))
             }
             if let pending = pendingPromo {
-                HStack(spacing: 10) {
+                WrappingRow(spacing: 10) {
                     Text("Promote to:").font(.subheadline).bold()
                     ForEach([Chess.queen, Chess.rook, Chess.bishop, Chess.knight], id: \.self) { kind in
                         Button {

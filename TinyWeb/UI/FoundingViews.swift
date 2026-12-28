@@ -156,7 +156,7 @@ struct FrontDoorInboxCard: View {
             }
             if incoming {
                 let answers = InviteAnswers.of(invite)
-                HStack {
+                WrappingRow {
                     if let accept = answers.accept {
                         Button(accept) {
                             Task { await model.frontDoor.acceptFrontDoorInvite(invite) }
@@ -244,12 +244,11 @@ struct NeighborhoodMembersCard: View {
                     Text("No families on the member list yet.").font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     ForEach(state.members) { row in
-                        HStack {
+                        WordsRow {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.familyName).font(.headline)
                                 Text(row.status).font(.caption).foregroundStyle(.secondary)
                             }
-                            Spacer()
                             if state.canRemove(row) {
                                 Button("Remove", role: .destructive) {
                                     Task { await hood.removeNeighborhoodFamily(row) }

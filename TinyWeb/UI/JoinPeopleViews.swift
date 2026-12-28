@@ -489,11 +489,7 @@ struct EnrollmentStatusCard: View {
     }
 
     private func row(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .top) {
-            Text(label).font(.subheadline).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).font(.subheadline).multilineTextAlignment(.trailing)
-        }
+        DetailRow(label: label, value: value)
     }
 }
 

@@ -703,23 +703,9 @@ struct BedroomView: View {
                 Text("Last message \(AppModel.formatTime(last))")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing: 10) {
-                Button {
-                    Task { await model.calls.startCall(partnerHex: partnerHex, media: .voice) }
-                } label: {
-                    Label("Voice", systemImage: "phone")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(door?.isYou == true || model.calls.callPhase.isActive)
-                Button {
-                    Task { await model.calls.startCall(partnerHex: partnerHex, media: .video) }
-                } label: {
-                    Label("Video", systemImage: "video")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(door?.isYou == true || model.calls.callPhase.isActive)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { callButtons }
+                VStack(spacing: 10) { callButtons }
             }
         }
         .padding(14)
@@ -727,6 +713,26 @@ struct BedroomView: View {
         .padding(.horizontal)
         .padding(.top, 10)
         .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private var callButtons: some View {
+        Button {
+            Task { await model.calls.startCall(partnerHex: partnerHex, media: .voice) }
+        } label: {
+            Label("Voice", systemImage: "phone")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass)
+        .disabled(door?.isYou == true || model.calls.callPhase.isActive)
+        Button {
+            Task { await model.calls.startCall(partnerHex: partnerHex, media: .video) }
+        } label: {
+            Label("Video", systemImage: "video")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass)
+        .disabled(door?.isYou == true || model.calls.callPhase.isActive)
     }
 }
 
@@ -789,10 +795,9 @@ struct ChoreChartCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            WordsRow {
                 Label("Chore chart", systemImage: "checklist")
                     .font(.subheadline).bold()
-                Spacer()
                 if model.choreChart.choresCan.may(.manage) {
                     Button {
                         showAddChore = true
@@ -862,7 +867,7 @@ struct ChoreRow: View {
             }
             Text(detailLine)
                 .font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
+            WrappingRow {
                 if chore.may(.markDone), chore.state == "open" {
                     Button("Mark done") {
                         Task { await model.choreChart.markChoreDone(chore) }
@@ -1051,7 +1056,7 @@ struct FrontDoorView: View {
                     Button {
                         Task { await model.switchFamily(id: family.id) }
                     } label: {
-                        HStack {
+                        WordsRow {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(model.householdDisplayName(for: family))
                                 Text(family.nodeURLString)
@@ -1065,7 +1070,6 @@ struct FrontDoorView: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
-                            Spacer()
                             FamilyNewsDot(shown: model.hasNews(familyId: family.id))
                             if family.id == model.activeFamilyId {
                                 Label("Active", systemImage: "checkmark.circle.fill")

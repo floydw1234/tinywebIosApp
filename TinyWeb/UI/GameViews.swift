@@ -8,6 +8,7 @@ import SwiftUI
 /// happen in this one room.
 struct GameRoomView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var pickingFor: String? = nil
     @State private var telephonePicks: Set<String> = []
     @State private var pickingTournamentKind = false
@@ -156,12 +157,14 @@ struct GameRoomView: View {
         ]
     }
 
+    private var shelfColumns: Int { LargeText.shelfColumns(at: typeSize) }
+
     private var shelfSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Game shelf").font(.title3).bold()
             Text("Tap one to set it out")
                 .font(.caption).foregroundStyle(.secondary)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: shelfColumns), spacing: 10) {
                 ForEach(shelfTiles, id: \.kind) { tile in
                     Button { pickingFor = tile.kind } label: {
                         shelfTile(name: tile.name, caption: tile.caption, symbol: tile.symbol)
@@ -186,10 +189,12 @@ struct GameRoomView: View {
         VStack(spacing: 6) {
             Image(systemName: symbol).font(.title2)
             Text(name)
-                .font(.subheadline).bold().lineLimit(1)
+                .font(.subheadline).bold()
             Text(caption)
-                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                .font(.caption2).foregroundStyle(.secondary)
         }
+        .lineLimit(shelfColumns == 3 ? 1 : 2)
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12).padding(.horizontal, 4)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
@@ -198,41 +203,41 @@ struct GameRoomView: View {
     private var groupEventsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Group events").font(.title3).bold()
-            HStack(spacing: 10) {
-                Button {
-                    pickingTournamentKind = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "trophy").font(.title3)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Tournament").font(.subheadline).bold()
-                            Text("Family cup").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10).padding(.horizontal, 12)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
-                }
-                .buttonStyle(.plain)
-                Button {
-                    pickingFor = "trivia"
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "questionmark.circle").font(.title3)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Trivia night").font(.subheadline).bold()
-                            Text("Group quiz").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10).padding(.horizontal, 12)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
-                }
-                .buttonStyle(.plain)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { groupEventTiles }
+                VStack(spacing: 10) { groupEventTiles }
             }
         }
+    }
+
+    @ViewBuilder
+    private var groupEventTiles: some View {
+        Button {
+            pickingTournamentKind = true
+        } label: {
+            groupEventTile(title: "Tournament", caption: "Family cup", symbol: "trophy")
+        }
+        .buttonStyle(.plain)
+        Button {
+            pickingFor = "trivia"
+        } label: {
+            groupEventTile(title: "Trivia night", caption: "Group quiz", symbol: "questionmark.circle")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func groupEventTile(title: String, caption: String, symbol: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline).bold()
+                Text(caption).font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10).padding(.horizontal, 12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
     }
 
     /// Everyone this phone can play: the family minus me.
@@ -630,18 +635,19 @@ struct GameRoomVoiceLobbySection: View {
                 LobbyBarView(model: model)
             } else {
                 let full = model.lobby.gameRoomLobbyOccupants.count >= GameRoomLobby.maxOccupants
-                HStack(spacing: 10) {
-                    Image(systemName: "person.3.fill")
-                        .foregroundStyle(model.lobby.isGameRoomLobbyLive ? .green : .secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.lobby.isGameRoomLobbyLive ? "Someone is in the lobby" : "Quiet right now")
-                            .font(.subheadline).bold()
-                        if full {
-                            Text("Full — \(GameRoomLobby.maxOccupants) people max")
-                                .font(.caption).foregroundStyle(.secondary)
+                WordsRow(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.3.fill")
+                            .foregroundStyle(model.lobby.isGameRoomLobbyLive ? .green : .secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.lobby.isGameRoomLobbyLive ? "Someone is in the lobby" : "Quiet right now")
+                                .font(.subheadline).bold()
+                            if full {
+                                Text("Full — \(GameRoomLobby.maxOccupants) people max")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
-                    Spacer()
                     if full {
                         Text("Full").font(.subheadline).bold().foregroundStyle(.secondary)
                     } else {
@@ -692,10 +698,11 @@ struct LobbyBarView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "person.3.fill").foregroundStyle(.green)
-            Text("In the voice lobby").font(.subheadline).bold()
-            Spacer()
+        WordsRow {
+            HStack(spacing: 8) {
+                Image(systemName: "person.3.fill").foregroundStyle(.green)
+                Text("In the voice lobby").font(.subheadline).bold()
+            }
             LobbyAudioRoutePicker()
                 .frame(width: 30, height: 30)
                 .accessibilityIdentifier("gamelobby.routePicker")
@@ -849,7 +856,7 @@ struct GameMatchView: View {
     }
 
     private func resignRow(_ game: FoldedGame) -> some View {
-        HStack(spacing: 8) {
+        WrappingRow {
             if confirmResign {
                 Button("Yes, resign", role: .destructive) {
                     confirmResign = false
@@ -862,8 +869,8 @@ struct GameMatchView: View {
                 Button("Resign", role: .destructive) { confirmResign = true }
                     .buttonStyle(.glass)
             }
-            Spacer()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func chatSection(_ game: FoldedGame) -> some View {

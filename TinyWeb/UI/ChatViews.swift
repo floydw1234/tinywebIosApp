@@ -319,6 +319,7 @@ struct ReactionPill: View {
                 } label: {
                     Text(emoji)
                         .font(.title3)
+                        .dynamicTypeSize(...LargeText.insideFixedShape)
                         .frame(width: 38, height: 38)
                         .background(
                             myEmoji == emoji ? Color.secondary.opacity(0.4) : Color.clear,
@@ -371,6 +372,7 @@ struct ReactionActionMenu: View {
                 Image(systemName: systemImage)
             }
             .font(.body)
+            .dynamicTypeSize(...LargeText.insideFixedShape)
             .foregroundStyle(.primary)
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
@@ -691,14 +693,15 @@ struct GroupMembersView: View {
             List {
                 Section("Members") {
                     ForEach(currentGroup.members, id: \.self) { memberHex in
-                        HStack {
-                            Text(model.userName(forPubkeyHex: memberHex))
-                            if memberHex == model.myPubkeyHex {
-                                Text("You")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        WordsRow {
+                            HStack {
+                                Text(model.userName(forPubkeyHex: memberHex))
+                                if memberHex == model.myPubkeyHex {
+                                    Text("You")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                            Spacer()
                             if !currentGroup.isBulletin,
                                let myPubkeyHex = model.myPubkeyHex, memberHex != myPubkeyHex {
                                 Button("Remove") { memberToRemove = memberHex }

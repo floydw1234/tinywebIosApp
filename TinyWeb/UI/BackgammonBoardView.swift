@@ -62,6 +62,7 @@ struct BackgammonBoardView: View {
                     ForEach(Array(s.remaining.enumerated()), id: \.offset) { _, die in
                         Text("\(die)")
                             .font(.headline)
+                            .dynamicTypeSize(...LargeText.insideFixedShape)
                             .frame(width: 30, height: 30)
                             .background(Color.white)
                             .foregroundStyle(Color.black)
@@ -152,6 +153,7 @@ struct BackgammonBoardView: View {
     private func countBadge(_ extra: Int) -> some View {
         Text("+\(extra)")
             .font(.caption2).fontWeight(.bold)
+            .dynamicTypeSize(...DynamicTypeSize.large)
             .foregroundStyle(Color.black)
             .padding(.horizontal, 3)
             .background(Color.white.opacity(0.85))

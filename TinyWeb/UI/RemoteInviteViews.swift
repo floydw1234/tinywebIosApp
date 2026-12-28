@@ -91,7 +91,7 @@ struct RemoteInviteFounderCard: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Tell them these 3 words by voice")
                 .font(.headline)
-            HStack(spacing: 8) {
+            WrappingRow {
                 ForEach(Array(words.enumerated()), id: \.offset) { _, word in
                     Text(word)
                         .font(.title2).bold()
@@ -105,7 +105,7 @@ struct RemoteInviteFounderCard: View {
             Text("Send them this link. Tapping it opens Tinyweb, ready for the words:")
                 .font(.subheadline).bold()
             Text(link).font(.caption).lineLimit(3).textSelection(.enabled)
-            HStack {
+            WrappingRow {
                 Button {
                     UIPasteboard.general.string = link
                 } label: { Label("Copy Link", systemImage: "link") }
@@ -156,7 +156,7 @@ struct RemoteInviteFounderCard: View {
                 }
                 if let link = model.remoteInvites.remoteInviteLink {
                     Text(link).font(.caption).lineLimit(3).textSelection(.enabled)
-                    HStack {
+                    WrappingRow {
                         Button {
                             UIPasteboard.general.string = link
                         } label: { Label("Copy Link", systemImage: "link") }

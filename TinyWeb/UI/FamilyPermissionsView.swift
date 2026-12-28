@@ -190,11 +190,7 @@ struct PeoplePermissionsCard: View {
     }
 
     private func row(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .top) {
-            Text(label).font(.subheadline).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).font(.subheadline).multilineTextAlignment(.trailing)
-        }
+        DetailRow(label: label, value: value)
     }
 }
 
@@ -409,7 +405,7 @@ struct MemberPermissionsSheet: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             ForEach(devices, id: \.device_pubkey) { device in
-                HStack {
+                WordsRow {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(deviceLabel(device)).font(.subheadline)
                         if device.status == "revoked" {
@@ -420,7 +416,6 @@ struct MemberPermissionsSheet: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Spacer()
                     if device.status != "revoked", !model.isThisPhone(device) {
                         Button {
                             devicePendingRevoke = device

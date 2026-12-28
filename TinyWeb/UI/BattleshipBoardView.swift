@@ -57,7 +57,7 @@ struct BattleshipBoardView: View {
                 oceanGrid(fleet: fleet, incoming: [])
                 Text("Carrier 5 · Battleship 4 · Cruiser 3 · Submarine 3 · Destroyer 2")
                     .font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
+                WrappingRow {
                     Button("Shuffle") {
                         draftSalt = Data((0..<32).map { _ in UInt8.random(in: UInt8.min...UInt8.max) })
                     }
@@ -149,6 +149,7 @@ struct BattleshipBoardView: View {
                             if let mark = cell.mark {
                                 Text(mark)
                                     .font(.caption2).fontWeight(.bold)
+                                    .dynamicTypeSize(...LargeText.insideFixedShape)
                                     .foregroundStyle(Color.white)
                             }
                         }

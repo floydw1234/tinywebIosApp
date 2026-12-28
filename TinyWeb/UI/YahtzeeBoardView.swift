@@ -84,6 +84,7 @@ struct YahtzeeBoardView: View {
                                     .font(.system(size: 44))
                                 Text(holds.contains(i) ? "Held" : " ")
                                     .font(.caption2).fontWeight(.bold)
+                                    .dynamicTypeSize(...LargeText.insideFixedShape)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)

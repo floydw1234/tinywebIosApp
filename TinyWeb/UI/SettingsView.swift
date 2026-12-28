@@ -76,7 +76,7 @@ struct SettingsView: View {
                         Button {
                             Task { await model.switchFamily(id: family.id) }
                         } label: {
-                            HStack {
+                            WordsRow {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(model.householdDisplayName(for: family))
                                         .font(.subheadline)
@@ -93,7 +93,6 @@ struct SettingsView: View {
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
-                                Spacer()
                                 FamilyNewsDot(shown: model.hasNews(familyId: family.id))
                                 if family.id == model.activeFamilyId {
                                     Label("Active", systemImage: "checkmark.circle.fill")
@@ -247,10 +246,6 @@ struct SettingsView: View {
     }
 
     private func row(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .top) {
-            Text(label).font(.subheadline).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).font(.subheadline).multilineTextAlignment(.trailing)
-        }
+        DetailRow(label: label, value: value)
     }
 }

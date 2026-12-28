@@ -97,10 +97,9 @@ struct PromptGameBoardView: View {
                             RoundedRectangle(cornerRadius: 10)
                                 .strokeBorder(Color(.separator), lineWidth: 1)
                         )
-                    HStack {
+                    WordsRow {
                         Button("Clear") { canvasView.drawing = PKDrawing() }
                             .buttonStyle(.glass)
-                        Spacer()
                         Button {
                             let size = canvasView.bounds.size
                             if size.width > 0, let png = TelephonePNG.png(

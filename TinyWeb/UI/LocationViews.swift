@@ -202,13 +202,12 @@ struct FamilyMapView: View {
     }
 
     private func selectedCard(_ pin: FamilyMapPin) -> some View {
-        HStack(spacing: 12) {
+        WordsRow(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(pin.name).font(.subheadline).bold()
                 Text(Locations.freshnessText(updatedAt: pin.updatedAt))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Spacer()
             // Hidden with the bedrooms: the map must not become a
             // back door into a bedroom the family config turned off;
             // your own pin never offers your own room.

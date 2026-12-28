@@ -184,16 +184,17 @@ struct VoiceNoteOfferSheet: View {
                 Button("Stop") { recorder.stopRecording() }
                     .buttonStyle(.glass)
             } else if recorder.recordedURL != nil {
-                HStack(spacing: 12) {
-                    Button {
-                        recorder.togglePreview()
-                    } label: {
-                        Image(systemName: recorder.isPlayingPreview ? "stop.circle.fill" : "play.circle.fill")
-                            .font(.title2)
+                WordsRow(spacing: 12) {
+                    HStack(spacing: 12) {
+                        Button {
+                            recorder.togglePreview()
+                        } label: {
+                            Image(systemName: recorder.isPlayingPreview ? "stop.circle.fill" : "play.circle.fill")
+                                .font(.title2)
+                        }
+                        Text("Voice note · \(formatTime(recorder.duration))")
+                            .font(.subheadline)
                     }
-                    Text("Voice note · \(formatTime(recorder.duration))")
-                        .font(.subheadline)
-                    Spacer()
                     Button("Re-record") {
                         recorder.discard()
                         recorder.start()
