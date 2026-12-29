@@ -324,7 +324,10 @@ struct PersonView: View {
         _ title: String, systemImage: String, _ press: @escaping () -> Void
     ) -> some View {
         Button(action: press) {
-            Label(title, systemImage: systemImage).frame(maxWidth: .infinity)
+            // Never split a word to keep three equal buttons.
+            Label(title, systemImage: systemImage)
+                .lineLimit(1).fixedSize()
+                .frame(maxWidth: .infinity)
         }
         .buttonStyle(.glass)
     }
