@@ -53,6 +53,8 @@ struct OpensAtNewest: ViewModifier {
                 if phase != .idle { isOpening = false }
             }
             .task {
+                // Not again when coming back from a screen on top of the chat.
+                guard isOpening else { return }
                 position.scrollTo(edge: .bottom)
                 try? await Task.sleep(for: .seconds(1))
                 isOpening = false
