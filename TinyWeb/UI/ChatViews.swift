@@ -14,9 +14,13 @@ struct ChatTitle: ToolbarContent {
                 HStack(spacing: 4) {
                     Text(name)
                         .font(.headline)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.4)
                         .multilineTextAlignment(.center)
+                        // The bar offers one line's height, which would
+                        // cut the name. All of the bar's height lets a
+                        // long one wrap and shrink until it fits.
+                        .frame(height: 44)
                     Image(systemName: "chevron.right")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
