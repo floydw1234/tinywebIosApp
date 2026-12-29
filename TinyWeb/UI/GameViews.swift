@@ -196,7 +196,7 @@ struct GameRoomView: View {
             Text(caption)
                 .font(.caption2).foregroundStyle(.secondary)
         }
-        .lineLimit(shelfColumns == 3 ? 1 : 2)
+        .lineLimit(2)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12).padding(.horizontal, 4)
