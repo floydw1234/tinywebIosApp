@@ -335,7 +335,6 @@ public final class AppModel: ObservableObject {
                 clearRefreshStepFailure(name: name)
                 return nil
             }
-            answersAtFirstFailure = answersAtFirstFailure ?? boxAnswers
             if attempt == Self.refreshRetryBackoffs.count
                 || !Self.isRefreshRetryable(error, idempotent: idempotent) {
                 recordRefreshStepFailure(name: name, error: error, message: capture.message)
@@ -374,9 +373,6 @@ public final class AppModel: ObservableObject {
     var boxAnswers = 0
     /// What is missing on the screen, read again when the box answers.
     var readWhenBoxAnswers: [String: @MainActor () async -> Void] = [:]
-    /// How often the box had answered when a step of this `refreshAll`
-    /// first failed.
-    private var answersAtFirstFailure: Int?
     /// What the last `refreshAll` said was missing.
     private var refreshSummary: String?
     @Published public var selectedFeatureId: String = FeatureRegistry.peopleId
@@ -1724,7 +1720,7 @@ public final class AppModel: ObservableObject {
         // Asked for by nobody, because the box is back: what stands there
         // about something the person did stays.
         let byItself = BoxAway.isAskingAgain
-        answersAtFirstFailure = nil
+        let answersBefore = boxAnswers
         loaderErrors = [:]
         loaderErrorKinds = [:]
         refreshStepErrors = [:]
@@ -1811,10 +1807,11 @@ public final class AppModel: ObservableObject {
         Task { [weak self] in await self?.loadDoorAndNeighborhoodActions() }
         let isMine = !byItself || errorMessage == nil || errorMessage == refreshSummary
         let summary: String?
-        if boxAnswers == answersAtFirstFailure, let error = refreshStepErrors.values.first,
+        if boxAnswers == answersBefore, let error = refreshStepErrors.values.first,
            refreshStepErrors.values.allSatisfy(FriendlyError.boxIsAway) {
-            // The box has answered nothing since: one message, and all of
-            // it again when it is back.
+            // The box answered nothing at all: one message, and all of it
+            // again when it is back. With any answer, in whatever order
+            // they came, what is missing is named instead.
             summary = nil
             boxWasAway(error, "Everything") { [weak self] in await self?.refreshAll() }
         } else if !loaderErrors.isEmpty {

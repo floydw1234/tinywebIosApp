@@ -33,6 +33,8 @@ final class LaunchResilienceTests: XCTestCase {
         private var _configAttempts = 0
         var latch: StepLatch?
         var configGate: Gate?
+        /// Holds back each answer about the people, a failure too.
+        var usersGate: Gate?
 
         var usersMode: UsersMode {
             get { lock.lock(); defer { lock.unlock() }; return _usersMode }
@@ -149,6 +151,7 @@ final class LaunchResilienceTests: XCTestCase {
                     return reply(200, Data(#"{}"#.utf8))
                 }
                 if path.hasSuffix("/users") {
+                    if let gate = box.usersGate { await gate.wait() }
                     switch box.noteUsersAttempt() {
                     case .healthy:
                         break
@@ -455,6 +458,54 @@ final class LaunchResilienceTests: XCTestCase {
         XCTAssertEqual(
             model.errorMessage,
             "Some things could not be loaded: People (connection problem). Pull to refresh to try again.")
+    }
+
+    /// The same words whether the read that fails is the first to end or
+    /// the last: the box answered the others either way.
+    @MainActor
+    func testWhatIsMissingIsNamedInWhateverOrderTheStepsEnd() async throws {
+        for failsFirst in [true, false] {
+            let order = failsFirst ? "fails first" : "fails last"
+            let box = StubBox()
+            let model = try makeModel(box: box)
+            await model.bootstrap()
+            model.calls.stopCallPolling()
+            model.refreshStepSleep = { _ in }
+            box.usersMode = .failRetryableTimes(99)
+            box.resetCounts()
+            let held = StepLatch(target: .max)
+            let people = Gate()
+            if failsFirst { box.latch = held } else { box.usersGate = people }
+
+            let refresh = Task { await model.refreshAll() }
+            if failsFirst {
+                // Groups, events and locations wait until the people have
+                // failed every time they were asked for alongside them.
+                for _ in 0..<500 where box.usersAttempts < 5 || held.arrivedCount < 3 {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertEqual(box.usersAttempts, 5, order)
+                XCTAssertEqual(held.arrivedCount, 3, order)
+                held.open()
+            } else {
+                // Every other step has its answers before the people fail once.
+                var answers = -1
+                while answers != model.boxAnswers {
+                    answers = model.boxAnswers
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+                XCTAssertEqual(box.usersAttempts, 0, order)
+                people.open()
+            }
+            await refresh.value
+
+            XCTAssertEqual(box.usersAttempts, 6, order)
+            XCTAssertEqual(
+                model.errorMessage,
+                "Some things could not be loaded: People (connection problem). Pull to refresh to try again.",
+                order)
+            XCTAssertNil(model.boxAway, order)
+        }
     }
 
     // MARK: (c) refreshAll runs steps concurrently
