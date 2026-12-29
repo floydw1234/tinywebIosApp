@@ -113,7 +113,9 @@ final class ChatPlaceKeeperView: UIView {
         guard let found = above as? UIScrollView, found !== scrollView else { return }
         scrollView = found
         sizeWatch = found.observe(\.contentSize, options: [.old, .new]) { [weak self] scrollView, change in
-            guard let old = change.oldValue, let new = change.newValue, new.height > old.height else { return }
+            guard let old = change.oldValue, let new = change.newValue,
+                  // The first layout is not older messages coming in.
+                  old.height > 0, new.height > old.height else { return }
             MainActor.assumeIsolated { self?.grew(from: old.height, in: scrollView) }
         }
     }
