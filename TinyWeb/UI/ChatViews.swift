@@ -31,6 +31,35 @@ struct ChatTitle: ToolbarContent {
     }
 }
 
+/// Opens a chat at its newest message. The default anchor alone places a
+/// chat whose messages are already loaded by a height guessed before their
+/// words wrap, so one longer than the screen opened too far up: at large
+/// text even a short one. Only the opening is corrected; a scroll ends it.
+private struct OpensAtNewest: ViewModifier {
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var isOpening = true
+
+    func body(content: Content) -> some View {
+        content
+            .defaultScrollAnchor(.bottom)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentSize.height + geometry.contentInsets.bottom
+                    - geometry.contentOffset.y - geometry.containerSize.height
+            } action: { _, below in
+                if isOpening, below > 1 { position.scrollTo(edge: .bottom) }
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase != .idle { isOpening = false }
+            }
+            .task {
+                position.scrollTo(edge: .bottom)
+                try? await Task.sleep(for: .seconds(1))
+                isOpening = false
+            }
+    }
+}
+
 struct DirectThreadView: View {
     @ObservedObject var model: AppModel
     let partnerHex: String
@@ -112,7 +141,7 @@ struct DirectThreadView: View {
                                 )
                             }
                             .scrollDisabled(focusedMessageId != nil)
-                            .defaultScrollAnchor(.bottom)
+                            .modifier(OpensAtNewest())
                             .onScrollGeometryChange(for: Bool.self) { geometry in
                                 geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 60
                             } action: { _, nowAtBottom in
@@ -554,7 +583,7 @@ struct GroupThreadView: View {
                                 )
                             }
                             .scrollDisabled(focusedMessageId != nil)
-                            .defaultScrollAnchor(.bottom)
+                            .modifier(OpensAtNewest())
                             .onScrollGeometryChange(for: Bool.self) { geometry in
                                 geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 60
                             } action: { _, nowAtBottom in
