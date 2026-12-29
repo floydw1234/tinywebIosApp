@@ -513,6 +513,8 @@ final class KeptChatsTests: XCTestCase {
                 scroll.contentOffset.y + scroll.bounds.height, scroll.contentSize.height + scroll.adjustedContentInset.bottom,
                 accuracy: 2, "opens at the newest")
 
+            // Until then a chat holds on to its newest message.
+            try await Task.sleep(nanoseconds: 1_200_000_000)
             scroll.contentOffset.y = scroll.contentSize.height / 3
             await settle(host)
             let height = scroll.contentSize.height
@@ -581,6 +583,6 @@ private struct ShownChatView: View {
             .padding()
             .background(ChatPlaceKeeper(rowsOnTop: chat.onTop))
         }
-        .defaultScrollAnchor(.bottom)
+        .modifier(OpensAtNewest())
     }
 }

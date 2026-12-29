@@ -35,7 +35,7 @@ struct ChatTitle: ToolbarContent {
 /// chat whose messages are already loaded by a height guessed before their
 /// words wrap, so one longer than the screen opened too far up: at large
 /// text even a short one. Only the opening is corrected; a scroll ends it.
-private struct OpensAtNewest: ViewModifier {
+struct OpensAtNewest: ViewModifier {
     @State private var position = ScrollPosition(idType: String.self)
     @State private var isOpening = true
 
