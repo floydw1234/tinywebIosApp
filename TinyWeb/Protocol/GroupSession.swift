@@ -143,8 +143,14 @@ public final class GroupSessionManager {
     private var readerNews = KnownReaders.News()
     /// Worked out from the sessions' keys, by session.
     private var chains: [String: GroupKeyChain] = [:]
-    /// Messages opened since the app started, by their signature.
-    private var opened: [Data: String] = [:]
+    /// Messages opened since the app started. The signature says nothing
+    /// about the session and the number, so they have to match as well.
+    private var opened: [OpenedMessage: String] = [:]
+    private struct OpenedMessage: Hashable {
+        let signature: Data
+        let session: Data
+        let index: UInt64
+    }
     /// When the box was last asked for a session's keys, and which it
     /// won't keep.
     private var askedFor: [String: Date] = [:]
@@ -737,7 +743,8 @@ public final class GroupSessionManager {
         }
 
         lockStore(); defer { lock.unlock() }
-        if let text = opened[message.signature]
+        let this = OpenedMessage(signature: message.signature, session: message.sessionId, index: index)
+        if let text = opened[this]
             ?? storeFile.plaintextCache["\(sessionIdHex):\(senderHex):\(index)"] {
             return GroupDecryptResult(text: text)
         }
@@ -767,7 +774,7 @@ public final class GroupSessionManager {
                 nonce: message.payloadNonce, additionalData: aad
             )
             let text = try GroupMessage(decoding: plaintext).text
-            opened[message.signature] = text
+            opened[this] = text
             return GroupDecryptResult(text: text)
         } catch {
             return GroupDecryptResult(error: "decryption failed (bad ciphertext or wrong session key)")
