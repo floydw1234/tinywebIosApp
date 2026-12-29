@@ -41,7 +41,7 @@ struct MoreView: View {
                         model.intercom.intercomNotice = nil
                         showAnnouncement = true
                     } label: {
-                        Label("Announcement", systemImage: "megaphone")
+                        MoreLabel(title: "Announcement", systemImage: "megaphone")
                     }
                     .foregroundStyle(.primary)
                 }
@@ -71,7 +71,7 @@ struct MoreView: View {
     ) -> some View {
         NavigationLink(value: screen) {
             HStack {
-                Label(title, systemImage: systemImage)
+                MoreLabel(title: title, systemImage: systemImage)
                 Spacer()
                 ActionDot(shown: waits)
             }
@@ -97,6 +97,28 @@ struct MoreView: View {
         }
         .foregroundStyle(.primary)
         .disabled(family.id == model.activeFamilyId)
+    }
+}
+
+/// A row's symbol and words. At large text the words stand under the
+/// symbol, and a word too long for the row gets smaller, never split.
+private struct MoreLabel: View {
+    let title: String
+    let systemImage: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                Image(systemName: systemImage).foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .lineLimit(title.split(separator: " ").count)
+                    .minimumScaleFactor(0.6)
+            }
+        } else {
+            Label(title, systemImage: systemImage)
+        }
     }
 }
 
@@ -134,6 +156,7 @@ struct FamilyAnnouncementBanner: View {
 /// another family is in Settings.
 struct AddSomeoneView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ZStack {
@@ -150,6 +173,8 @@ struct AddSomeoneView: View {
             }
         }
         .navigationTitle("Add someone")
+        // The large title is one line and would be cut at the largest text.
+        .navigationBarTitleDisplayMode(typeSize.isAccessibilitySize ? .inline : .automatic)
         // Again when the box's answer about this person arrives or changes.
         .task(id: model.houseCan) { await model.frontDoor.loadFrontDoor() }
     }
