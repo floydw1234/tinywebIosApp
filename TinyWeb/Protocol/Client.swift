@@ -42,6 +42,8 @@ public enum TinyWebContentType {
     public static let choreDefinition: UInt32 = 181
     public static let choreUpdate: UInt32 = 182
     public static let photoPost: UInt32 = 184
+    /// 185 is spoken for (locked photos).
+    public static let savedGroupKey: UInt32 = 186
 }
 
 /// Shared TV state as `GET /watch/tv` returns it (hex ids;
@@ -1729,21 +1731,42 @@ public extension TinyWebClient {
     }
 
     /// GET /messages/recent?user=&limit= (signed, MessageList protobuf).
-    func getRecentMessages(userPubkeyHex: String, limit: Int = 50) async throws -> [Message] {
+    /// With `eachChat`, also the newest message of every chat that has
+    /// none among them.
+    func getRecentMessages(
+        userPubkeyHex: String, limit: Int = 50, eachChat: Bool = false
+    ) async throws -> [Message] {
         let (data, _) = try await perform(makeRequest(
             method: "GET", nodePath: "/messages/recent",
-            query: "user=\(userPubkeyHex)&limit=\(limit)",
+            query: "user=\(userPubkeyHex)&limit=\(limit)\(eachChat ? "&each_chat=1" : "")",
             accept: "application/x-protobuf", signed: true
         ))
         return try decodeMessageList(data).messages
     }
 
-    /// GET /messages/conversation?user=&with= (signed, protobuf): the
-    /// messages between two people, and who else reads them.
-    func readChat(userPubkeyHex: String, withPubkeyHex: String) async throws -> MessageList {
+    /// GET /messages/conversation?user=&with=[&before=] (signed,
+    /// protobuf): the newest messages between two people, newest first,
+    /// and who else reads them. With `before`, the page before the one
+    /// that gave it as `older`.
+    func readChat(
+        userPubkeyHex: String, withPubkeyHex: String, before: String = ""
+    ) async throws -> MessageList {
         let (data, _) = try await perform(makeRequest(
             method: "GET", nodePath: "/messages/conversation",
-            query: "user=\(userPubkeyHex)&with=\(withPubkeyHex)",
+            query: "user=\(userPubkeyHex)&with=\(withPubkeyHex)\(before.isEmpty ? "" : "&before=\(before)")",
+            accept: "application/x-protobuf", signed: true
+        ))
+        return try decodeMessageList(data)
+    }
+
+    /// GET /messages/group?user=&group=[&before=] (signed, protobuf): the
+    /// same for a group. An older box answers 404.
+    func readGroup(
+        userPubkeyHex: String, groupIdHex: String, before: String = ""
+    ) async throws -> MessageList {
+        let (data, _) = try await perform(makeRequest(
+            method: "GET", nodePath: "/messages/group",
+            query: "user=\(userPubkeyHex)&group=\(groupIdHex)\(before.isEmpty ? "" : "&before=\(before)")",
             accept: "application/x-protobuf", signed: true
         ))
         return try decodeMessageList(data)
@@ -1841,27 +1864,46 @@ public extension TinyWebClient {
         return Listed(rows: reply.announcements, can: reply.can)
     }
 
-    /// GET /content/recent?for=&content_type=&limit= (signed).
+    /// GET /content/recent?for=&content_type=&limit=[&sessions=]
+    /// (signed). `sessions` asks for the keys of just those group
+    /// sessions; an older box takes no notice of it.
     func getContentRecent(
         forHex: String,
         contentType: UInt32 = TinyWebContentType.groupKeyShare,
-        limit: Int = 100
+        limit: Int = 100,
+        sessions: [String] = []
     ) async throws -> [FetchedEnvelope] {
         struct Reply: Decodable { var envelopes: [FetchedEnvelope] }
+        let named = sessions.isEmpty ? "" : "&sessions=\(sessions.joined(separator: ","))"
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/content/recent",
-            query: "for=\(forHex)&content_type=\(contentType)&limit=\(limit)", signed: true
+            query: "for=\(forHex)&content_type=\(contentType)&limit=\(limit)\(named)", signed: true
         ))
         return reply.envelopes
     }
 
+    /// GET /groups/keys?sessions= (signed): the group keys this person's
+    /// phones saved, as envelopes in hex. An older box answers 404.
+    func getSavedGroupKeys(sessions: [String]) async throws -> [String] {
+        struct Saved: Decodable { var envelope: String }
+        struct Reply: Decodable { var keys: [Saved] }
+        let reply: Reply = try await performJSON(makeRequest(
+            method: "GET", nodePath: "/groups/keys",
+            query: "sessions=\(sessions.joined(separator: ","))", signed: true
+        ))
+        return reply.keys.map(\.envelope)
+    }
+
     // Reactions (tapbacks)
 
-    /// GET /reactions?context=[&target_id=][&include_removed=1]
+    /// GET /reactions?context=[&target_id=][&include_removed=1][&since=]
     /// (signed, member endpoints auth). The node resolves to the
     /// newest per (target, member); removed stay hidden unless
-    /// `includeRemoved` is set.
-    func getReactions(context: String, targetId: String? = nil, includeRemoved: Bool = false) async throws -> [NodeReaction] {
+    /// `includeRemoved` is set. With `since`, only those changed then or
+    /// later; an older box sends them all.
+    func getReactions(
+        context: String, targetId: String? = nil, includeRemoved: Bool = false, since: UInt64 = 0
+    ) async throws -> [NodeReaction] {
         struct Reply: Decodable { var context: String; var count: Int?; var reactions: [NodeReaction] }
         func encode(_ value: String) -> String {
             value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? value
@@ -1869,6 +1911,7 @@ public extension TinyWebClient {
         var query = "context=\(encode(context))"
         if let targetId { query += "&target_id=\(encode(targetId))" }
         if includeRemoved { query += "&include_removed=1" }
+        if since > 0 { query += "&since=\(since)" }
         let reply: Reply = try await performJSON(makeRequest(
             method: "GET", nodePath: "/reactions", query: query, signed: true
         ))

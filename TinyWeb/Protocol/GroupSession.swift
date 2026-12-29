@@ -9,14 +9,24 @@ public struct StoredGroupSession: Codable, Equatable {
     public var senderMember: String // hex
     public var senderDevice: String // hex
     public var direction: String // "own" | "received"
-    /// Chain key for nextIndex (hex). Advances one-way.
+    /// Chain key for nextIndex (hex). Advances one-way as this phone
+    /// sends; for a received session it stays where it was.
     public var chainKey: String
     public var nextIndex: UInt64
-    /// Received: message keys for skipped indices, by index.
+    /// Received: message keys for skipped indices, by index. Only in a
+    /// session from before `firstKey`.
     public var skipped: [String: String]
-    /// Own: message key per sent index, so the sender can re-read.
+    /// Own: message key per sent index. Only from before `firstKey`.
     public var sentKeys: [String: String]
     public var createdAt: UInt64
+    /// The earliest chain key this phone has, and its message: it opens
+    /// that one and all later ones. Nil in a session from before chats
+    /// were kept for good, until there is an earlier one than `chainKey`.
+    public var firstKey: String?
+    public var firstIndex: UInt64?
+    /// From which message on the key is saved on the box for this
+    /// person's next phone.
+    public var savedFrom: UInt64?
 
     public init(
         sessionId: String, groupId: String, senderMember: String, senderDevice: String,
@@ -34,6 +44,17 @@ public struct StoredGroupSession: Codable, Equatable {
         self.sentKeys = sentKeys
         self.createdAt = createdAt
     }
+
+    /// The first message whose key can be worked out, with its chain key.
+    var opensFrom: (index: UInt64, chainKey: String) {
+        if let firstKey, let firstIndex, firstIndex <= nextIndex { return (firstIndex, firstKey) }
+        return (nextIndex, chainKey)
+    }
+
+    /// The key of a message before `opensFrom`, if it was kept by itself.
+    func keptKey(_ index: UInt64) -> Data? {
+        (sentKeys[String(index)] ?? skipped[String(index)]).flatMap { try? TinyWebHex.decode($0) }
+    }
 }
 
 /// Per-group bookkeeping, mirroring `GroupState` in groupSession.ts.
@@ -49,9 +70,9 @@ public struct GroupMembershipState: Codable, Equatable {
     }
 }
 
-/// The JSON state file: sessions + group state + the plaintext
-/// display cache (the ratchet is destructive, so decrypted texts
-/// are cached for display exactly as the page does).
+/// The JSON state file: sessions + group state. `plaintextCache` holds
+/// texts opened before sessions kept their first key; nothing is added,
+/// and a session's texts go once it has that key and can open them again.
 public struct GroupSessionStoreFile: Codable, Equatable {
     public var sessions: [String: StoredGroupSession] = [:]
     public var groupState: [String: GroupMembershipState] = [:]
@@ -87,26 +108,28 @@ public struct EncryptedGroupSend {
 public struct GroupDecryptResult: Equatable {
     public var text: String?
     public var error: String?
+    /// Set when this phone has no key for it, which it may still get.
+    public var lacksKey = false
 
-    public init(text: String? = nil, error: String? = nil) {
+    public init(text: String? = nil, error: String? = nil, lacksKey: Bool = false) {
         self.text = text
         self.error = error
+        self.lacksKey = lacksKey
     }
 }
 
 /// The stateful group session machine, mirroring
 /// `webui/src/utils/groupSession.ts` (and Rust `sessions.rs`):
 /// hash ratchet + XChaCha20-Poly1305 AEAD, GroupKeyShare envelopes
-/// (content type 25), skipped-key window 1000, sender state
-/// persisted BEFORE sealing and receiver state BEFORE plaintext
-/// is returned.
+/// (content type 25), sender state persisted BEFORE sealing.
+/// Unlike the page, it keeps the first key of each session, so that a
+/// message can be opened in any order and as long as the box has it.
 ///
 /// Storage: seeds stay in the Keychain (via the identity
 /// provider); this machine's state (chain keys, skipped keys, sent
 /// keys, group state, plaintext display cache) lives in the app
 /// documents directory, sealed (`GroupSessionFile`).
 public final class GroupSessionManager {
-    public static let maxMessageGap: UInt64 = 1000
     public static let stateFileName = "tinyweb-group-sessions-v1.json"
 
     private let identityProvider: () throws -> TinyWebIdentity
@@ -118,6 +141,16 @@ public final class GroupSessionManager {
     private var storeFile = GroupSessionStoreFile()
     private var isLoaded = false
     private var readerNews = KnownReaders.News()
+    /// Worked out from the sessions' keys, by session.
+    private var chains: [String: GroupKeyChain] = [:]
+    /// Messages opened since the app started, by their signature.
+    private var opened: [Data: String] = [:]
+    /// When the box was last asked for a session's keys, and which it
+    /// won't keep.
+    private var askedFor: [String: Date] = [:]
+    private var notSaved: Set<String> = []
+    private var boxKeepsKeys = true
+    private var hasReadShares = false
 
     /// - Parameters:
     ///   - identityProvider: supplies the enrolled member+device
@@ -315,7 +348,7 @@ public final class GroupSessionManager {
 
         lockStore()
         defer { lock.unlock() }
-        storeFile.sessions[sessionIdHex] = StoredGroupSession(
+        var session = StoredGroupSession(
             sessionId: sessionIdHex,
             groupId: groupIdHex,
             senderMember: identity.member.publicKey.twHex,
@@ -325,6 +358,9 @@ public final class GroupSessionManager {
             nextIndex: 0,
             createdAt: now
         )
+        session.firstKey = session.chainKey
+        session.firstIndex = 0
+        storeFile.sessions[sessionIdHex] = session
         var groupState = storeFile.groupState[groupIdHex] ?? GroupMembershipState()
         groupState.metadataParents = metadataParents
         groupState.ownSessionId = sessionIdHex
@@ -391,15 +427,20 @@ public final class GroupSessionManager {
             try FileManager.default.removeItem(at: stateFileURL)
         }
         storeFile = GroupSessionStoreFile()
+        chains = [:]
+        opened = [:]
+        askedFor = [:]
+        notSaved = []
+        boxKeepsKeys = true
+        hasReadShares = false
         isLoaded = true
     }
 
-    /// Drops our own session for a group so the next send rotates
-    /// (`markGroupSessionStale`).
+    /// Leaves our own session for a group so the next send rotates
+    /// (`markGroupSessionStale`). What was sent under it can still be read.
     public func markGroupSessionStale(groupIdHex: String) {
         lockStore(); defer { lock.unlock() }
-        if let own = storeFile.groupState[groupIdHex]?.ownSessionId {
-            storeFile.sessions.removeValue(forKey: own)
+        if storeFile.groupState[groupIdHex]?.ownSessionId != nil {
             storeFile.groupState[groupIdHex]?.ownSessionId = nil
             try? persistLocked()
         }
@@ -430,6 +471,11 @@ public final class GroupSessionManager {
         return false
     }
 
+    private func noteReadShares() {
+        lock.lock(); defer { lock.unlock() }
+        hasReadShares = true
+    }
+
     /// Accepts one share envelope as this device (`accept_share`
     /// client half): verifies, unwraps the root with our device
     /// key, persists `received` state. Returns false when the
@@ -442,9 +488,9 @@ public final class GroupSessionManager {
         guard share.recipientDevicePubkey == identity.device.publicKey else { return false }
         let sessionIdHex = share.sessionId.twHex
         lockStore()
-        let alreadyHeld = storeFile.sessions[sessionIdHex] != nil
+        let held = storeFile.sessions[sessionIdHex]
         lock.unlock()
-        if alreadyHeld { return false }
+        if let held, held.opensFrom.index == 0 { return false }
         if let problem = GroupSessionManager.verifyShare(envelope: envelope, share: share) {
             throw GroupSessionError.shareRejected(problem)
         }
@@ -457,17 +503,53 @@ public final class GroupSessionManager {
             ephemeralPubkey: envelope.ephemeralPubkey,
             ourKeyPair: identity.device
         )
+        return try take(
+            key: rootKey, from: 0, of: StoredGroupSession(
+                sessionId: sessionIdHex,
+                groupId: share.groupId.twHex,
+                senderMember: share.senderMemberPubkey.twHex,
+                senderDevice: share.senderDevicePubkey.twHex,
+                direction: "received",
+                chainKey: rootKey.twHex,
+                nextIndex: 0,
+                createdAt: share.createdAt
+            ))
+    }
+
+    /// Takes the key of a session this phone lacks, or an earlier one of
+    /// a session it has. One it has says whose it is and must follow from
+    /// the earlier key, so no wrong key ever takes the place of a right one.
+    private func take(
+        key: Data, from index: UInt64, earlier: [UInt64: Data] = [:], of found: StoredGroupSession
+    ) throws -> Bool {
         lockStore(); defer { lock.unlock() }
-        storeFile.sessions[sessionIdHex] = StoredGroupSession(
-            sessionId: sessionIdHex,
-            groupId: share.groupId.twHex,
-            senderMember: share.senderMemberPubkey.twHex,
-            senderDevice: share.senderDevicePubkey.twHex,
-            direction: "received",
-            chainKey: rootKey.twHex,
-            nextIndex: 0,
-            createdAt: share.createdAt
-        )
+        let id = found.sessionId
+        guard var session = storeFile.sessions[id] else {
+            var new = found
+            new.firstKey = key.twHex
+            new.firstIndex = index
+            for (index, key) in earlier { new.skipped[String(index)] = key.twHex }
+            storeFile.sessions[id] = new
+            try persistLocked()
+            return true
+        }
+        let has = session.opensFrom
+        guard index < has.index, session.senderMember.lowercased() == found.senderMember.lowercased(),
+              var chain = GroupKeyChain(chainKey: key, first: index),
+              chain.chainKey(at: has.index)?.twHex == has.chainKey.lowercased() else { return false }
+        session.firstKey = key.twHex
+        session.firstIndex = index
+        for (index, key) in earlier where session.keptKey(index) == nil {
+            session.skipped[String(index)] = key.twHex
+        }
+        if index == 0 {
+            // It opens everything now: what was kept to do without it goes.
+            session.skipped = [:]
+            session.sentKeys = [:]
+            storeFile.plaintextCache = storeFile.plaintextCache.filter { !$0.key.hasPrefix("\(id):") }
+        }
+        storeFile.sessions[id] = session
+        chains[id] = chain
         try persistLocked()
         return true
     }
@@ -480,8 +562,11 @@ public final class GroupSessionManager {
         let fetched = try await client.getContentRecent(
             forHex: identity.device.publicKey.twHex,
             contentType: TinyWebContentType.groupKeyShare,
-            limit: 200
+            // All at first, then what came since. Keys of older messages are
+            // asked for by session (`fetchKeys`).
+            limit: hasReadShares ? 20 : 200
         )
+        noteReadShares()
         var accepted: [String] = []
         var warnings: [String] = []
         for item in fetched {
@@ -535,9 +620,12 @@ public final class GroupSessionManager {
             throw GroupSessionError.malformed("stored chain key is not 32 bytes")
         }
         let messageKey = Ratchet.messageKey(chainKey: chainKey)
+        if session.firstKey == nil {
+            session.firstKey = session.chainKey
+            session.firstIndex = index
+        }
         session.chainKey = Ratchet.nextChainKey(chainKey: chainKey).twHex
         session.nextIndex = index + 1
-        session.sentKeys[String(index)] = messageKey.twHex
         storeFile.sessions[sessionIdHex] = session
         do {
             try persistLocked()
@@ -634,110 +722,248 @@ public final class GroupSessionManager {
         return Envelope(header: header, encryptedPayload: payload, signature: signature).encoded()
     }
 
-    /// Decrypts one session message (`decryptGroupMessage`): a
-    /// byte mirror of sessions.rs — plaintext cache first, own
-    /// messages from cached sent keys, skipped keys consumed once,
-    /// replay / too-far-ahead rejections with reasons, receiver
-    /// state persisted before plaintext is returned.
+    /// Decrypts one session message (`decryptGroupMessage`). The key is
+    /// worked out from the session's first one, so the same message can be
+    /// opened again and again, and an old one after a new one.
     public func decryptGroupMessage(_ message: Message) -> GroupDecryptResult {
         guard !message.sessionId.isEmpty else {
             return GroupDecryptResult(error: "not a session message")
         }
         let sessionIdHex = message.sessionId.twHex
         let senderHex = message.header.senderPubkey.twHex
-        let cacheKey = "\(sessionIdHex):\(senderHex):\(message.messageIndex)"
+        let index = message.messageIndex
         guard Messaging.isSignedBySender(message) else {
             return GroupDecryptResult(error: "not signed by the member it names as its sender")
         }
 
-        lockStore()
-        if let cached = storeFile.plaintextCache[cacheKey] {
-            lock.unlock()
-            return GroupDecryptResult(text: cached)
+        lockStore(); defer { lock.unlock() }
+        if let text = opened[message.signature]
+            ?? storeFile.plaintextCache["\(sessionIdHex):\(senderHex):\(index)"] {
+            return GroupDecryptResult(text: text)
         }
         guard let session = storeFile.sessions[sessionIdHex] else {
-            lock.unlock()
-            return GroupDecryptResult(error: "no session key held for session \(TinyWebHex.short(sessionIdHex)) — the share has not been received yet")
+            return GroupDecryptResult(
+                error: "no session key held for session \(TinyWebHex.short(sessionIdHex)) — the share has not been received yet",
+                lacksKey: true)
         }
-        lock.unlock()
         // The key says whose session it is; the message must be theirs.
         guard session.senderMember.lowercased() == senderHex else {
             return GroupDecryptResult(error: "sent under another member's session")
         }
+        guard let messageKey = messageKeyLocked(session, index) else {
+            guard index < session.opensFrom.index else {
+                return GroupDecryptResult(error: "message index \(index) is too far ahead")
+            }
+            return GroupDecryptResult(
+                error: "no key held for message \(index), only from \(session.opensFrom.index) on", lacksKey: true)
+        }
+        do {
+            let aad = Ratchet.groupMessageAAD(
+                groupId: message.header.groupId ?? (try? TinyWebHex.decode(session.groupId)) ?? Data(),
+                sessionId: message.sessionId, index: index, senderMemberPubkey: message.header.senderPubkey
+            )
+            let plaintext = try SodiumKit.aeadOpen(
+                ciphertext: message.payloadCiphertext, key: messageKey,
+                nonce: message.payloadNonce, additionalData: aad
+            )
+            let text = try GroupMessage(decoding: plaintext).text
+            opened[message.signature] = text
+            return GroupDecryptResult(text: text)
+        } catch {
+            return GroupDecryptResult(error: "decryption failed (bad ciphertext or wrong session key)")
+        }
+    }
 
-        let index = message.messageIndex
-        let groupId = message.header.groupId ?? (try? TinyWebHex.decode(session.groupId)) ?? Data()
-        let senderMember = message.header.senderPubkey
-        let nonce = message.payloadNonce
-        let ciphertext = message.payloadCiphertext
+    /// The key of one message, for the tests.
+    func messageKey(session: String, index: UInt64) -> Data? {
+        lockStore(); defer { lock.unlock() }
+        return storeFile.sessions[session].flatMap { messageKeyLocked($0, index) }
+    }
 
-        func tryOpen(messageKey: Data) -> GroupDecryptResult {
+    private func messageKeyLocked(_ session: StoredGroupSession, _ index: UInt64) -> Data? {
+        let from = session.opensFrom
+        guard index >= from.index else { return session.keptKey(index) }
+        if chains[session.sessionId]?.first != from.index {
+            chains[session.sessionId] = (try? TinyWebHex.decode(from.chainKey))
+                .flatMap { GroupKeyChain(chainKey: $0, first: from.index) }
+        }
+        return chains[session.sessionId]?.messageKey(at: index)
+    }
+
+    // MARK: Keys of older messages, and for this person's next phone
+
+    /// Asks the box for the keys of these sessions from their first
+    /// message on: those given to this phone, then those another phone of
+    /// this person saved. Not again for a while: a box without them won't
+    /// have them five seconds later.
+    public func fetchKeys(of sessions: [String], using client: TinyWebClient) async {
+        guard let identity = try? identity() else { return }
+        let wanted = toAskFor(sessions)
+        for start in stride(from: 0, to: wanted.count, by: 50) {
+            let some = Array(wanted[start..<min(start + 50, wanted.count)])
             do {
-                let aad = Ratchet.groupMessageAAD(
-                    groupId: groupId, sessionId: message.sessionId, index: index,
-                    senderMemberPubkey: senderMember
-                )
-                let plaintext = try SodiumKit.aeadOpen(
-                    ciphertext: ciphertext, key: messageKey, nonce: nonce, additionalData: aad
-                )
-                let text = try GroupMessage(decoding: plaintext).text
-                lockStore()
-                storeFile.plaintextCache[cacheKey] = text
-                try? persistLocked()
-                lock.unlock()
-                return GroupDecryptResult(text: text)
+                let shares = try await client.getContentRecent(
+                    forHex: identity.device.publicKey.twHex, limit: 200, sessions: some)
+                for item in shares {
+                    guard let envelope = try? Envelope(decoding: TinyWebHex.decode(item.envelope)) else { continue }
+                    _ = try? acceptShare(envelope: envelope)
+                }
+                let missing = lacking(some)
+                guard !missing.isEmpty else { continue }
+                for saved in try await client.getSavedGroupKeys(sessions: missing) {
+                    guard let envelope = try? Envelope(decoding: TinyWebHex.decode(saved)) else { continue }
+                    _ = try? acceptSaved(envelope: envelope, wanted: Set(missing))
+                }
+            } catch let refusal as TinyWebClientError where refusal.status != nil && !refusal.boxIsAway {
+                // An older box: it keeps none.
+                continue
             } catch {
-                return GroupDecryptResult(error: "decryption failed (bad ciphertext or wrong session key)")
+                // Not reached: the next look asks again.
+                forgetAsking(wanted)
+                return
             }
         }
+    }
 
-        if session.direction == "own" {
-            guard let sentKeyHex = session.sentKeys[String(index)],
-                  let sentKey = try? TinyWebHex.decode(sentKeyHex) else {
-                return GroupDecryptResult(error: "own message key was not cached for this index")
-            }
-            return tryOpen(messageKey: sentKey)
-        }
+    private func toAskFor(_ sessions: [String], now: Date = Date()) -> [String] {
+        let missing = lacking(Array(Set(sessions)))
+        lock.lock(); defer { lock.unlock() }
+        let wanted = missing.filter { id in askedFor[id].map { now.timeIntervalSince($0) > 300 } ?? true }
+        for id in wanted { askedFor[id] = now }
+        return wanted.sorted()
+    }
 
-        lockStore()
-        var working = storeFile.sessions[sessionIdHex] ?? session
-        if let skippedHex = working.skipped[String(index)],
-           let skippedKey = try? TinyWebHex.decode(skippedHex) {
-            lock.unlock()
-            let result = tryOpen(messageKey: skippedKey)
-            if result.text != nil {
-                lockStore()
-                storeFile.sessions[sessionIdHex]?.skipped.removeValue(forKey: String(index))
-                try? persistLocked()
-                lock.unlock()
+    private func forgetAsking(_ sessions: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        for id in sessions { askedFor[id] = nil }
+    }
+
+    /// Those of these sessions this phone can't open from the start.
+    private func lacking(_ sessions: [String]) -> [String] {
+        lockStore(); defer { lock.unlock() }
+        return sessions.filter { storeFile.sessions[$0].map { $0.opensFrom.index > 0 } ?? true }
+    }
+
+    /// Takes a key this person saved. Only their own signature counts, so
+    /// the box can't hand over one of its making.
+    func acceptSaved(envelope: Envelope, wanted: Set<String>) throws -> Bool {
+        let identity = try identity()
+        let me = identity.member.publicKey
+        let saved = try SavedGroupKey(decoding: envelope.payloadCiphertext)
+        guard envelope.header.contentType == TinyWebContentType.savedGroupKey,
+              envelope.header.senderPubkey == me, envelope.header.recipientsPubkey == [me],
+              envelope.header.groupId == saved.groupId, saved.groupId.count == 16,
+              wanted.contains(saved.sessionId.twHex),
+              saved.senderMemberPubkey.count == 32, saved.senderDevicePubkey.count == 32,
+              let wrap = envelope.keywraps.first, envelope.keywraps.count == 1,
+              Digests.sha256(wrap.wrappedKey) == saved.wrappedKeyHash,
+              SodiumKit.verifyDetached(
+                signature: envelope.signature,
+                message: try Digests.envelopeDigest(
+                    header: envelope.header, ciphertext: envelope.payloadCiphertext),
+                publicKey: me)
+        else { throw GroupSessionError.malformed("not a group key this person saved") }
+        let key = try SodiumKit.unwrapKey(
+            wrappedKey: wrap.wrappedKey, keyNonce: wrap.keyNonce,
+            ephemeralPubkey: envelope.ephemeralPubkey, ourKeyPair: identity.member)
+        let earlier = try EarlierGroupKeys.open(saved.earlier, under: key)
+        var session = StoredGroupSession(
+            sessionId: saved.sessionId.twHex, groupId: saved.groupId.twHex,
+            senderMember: saved.senderMemberPubkey.twHex, senderDevice: saved.senderDevicePubkey.twHex,
+            // Even one of this phone's own, whose place was lost with its
+            // file, is never sent under again.
+            direction: "received", chainKey: key.twHex, nextIndex: saved.startIndex,
+            createdAt: envelope.header.timestamp)
+        session.savedFrom = saved.startIndex
+        return try take(key: key, from: saved.startIndex, earlier: earlier, of: session)
+    }
+
+    /// Saves this phone's group keys on the box, sealed to the person's
+    /// own key, for their next phone. A few at a time, each once; costs
+    /// nothing when there are none left to save.
+    public func saveKeys(using client: TinyWebClient) async {
+        // One that opens only later messages may have an earlier key
+        // waiting: that one is worth saving.
+        await fetchKeys(of: unsaved().filter { $0.opensFrom.index > 0 }.map(\.sessionId), using: client)
+        for session in unsaved().prefix(20) {
+            let from = session.opensFrom.index
+            guard let envelope = try? savedKeyEnvelope(session) else {
+                refuseToSave(session.sessionId)
+                continue
             }
-            return result
+            do {
+                try await client.submitContent(envelope)
+                markSaved(session.sessionId, from: from)
+            } catch let refusal as TinyWebClientError where refusal.status == 409 {
+                markSaved(session.sessionId, from: from)
+            } catch let refusal as TinyWebClientError where refusal.status == 400 {
+                // An older box. It may know better after an update.
+                stopSaving()
+                return
+            } catch let refusal as TinyWebClientError where refusal.status != nil && !refusal.boxIsAway {
+                refuseToSave(session.sessionId)
+            } catch {
+                return
+            }
         }
-        if index < working.nextIndex {
-            lock.unlock()
-            return GroupDecryptResult(error: "replay: message index \(index) was already consumed")
-        }
-        if index > working.nextIndex + GroupSessionManager.maxMessageGap {
-            lock.unlock()
-            return GroupDecryptResult(error: "message index \(index) is too far ahead (next expected \(working.nextIndex))")
-        }
-        guard var chainKey = try? TinyWebHex.decode(working.chainKey), chainKey.count == 32 else {
-            lock.unlock()
-            return GroupDecryptResult(error: "stored chain key is not 32 bytes")
-        }
-        var current = working.nextIndex
-        while current < index {
-            working.skipped[String(current)] = Ratchet.messageKey(chainKey: chainKey).twHex
-            chainKey = Ratchet.nextChainKey(chainKey: chainKey)
-            current += 1
-        }
-        let messageKey = Ratchet.messageKey(chainKey: chainKey)
-        working.chainKey = Ratchet.nextChainKey(chainKey: chainKey).twHex
-        working.nextIndex = index + 1
-        storeFile.sessions[sessionIdHex] = working
+    }
+
+    private func unsaved() -> [StoredGroupSession] {
+        lockStore(); defer { lock.unlock() }
+        guard isLoaded, boxKeepsKeys else { return [] }
+        return storeFile.sessions.values
+            .filter { !notSaved.contains($0.sessionId) && ($0.savedFrom ?? .max) > $0.opensFrom.index }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    private func markSaved(_ id: String, from index: UInt64) {
+        lockStore(); defer { lock.unlock() }
+        storeFile.sessions[id]?.savedFrom = index
         try? persistLocked()
-        lock.unlock()
-        return tryOpen(messageKey: messageKey)
+    }
+
+    private func stopSaving() {
+        lock.lock(); defer { lock.unlock() }
+        boxKeepsKeys = false
+    }
+
+    private func refuseToSave(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        notSaved.insert(id)
+    }
+
+    func savedKeyEnvelope(
+        _ session: StoredGroupSession, now: UInt64 = UInt64(Date().timeIntervalSince1970)
+    ) throws -> Data {
+        let identity = try identity()
+        let from = session.opensFrom
+        // What the box takes at most.
+        guard from.index <= 30_000 else { throw GroupSessionError.malformed("too many earlier messages") }
+        let key = try TinyWebHex.decode(from.chainKey)
+        let wrap = try SodiumKit.wrapKey(key, recipientEd25519PublicKey: identity.member.publicKey)
+        var saved = SavedGroupKey()
+        saved.groupId = try TinyWebHex.decode(session.groupId)
+        saved.sessionId = try TinyWebHex.decode(session.sessionId)
+        saved.senderMemberPubkey = try TinyWebHex.decode(session.senderMember)
+        saved.senderDevicePubkey = try TinyWebHex.decode(session.senderDevice)
+        saved.startIndex = from.index
+        saved.earlier = try EarlierGroupKeys.seal(
+            (0..<from.index).map { session.keptKey($0) ?? Data(repeating: 0, count: 32) }, under: key)
+        saved.wrappedKeyHash = Digests.sha256(wrap.wrappedKey)
+        let payload = saved.encoded()
+        let header = EnvelopeHeader(
+            version: 1, contentType: TinyWebContentType.savedGroupKey, schemaVersion: 1, timestamp: now,
+            senderPubkey: identity.member.publicKey, recipientsPubkey: [identity.member.publicKey],
+            groupId: saved.groupId)
+        return Envelope(
+            header: header, payloadNonce: Data(repeating: 0, count: 24),
+            ephemeralPubkey: wrap.ephemeralPubkey, payloadCiphertext: payload,
+            keywraps: [KeyWrap(
+                recipientPubkey: identity.member.publicKey, keyNonce: wrap.keyNonce, wrappedKey: wrap.wrappedKey)],
+            signature: try SodiumKit.signDetached(
+                message: Digests.envelopeDigest(header: header, ciphertext: payload),
+                secretKey: identity.member.secretKey)
+        ).encoded()
     }
 
     // MARK: Network flows (page encryptGroupMessage + Messages.tsx send)

@@ -69,6 +69,7 @@ struct DirectThreadView: View {
     @State private var revealTimestamps = false
     @State private var focusedMessageId: String?
     @State private var bubbleFrames: [String: CGRect] = [:]
+    @State private var hasOpened = false
 
     private var thread: [DecodedDirectMessage] { model.messages.directThread(with: partnerHex) }
 
@@ -88,6 +89,8 @@ struct DirectThreadView: View {
             } else {
                 GeometryReader { container in
                     let statuses = model.messages.sendStatuses(inChatWith: partnerHex)
+                    let texts = textById
+                    let older = model.messages.olderMessages(inChatWith: partnerHex)
                     ZStack(alignment: .topLeading) {
                         if focusedMessageId != nil {
                             Color.black.opacity(0.12)
@@ -95,6 +98,11 @@ struct DirectThreadView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 VStack(spacing: 8) {
+                                    if !older.isEmpty {
+                                        OlderMessagesRow(load: model.messages.olderLoad) {
+                                            Task { await model.messages.loadOlderMessages(withPartner: partnerHex) }
+                                        }
+                                    }
                                     ForEach(thread) { item in
                                         ThreadMessageRow(
                                             messageId: item.id,
@@ -102,7 +110,7 @@ struct DirectThreadView: View {
                                             errorText: item.text == nil ? "message could not be decrypted" : nil,
                                             isMine: item.isMine,
                                             timeLabel: AppModel.formatTime(item.message.header.timestamp),
-                                            quotedText: item.replyTo.flatMap { textById[$0] },
+                                            quotedText: item.replyTo.flatMap { texts[$0] },
                                             badges: model.messages.badges(for: item.id),
                                             revealTimestamp: revealTimestamps,
                                             isFocused: focusedMessageId == item.id,
@@ -132,6 +140,7 @@ struct DirectThreadView: View {
                                     }
                                 }
                                 .padding()
+                                .background(ChatPlaceKeeper(rowsOnTop: model.messages.addedOnTop(ofChatWith: partnerHex)))
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: 20)
                                         .onChanged { value in
@@ -147,7 +156,10 @@ struct DirectThreadView: View {
                             } action: { _, nowAtBottom in
                                 atBottom = nowAtBottom
                             }
-                            .onChange(of: thread.count) { _, _ in
+                            .readsOlderMessages(from: older) {
+                                await model.messages.loadOlderMessages(withPartner: partnerHex)
+                            }
+                            .onChange(of: model.messages.rowsAtEnd(ofChatWith: partnerHex)) { _, _ in
                                 // Follow the newest message
                                 // (William, Nov 20, 2026): pinned
                                 // to the bottom, new arrivals keep
@@ -185,7 +197,9 @@ struct DirectThreadView: View {
                         }
                     }
                     .coordinateSpace(name: "thread")
-                    .onPreferenceChange(BubbleFramePreferenceKey.self) { bubbleFrames = $0 }
+                    .onPreferenceChange(BubbleFramePreferenceKey.self) { frames in
+                        withAnimation(.easeOut(duration: 0.15)) { bubbleFrames = frames }
+                    }
                 }
             }
         }
@@ -233,6 +247,12 @@ struct DirectThreadView: View {
                 }
             }
         }
+        .onAppear {
+            // Not when coming back from a screen on top of the chat.
+            guard !hasOpened else { return }
+            hasOpened = true
+            model.messages.startOver()
+        }
         .refreshable { await model.messages.loadDirectThread(partnerHex: partnerHex) }
         .task {
             // Chat auto-refresh (William, Nov 20, 2026):
@@ -249,8 +269,8 @@ struct DirectThreadView: View {
     }
 }
 
-/// Bubble frames in the thread container's coordinate space,
-/// keyed by thread-item id, so the picker can anchor to the
+/// The pressed bubble's frame in the thread container's coordinate
+/// space, under its thread-item id, so the picker can anchor to the
 /// pressed bubble where it already sits (no copy is rendered).
 struct BubbleFramePreferenceKey: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
@@ -409,10 +429,14 @@ struct ThreadMessageRow: View {
                 onTapQuoted: onTapQuoted, onBadgeTap: onBadgeTap
             )
             .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(
-                        key: BubbleFramePreferenceKey.self,
-                        value: [messageId: geometry.frame(in: .named("thread"))])
+                // Only the pressed one: a long chat would tell of every
+                // bubble again at each step of a scroll.
+                if isFocused {
+                    GeometryReader { geometry in
+                        Color.clear.preference(
+                            key: BubbleFramePreferenceKey.self,
+                            value: [messageId: geometry.frame(in: .named("thread"))])
+                    }
                 }
             }
             .scaleEffect(isFocused ? 1.04 : 1)
@@ -456,6 +480,7 @@ struct GroupThreadView: View {
     @State private var revealTimestamps = false
     @State private var focusedMessageId: String?
     @State private var bubbleFrames: [String: CGRect] = [:]
+    @State private var hasOpened = false
     @State private var showGroupMembers = false
 
     /// Live copy of the group from the refreshed list, so a
@@ -515,6 +540,8 @@ struct GroupThreadView: View {
             } else {
                 GeometryReader { container in
                     let statuses = model.messages.sendStatuses(inGroup: group.group_id)
+                    let texts = textById
+                    let older = model.messages.olderMessages(inGroup: group.group_id)
                     ZStack(alignment: .topLeading) {
                         if focusedMessageId != nil {
                             Color.black.opacity(0.12)
@@ -522,9 +549,20 @@ struct GroupThreadView: View {
                         ScrollViewReader { proxy in
                             ScrollView {
                                 VStack(spacing: 8) {
+                                    if !older.isEmpty {
+                                        OlderMessagesRow(load: model.messages.olderLoad) {
+                                            Task { await model.messages.loadOlderMessages(inGroup: group.group_id) }
+                                        }
+                                    }
                                     ForEach(thread) { item in
                                         Group {
-                                        if let note = GroupCallNote.parse(item.text) {
+                                        if item.lacksKey {
+                                            Text("Messages that this phone has no key for")
+                                                .font(.footnote).foregroundStyle(.secondary)
+                                                .multilineTextAlignment(.center)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 4)
+                                        } else if let note = GroupCallNote.parse(item.text) {
                                             GroupCallNoteRow(
                                                 note: note,
                                                 senderName: model.userName(forPubkeyHex: item.senderHex),
@@ -541,7 +579,7 @@ struct GroupThreadView: View {
                                                 text: item.text, errorText: item.error,
                                                 isMine: item.isMine,
                                                 timeLabel: AppModel.formatTime(item.timestamp),
-                                                quotedText: item.replyTo.flatMap { textById[$0] },
+                                                quotedText: item.replyTo.flatMap { texts[$0] },
                                                 badges: model.messages.badges(for: item.id),
                                                 revealTimestamp: revealTimestamps,
                                                 isFocused: focusedMessageId == item.id,
@@ -574,6 +612,7 @@ struct GroupThreadView: View {
                                     }
                                 }
                                 .padding()
+                                .background(ChatPlaceKeeper(rowsOnTop: model.messages.addedOnTop(ofGroup: group.group_id)))
                                 .simultaneousGesture(
                                     DragGesture(minimumDistance: 20)
                                         .onChanged { value in
@@ -589,7 +628,10 @@ struct GroupThreadView: View {
                             } action: { _, nowAtBottom in
                                 atBottom = nowAtBottom
                             }
-                            .onChange(of: thread.count) { _, _ in
+                            .readsOlderMessages(from: older) {
+                                await model.messages.loadOlderMessages(inGroup: group.group_id)
+                            }
+                            .onChange(of: model.messages.rowsAtEnd(ofGroup: group.group_id)) { _, _ in
                                 // Follow the newest message
                                 // (William, Nov 20, 2026): pinned
                                 // to the bottom, new arrivals keep
@@ -627,7 +669,9 @@ struct GroupThreadView: View {
                         }
                     }
                     .coordinateSpace(name: "thread")
-                    .onPreferenceChange(BubbleFramePreferenceKey.self) { bubbleFrames = $0 }
+                    .onPreferenceChange(BubbleFramePreferenceKey.self) { frames in
+                        withAnimation(.easeOut(duration: 0.15)) { bubbleFrames = frames }
+                    }
                 }
             }
         }
@@ -656,6 +700,12 @@ struct GroupThreadView: View {
                 draft = ""
                 replyState.clearAfterSend()
             }
+        }
+        .onAppear {
+            // Not when coming back from a screen on top of the chat.
+            guard !hasOpened else { return }
+            hasOpened = true
+            model.messages.startOver()
         }
         .refreshable { await model.messages.loadGroupThread(group: currentGroup) }
         .task {

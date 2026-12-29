@@ -142,23 +142,21 @@ final class SWP2Tests: XCTestCase {
             wire.append(try Message(decoding: sent.send.message.encoded()))
         }
 
-        // Out-of-order delivery within the skipped window (1000).
+        // Out-of-order delivery.
         XCTAssertEqual(managerB.decryptGroupMessage(wire[2]).text, "two")
         XCTAssertEqual(managerB.decryptGroupMessage(wire[0]).text, "zero")
         XCTAssertEqual(managerB.decryptGroupMessage(wire[1]).text, "one")
 
-        // Re-delivery is served from the plaintext display cache,
-        // exactly as on the page (the cache is consulted before the
-        // ratchet, so a consumed index re-displays, never re-opens).
+        // The same message opens as often as it is read.
         let managerB2 = GroupSessionManager(identityProvider: { bob }, stateFileURL: tempStateURL())
         XCTAssertTrue(try managerB2.acceptShare(envelope: Envelope(decoding: started.envelopes[0])))
         XCTAssertEqual(managerB2.decryptGroupMessage(wire[2]).text, "two")
         XCTAssertEqual(managerB2.decryptGroupMessage(wire[0]).text, "zero")
         XCTAssertEqual(managerB2.decryptGroupMessage(wire[0]).text, "zero")
 
-        // Too far ahead of the next expected index is rejected.
+        // A made-up index is not walked to.
         var future = wire[2]
-        future.messageIndex = 5000
+        future.messageIndex = 5_000_000_000
         let tooFar = managerB2.decryptGroupMessage(future)
         XCTAssertNil(tooFar.text)
         XCTAssertTrue(tooFar.error?.contains("too far ahead") == true, tooFar.error ?? "")

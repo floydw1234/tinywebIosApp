@@ -11,6 +11,8 @@ public struct GroupThreadItem: Identifiable, Equatable {
     public var senderHex: String
     public var timestamp: UInt64
     public var replyTo: String?
+    /// Set when this phone has no key for it.
+    public var lacksKey = false
 
     public init(id: String, text: String?, error: String?, isMine: Bool, senderHex: String, timestamp: UInt64, replyTo: String? = nil) {
         self.id = id
@@ -89,9 +91,16 @@ public final class MessagesModel: ObservableObject, FeatureModel {
 
     @Published public private(set) var conversations: [ConversationSummary] = []
     @Published public private(set) var groups: [NodeGroup] = []
-    @Published public private(set) var directThread: [DecodedDirectMessage] = []
+    /// The messages with the person in `selectedPartnerHex`.
+    @Published private var directHistory = ChatHistory<DecodedDirectMessage>()
     /// The messages of the group in `selectedGroupId`.
-    @Published public private(set) var groupThread: [GroupThreadItem] = []
+    @Published private var groupHistory = ChatHistory<GroupThreadItem>()
+    public var directThread: [DecodedDirectMessage] { directHistory.rows }
+    public var groupThread: [GroupThreadItem] { groupHistory.rows }
+    /// The page before the ones on screen, of the open chat.
+    @Published public private(set) var olderLoad: OlderMessagesLoad = .idle
+    /// A box that knows no pages of a group is read as before.
+    private weak var clientWithoutGroupPages: TinyWebClient?
     /// Sent from here and not read back yet, oldest first. Kept until the
     /// app closes.
     @Published private var outgoing: [OutgoingMessage] = []
@@ -106,6 +115,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
     /// Resolved reactions for the open thread, by target id.
     @Published public private(set) var reactionsByTarget: [String: [ReactionBadge]] = [:]
     @Published public private(set) var resolvedReactions: [NodeReaction] = []
+    private var reactionLog = ReactionLog()
     private var lastReactionUpdatedAt: [String: UInt64] = [:]
     @Published public var selectedPartnerHex: String?
     @Published public var selectedGroupId: String?
@@ -180,24 +190,118 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             // The box sends every message the two of you were both on.
             // A group's posts belong in the group, and only its key
             // opens them.
-            let direct = messages.filter { $0.sessionId.isEmpty && ($0.header.groupId ?? Data()).isEmpty }
+            let direct = Self.oneOnOne(messages)
             let decoded = Messaging.decodeDirect(messages: direct, ourKeyPair: identity.member)
             guard client === signedClient, endRead(read, direct) else { return }
             chatReaders[partnerHex] = list.readers
+            var history = selectedPartnerHex == partnerHex ? directHistory : ChatHistory()
+            if selectedPartnerHex != partnerHex { olderLoad = .idle }
+            history.lay(newest: decoded, older: list.older)
             // Set the "current" pointer only on success, so a
             // failed load never shows the previous person's
             // messages under the new name.
             selectedPartnerHex = partnerHex
-            directThread = decoded
+            // Told only when something changed: a long chat takes its
+            // time to draw.
+            if directHistory != history { directHistory = history }
             host?.sawHouseRoom(
                 .bedroom(partnerHex),
                 through: decoded.filter { !$0.isMine }.map(\.message.header.timestamp).max())
-            await loadReactions(context: partnerHex)
+            await loadReactions(context: partnerHex, backTo: directThread.first?.message.header.timestamp)
         } catch {
             guard client === signedClient else { return }
             // The open chat asks again every few seconds.
             featureHost?.couldNotLoad(error, "Chat", again: nil)
         }
+    }
+
+    /// Oldest first, those of one second in the order the box has them.
+    private static func oneOnOne(_ messages: [Message]) -> [Message] {
+        messages.reversed().filter { $0.sessionId.isEmpty && ($0.header.groupId ?? Data()).isEmpty }
+    }
+
+    // MARK: Further back
+
+    /// Whether, and from where, the open chat goes on further back. Empty
+    /// at its beginning.
+    public func olderMessages(inChatWith partnerHex: String) -> String {
+        selectedPartnerHex == partnerHex ? directHistory.older : ""
+    }
+
+    public func olderMessages(inGroup groupId: String) -> String {
+        selectedGroupId == groupId ? groupHistory.older : ""
+    }
+
+    /// How many rows of a chat came in at its end, not with older pages.
+    public func rowsAtEnd(ofChatWith partnerHex: String) -> Int {
+        directThread(with: partnerHex).count - addedOnTop(ofChatWith: partnerHex)
+    }
+
+    public func rowsAtEnd(ofGroup groupId: String) -> Int {
+        (selectedGroupId == groupId ? groupHistory.rows.count : 0)
+            + outgoing.filter { $0.chat.id == "group:\(groupId)" }.count - addedOnTop(ofGroup: groupId)
+    }
+
+    public func addedOnTop(ofChatWith partnerHex: String) -> Int {
+        selectedPartnerHex == partnerHex ? directHistory.addedOnTop : 0
+    }
+
+    public func addedOnTop(ofGroup groupId: String) -> Int {
+        selectedGroupId == groupId ? groupHistory.addedOnTop : 0
+    }
+
+    /// The chat's screen was opened, which starts at the newest message.
+    public func startOver() {
+        directHistory.startOver()
+        groupHistory.startOver()
+        olderLoad = .idle
+    }
+
+    /// Reads the page before the ones on screen.
+    public func loadOlderMessages(withPartner partnerHex: String) async {
+        let before = olderMessages(inChatWith: partnerHex)
+        guard let client = clientForOlder(before), let me = myPubkeyHex else { return }
+        var page: [DecodedDirectMessage]?
+        var older = ""
+        do {
+            let list = try await client.readChat(userPubkeyHex: me, withPubkeyHex: partnerHex, before: before)
+            // First, so that nothing above the screen grows later.
+            await loadReactions(context: partnerHex, backTo: 0)
+            page = Messaging.decodeDirect(
+                messages: Self.oneOnOne(list.messages), ourKeyPair: try activeIdentity().member)
+            older = list.older
+        } catch {
+            page = nil
+        }
+        // Another chat was opened meanwhile, or this one anew.
+        guard client === signedClient, olderMessages(inChatWith: partnerHex) == before else { return }
+        if let page { directHistory.add(olderPage: page, before: before, older: older) }
+        olderLoad = page == nil ? .failed : .idle
+    }
+
+    public func loadOlderMessages(inGroup groupId: String) async {
+        let before = olderMessages(inGroup: groupId)
+        guard let client = clientForOlder(before), let me = myPubkeyHex, let host else { return }
+        var page: [GroupThreadItem]?
+        var older = ""
+        do {
+            let list = try await client.readGroup(userPubkeyHex: me, groupIdHex: groupId, before: before)
+            await loadReactions(context: groupId, backTo: 0)
+            page = await openPage(list.messages.reversed(), me: me, using: client, sessions: host.groupSessions)
+            older = list.older
+        } catch {
+            page = nil
+        }
+        guard client === signedClient, olderMessages(inGroup: groupId) == before else { return }
+        if let page { groupHistory.add(olderPage: page, before: before, older: older) }
+        olderLoad = page == nil ? .failed : .idle
+    }
+
+    /// Nil when there is nothing further back, or it is being read.
+    private func clientForOlder(_ before: String) -> TinyWebClient? {
+        guard !before.isEmpty, olderLoad != .loading else { return nil }
+        olderLoad = signedClient == nil ? .failed : .loading
+        return signedClient
     }
 
     /// Who reads the chat with this person besides the two of you.
@@ -365,8 +469,8 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         switch message.chat {
         case .direct(let partnerHex):
             kept = try await client.getConversation(userPubkeyHex: me, withPubkeyHex: partnerHex)
-        case .group:
-            kept = try await client.getRecentMessages(userPubkeyHex: me, limit: 1000)
+        case .group(let group):
+            kept = try await newest(inGroup: group.group_id, me: me, using: client, among: 1000).messages
         }
         return kept.contains { $0.signature == signature }
     }
@@ -418,16 +522,20 @@ public final class MessagesModel: ObservableObject, FeatureModel {
 
     // MARK: Reactions
 
-    public func loadReactions(context: String) async {
+    /// Reads what is new, and with `backTo` everything from then on once:
+    /// a reaction is never older than its message.
+    public func loadReactions(context: String, backTo oldest: UInt64? = nil) async {
         guard let client = signedClient else { return }
+        let since = reactionLog.ask(context, backTo: oldest)
         do {
-            let fetched = try await client.getReactions(context: context)
-            resolvedReactions = Reactions.resolve(fetched)
-            var byTarget: [String: [ReactionBadge]] = [:]
-            for targetId in Set(resolvedReactions.map(\.target_id)) {
-                byTarget[targetId] = Reactions.badges(for: targetId, in: resolvedReactions, myMemberHex: myPubkeyHex)
+            let fetched = try await client.getReactions(context: context, includeRemoved: true, since: since)
+            guard reactionLog.take(fetched, of: context, since: since) else { return }
+            let resolved = reactionLog.resolved
+            guard resolved != resolvedReactions else { return }
+            resolvedReactions = resolved
+            reactionsByTarget = Dictionary(grouping: resolved, by: \.target_id).reduce(into: [:]) { all, target in
+                all[target.key] = Reactions.badges(for: target.key, in: target.value, myMemberHex: myPubkeyHex)
             }
-            reactionsByTarget = byTarget
             for reaction in resolvedReactions where reaction.actor_member_pubkey == myPubkeyHex {
                 lastReactionUpdatedAt[reaction.target_id] = max(lastReactionUpdatedAt[reaction.target_id] ?? 0, reaction.updated_at)
             }
@@ -491,7 +599,7 @@ public final class MessagesModel: ObservableObject, FeatureModel {
             if memberPubkey == myPubkeyHex {
                 if selectedGroupId == groupId {
                     selectedGroupId = nil
-                    groupThread = []
+                    groupHistory = ChatHistory()
                 }
                 host?.closeGroup(groupId)
             } else {
@@ -513,7 +621,8 @@ public final class MessagesModel: ObservableObject, FeatureModel {
                 id: $0.id, text: $0.text, error: nil, isMine: true,
                 senderHex: myPubkeyHex ?? "", timestamp: $0.timestamp, replyTo: $0.replyTo)
         }
-        return mine.isEmpty ? kept : (kept + mine).sorted { $0.timestamp < $1.timestamp }
+        return GroupThreadItem.withoutRunsLackingKeys(
+            mine.isEmpty ? kept : (kept + mine).sorted { $0.timestamp < $1.timestamp })
     }
 
     public func groupThreadLoad(for groupId: String) -> GroupThreadLoad {
@@ -526,8 +635,51 @@ public final class MessagesModel: ObservableObject, FeatureModel {
         await loadGroupThread(group: group)
     }
 
+    /// The newest messages of a group, newest first. An older box gives
+    /// only those among the newest of all chats.
+    private func newest(
+        inGroup groupId: String, me: String, using client: TinyWebClient, among limit: Int = 100
+    ) async throws -> MessageList {
+        if clientWithoutGroupPages !== client {
+            do {
+                return try await client.readGroup(userPubkeyHex: me, groupIdHex: groupId)
+            } catch let refusal as TinyWebClientError where refusal.status == 404 {
+                clientWithoutGroupPages = client
+            }
+        }
+        let recent = try await client.getRecentMessages(userPubkeyHex: me, limit: limit)
+        return MessageList(messages: recent.filter { $0.header.groupId?.twHex == groupId })
+    }
+
+    /// Opens a page of a group, oldest first, and asks the box for the
+    /// keys it takes that this phone doesn't have.
+    private func openPage(
+        _ messages: [Message], me: String, using client: TinyWebClient, sessions: GroupSessionManager
+    ) async -> [GroupThreadItem] {
+        var results = messages.map(sessions.decryptGroupMessage)
+        let lacking = Set(zip(messages, results).filter { $1.lacksKey }.map { $0.0.sessionId.twHex })
+        if !lacking.isEmpty {
+            await sessions.fetchKeys(of: Array(lacking), using: client)
+            results = messages.map(sessions.decryptGroupMessage)
+        }
+        return zip(messages, results).map { message, result in
+            let payload = result.text.map { MessagePayload.decode($0) }
+            var item = GroupThreadItem(
+                id: message.threadItemId,
+                text: payload?.text ?? result.text,
+                error: result.error,
+                isMine: message.header.senderPubkey.twHex == me,
+                senderHex: message.header.senderPubkey.twHex,
+                timestamp: message.header.timestamp,
+                replyTo: payload?.replyTo
+            )
+            item.lacksKey = result.lacksKey
+            return item
+        }
+    }
+
     /// Accepts pending shares first (warnings surfaced), then
-    /// loads recent messages, filters to the group and decrypts
+    /// loads the group's newest messages and decrypts
     /// each. Undecryptable messages stay visible with a reason.
     public func loadGroupThread(group: NodeGroup) async {
         guard let host, let client = signedClient, let me = myPubkeyHex else {
@@ -544,40 +696,29 @@ public final class MessagesModel: ObservableObject, FeatureModel {
                 }
                 host.warningMessage = "A group key couldn't be used, so some messages may not show yet. Try reopening the group."
             }
-            let recent = try await client.getRecentMessages(userPubkeyHex: me, limit: 100)
-            let mine = recent
-                .filter { $0.header.groupId?.twHex == group.group_id }
-                .sorted { $0.header.timestamp < $1.header.timestamp }
-            let items = mine.map { message in
-                let result = groupSessions.decryptGroupMessage(message)
-                let payload = result.text.map { MessagePayload.decode($0) }
-                return GroupThreadItem(
-                    id: message.threadItemId,
-                    text: payload?.text ?? result.text,
-                    error: result.error,
-                    isMine: message.header.senderPubkey.twHex == me,
-                    senderHex: message.header.senderPubkey.twHex,
-                    timestamp: message.header.timestamp,
-                    replyTo: payload?.replyTo
-                )
-            }
-            guard client === signedClient, endRead(read, mine) else { return }
+            let list = try await newest(inGroup: group.group_id, me: me, using: client)
+            let items = await openPage(list.messages.reversed(), me: me, using: client, sessions: groupSessions)
+            guard client === signedClient, endRead(read, list.messages) else { return }
+            var history = selectedGroupId == group.group_id ? groupHistory : ChatHistory()
+            if selectedGroupId != group.group_id { olderLoad = .idle }
+            history.lay(newest: items, older: list.older)
             // Set the "current" pointer only on success (see
             // `loadDirectThread`).
-            if selectedGroupId != group.group_id || groupThread.count != items.count
+            if selectedGroupId != group.group_id || groupThread.count != history.rows.count
                 || groupThreadLoad(for: group.group_id) != .loaded {
                 // Counts only: tells an empty group from messages that
                 // belong to another one.
                 let unread = items.filter { $0.error != nil }.count
-                Self.groupLog.notice("Group \(group.group_id.prefix(8), privacy: .public) read: \(items.count) of \(recent.count) recent messages are its own, \(unread) can't be opened")
+                Self.groupLog.notice("Group \(group.group_id.prefix(8), privacy: .public) read: \(items.count) messages in its newest page, \(unread) can't be opened")
             }
             selectedGroupId = group.group_id
-            groupThread = items
+            if groupHistory != history { groupHistory = history }
             groupLoads[group.group_id] = .loaded
             host.sawHouseRoom(
                 .group(group.group_id), through: items.filter { !$0.isMine }.map(\.timestamp).max())
             await host.groupCalls.refreshGroupCallNotes()
-            await loadReactions(context: group.group_id)
+            await loadReactions(context: group.group_id, backTo: groupThread.first?.timestamp)
+            await groupSessions.saveKeys(using: client)
         } catch {
             guard client === signedClient else { return }
             // The thread was left while this was being read, which says

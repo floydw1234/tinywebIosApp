@@ -128,6 +128,10 @@ public enum GroupKeyFileAdoption {
         let other = aIsBase ? b : a
         base.skipped.merge(other.skipped) { mine, _ in mine }
         base.sentKeys.merge(other.sentKeys) { mine, _ in mine }
+        let earliest = a.opensFrom.index <= b.opensFrom.index ? a : b
+        base.firstKey = earliest.opensFrom.chainKey
+        base.firstIndex = earliest.opensFrom.index
+        base.savedFrom = earliest.savedFrom
         return base
     }
 }

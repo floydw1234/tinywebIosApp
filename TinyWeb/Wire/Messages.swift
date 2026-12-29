@@ -359,11 +359,16 @@ public struct MessageList: Equatable {
     public var totalCount: UInt32
     /// Sent with the messages between two people.
     public var readers: ChatReaders?
+    /// Where the page before this one ends, to ask for it with. Empty
+    /// when this one reaches the chat's beginning, and from a box that
+    /// knows no pages.
+    public var older = ""
 
-    public init(messages: [Message] = [], totalCount: UInt32 = 0, readers: ChatReaders? = nil) {
+    public init(messages: [Message] = [], totalCount: UInt32 = 0, readers: ChatReaders? = nil, older: String = "") {
         self.messages = messages
         self.totalCount = totalCount
         self.readers = readers
+        self.older = older
     }
 
     public func encoded() -> Data {
@@ -373,6 +378,7 @@ public struct MessageList: Equatable {
         }
         w.writeUInt32Field(2, totalCount)
         if let readers { w.writeMessageField(3, readers.encoded()) }
+        w.writeStringField(4, older)
         return w.data
     }
 
@@ -385,6 +391,7 @@ public struct MessageList: Equatable {
             case (1, 2): messages.append(try Message(decoding: r.readLengthDelimited()))
             case (2, 0): totalCount = UInt32(truncatingIfNeeded: try r.readVarint())
             case (3, 2): readers = try ChatReaders(decoding: r.readLengthDelimited())
+            case (4, 2): older = String(decoding: try r.readLengthDelimited(), as: UTF8.self)
             default: try r.skipField(wireType: tag.wireType)
             }
         }
@@ -600,6 +607,53 @@ public struct GroupKeyShare: Equatable {
             case (7, 0): createdAt = try r.readVarint()
             case (8, 2): wrappedKeyHash = try r.readLengthDelimited()
             case (9, 2): signature = try r.readLengthDelimited()
+            default: try r.skipField(wireType: tag.wireType)
+            }
+        }
+    }
+}
+
+/// A group key as a person saves it for their next phone
+/// (content.proto SavedGroupKey). The key itself is the envelope's one
+/// key wrap, sealed to the person's own key.
+public struct SavedGroupKey: Equatable {
+    public var groupId = Data()
+    public var sessionId = Data()
+    public var senderMemberPubkey = Data()
+    public var senderDevicePubkey = Data()
+    /// The wrapped key opens this message and every later one.
+    public var startIndex: UInt64 = 0
+    /// The keys of the messages before it, sealed. Empty when there are none.
+    public var earlier = Data()
+    public var wrappedKeyHash = Data()
+
+    public init() {}
+
+    public func encoded() -> Data {
+        var w = ProtobufWriter()
+        w.writeBytesField(1, groupId)
+        w.writeBytesField(2, sessionId)
+        w.writeBytesField(3, senderMemberPubkey)
+        w.writeBytesField(4, senderDevicePubkey)
+        w.writeUInt64Field(5, startIndex)
+        w.writeBytesField(6, earlier)
+        w.writeBytesField(7, wrappedKeyHash)
+        return w.data
+    }
+
+    public init(decoding data: Data) throws {
+        self.init()
+        var r = ProtobufReader(data)
+        while !r.isAtEnd {
+            let tag = try r.readTag()
+            switch (tag.fieldNumber, tag.wireType) {
+            case (1, 2): groupId = try r.readLengthDelimited()
+            case (2, 2): sessionId = try r.readLengthDelimited()
+            case (3, 2): senderMemberPubkey = try r.readLengthDelimited()
+            case (4, 2): senderDevicePubkey = try r.readLengthDelimited()
+            case (5, 0): startIndex = try r.readVarint()
+            case (6, 2): earlier = try r.readLengthDelimited()
+            case (7, 2): wrappedKeyHash = try r.readLengthDelimited()
             default: try r.skipField(wireType: tag.wireType)
             }
         }

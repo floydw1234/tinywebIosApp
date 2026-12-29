@@ -1194,7 +1194,7 @@ public final class AppModel: ObservableObject {
     public func loadHouseRecentMessages(quietly: Bool = false) async {
         guard let client = signedClient, let me = myPubkeyHex else { return }
         do {
-            let fetched = try await client.getRecentMessages(userPubkeyHex: me, limit: 100)
+            let fetched = try await client.getRecentMessages(userPubkeyHex: me, limit: 100, eachChat: true)
             guard client === signedClient else { return }
             houseRecentMessages = fetched
             refreshChatLines()
